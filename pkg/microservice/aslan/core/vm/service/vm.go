@@ -310,14 +310,6 @@ func generateAgentUpgradeCmd(vm *commonmodels.PrivateKey, logger *zap.SugaredLog
 		}
 	}
 
-	err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, bson.M{
-		"agent.agent_version": version, "update_by": vm.UpdateBy, "update_time": vm.UpdateTime,
-	})
-	if err != nil {
-		logger.Errorf("failed to upgrade vm agent %s, error: %s", vm.ID.Hex(), err)
-		return nil, e.ErrUpgradeZadigVMAgent.AddErr(fmt.Errorf("failed to upgrade vm agent %s, error: %s", vm.ID.Hex(), err))
-	}
-
 	return cmd, nil
 }
 
@@ -490,7 +482,6 @@ func Heartbeat(args *HeartbeatRequest, logger *zap.SugaredLogger) (*HeartbeatRes
 	}
 	now := time.Now().Unix()
 	fields := bson.M{
-		"status":                    setting.VMNormal,
 		"update_by":                 setting.SystemUser,
 		"update_time":               now,
 		"agent.last_heartbeat_time": now,
@@ -509,10 +500,14 @@ func Heartbeat(args *HeartbeatRequest, logger *zap.SugaredLogger) (*HeartbeatRes
 	fields["agent.zadig_version"] = vm.Agent.ZadigVersion
 	fields["agent.need_update"] = vm.Agent.NeedUpdate
 
-	err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, fields)
-	if err != nil {
-		logger.Errorf("failed to update vm %s, error: %s", args.Token, err)
-		return nil, fmt.Errorf("failed to update vm %s, error: %s", args.Token, err)
+	if args.Parameters != nil {
+		fields["agent.upgrade_supported"] = args.Parameters.UpgradeSupported
+	}
+	if err := commonrepo.NewPrivateKeyColl().UpdateAgentHeartbeat(vm.ID, fields); err != nil {
+		return nil, err
+	}
+	if err := heartbeatAgentUpgrade(vm, args.Parameters, resp); err != nil {
+		return nil, err
 	}
 
 	if vm.Agent.NeedUpdate {
