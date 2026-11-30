@@ -100,7 +100,6 @@ type UIResourceOption struct {
 
 type UIContinuation struct {
 	OnboardingPatch *OnboardingInput
-	WorkflowPatch   *WorkflowTarget
 	ResourceScopes  []ResourceScope
 	// Input is built from the authorized card and validated values; never accepted from JSON.
 	Input        json.RawMessage

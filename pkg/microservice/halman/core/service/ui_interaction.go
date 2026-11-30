@@ -107,20 +107,11 @@ func (s *AgentService) prepareUICardRun(ctx context.Context, auth string, u *mod
 		u.ResourceScopes = scopes
 	}
 	if card.DraftFields && u.ActionID != "skip" {
-		switch u.SourceRun.SkillID {
-		case "workflow_diagnosis":
-			patch, err := workflowCardPatch(u.Values)
-			if err != nil {
-				return err
-			}
-			u.WorkflowPatch = &patch
-		default:
-			patch, err := onboardingCardPatch(u.SourceRun, u.Values)
-			if err != nil {
-				return err
-			}
-			u.OnboardingPatch = &patch
+		patch, err := onboardingCardPatch(u.SourceRun, u.Values)
+		if err != nil {
+			return err
 		}
+		u.OnboardingPatch = &patch
 	}
 	u.Input = uiContinuationInput(card, u.ActionID, u.Values)
 	return nil

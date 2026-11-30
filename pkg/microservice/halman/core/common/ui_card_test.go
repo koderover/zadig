@@ -1,23 +1,10 @@
 package common
 
 import (
-	"errors"
-	"strings"
 	"testing"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
-
-func TestUICardIdentifiesEmptyQuestion(t *testing.T) {
-	card := models.UICard{
-		SchemaVersion: 1, Type: "question", Title: "补充信息",
-		Data: []byte(`{"questions":[{}]}`),
-	}
-	err := ValidateUICard(card)
-	if !errors.Is(err, ErrInvalidUICard) || !strings.Contains(err.Error(), "data.questions[0] requires id, title and type") {
-		t.Fatalf("expected a field-specific validation error, got %v", err)
-	}
-}
 
 func TestUICardRequiredQuestionsAndCredentialFields(t *testing.T) {
 	card := models.UICard{

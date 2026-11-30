@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -212,38 +211,20 @@ func (s *AgentService) diagnoseWorkflow(ctx context.Context, target models.Workf
 	if err != nil {
 		return nil, err
 	}
-	var fields []models.UIField
-	var missing []string
-	addMissing := func(id, label, englishLabel, kind string) {
-		missing = append(missing, label)
-		fields = append(fields, models.UIField{ID: id, Label: e.Language.Text(label, englishLabel), Type: kind, Required: true})
-	}
+	missing := []string{}
 	if target.ProjectKey == "" {
-		addMissing("project_key", "项目", "Project", "text")
+		missing = append(missing, "项目")
 	}
 	if target.WorkflowName == "" {
-		addMissing("workflow_name", "工作流", "Workflow", "text")
+		missing = append(missing, "工作流")
 	}
 	if target.TaskID == 0 {
-		addMissing("task_id", "工作流任务编号", "Workflow task number", "number")
-		minimum, maximum := float64(1), float64(maxWorkflowCardTaskID)
-		fields[len(fields)-1].Min, fields[len(fields)-1].Max = &minimum, &maximum
+		missing = append(missing, "工作流任务编号")
 	} else if target.TaskID < 0 {
 		return nil, fmt.Errorf("工作流任务编号必须大于零")
 	}
 	if len(missing) > 0 {
-		draft, err := s.saveSkillInput(ctx, e, target, missing)
-		if err == nil && e.UICardsEnabled && !e.UIPending {
-			in := models.UICardInput{
-				Title:   e.Language.Text("补充工作流任务信息", "Provide workflow task details"),
-				Data:    models.UIData{Fields: fields},
-				Actions: []models.UIAction{{ID: "submit", Type: "submit", Label: e.Language.Text("提交并继续", "Submit and continue")}},
-			}
-			if _, err := s.emitUICard(ctx, e, "form", in, "workflow_diagnosis"); err != nil {
-				e.UIFallback = e.Language.Text("请补充"+missing[0]+"。", "Please provide: "+fields[0].Label+".")
-			}
-		}
-		return draft, err
+		return s.saveSkillInput(ctx, e, target, missing)
 	}
 
 	evidence, err := s.Platform.workflowTask(ctx, e.Authorization, target)
@@ -300,37 +281,6 @@ logSearch:
 		"log_note":           "先看步骤 log_supported：不支持日志的任务不查询日志，也不要求补充日志；支持日志时仅分析实际返回的内容，total_lines=0 时停止分页，空日志或日志不可用均不能证明任务未启动或日志配置错误。",
 		"source":             fmt.Sprintf("/v1/projects/detail/%s/pipelines/custom/%s/%d", target.ProjectKey, target.WorkflowName, target.TaskID),
 	}, nil
-}
-
-// Card numbers travel as JavaScript numbers and must retain their exact integer value.
-const maxWorkflowCardTaskID = (1 << 53) - 1
-
-func workflowCardPatch(values map[string]any) (models.WorkflowTarget, error) {
-	var patch models.WorkflowTarget
-	for key, value := range values {
-		switch key {
-		case "project_key", "workflow_name":
-			text, ok := value.(string)
-			text = strings.TrimSpace(text)
-			if !ok || text == "" {
-				return patch, fmt.Errorf("%w: %s is required", common.ErrInvalidRequest, key)
-			}
-			if key == "project_key" {
-				patch.ProjectKey = text
-			} else {
-				patch.WorkflowName = text
-			}
-		case "task_id":
-			number, ok := value.(float64)
-			if !ok || !(number >= 1 && number <= maxWorkflowCardTaskID && math.Trunc(number) == number) {
-				return patch, fmt.Errorf("%w: task_id 必须为正整数", common.ErrInvalidRequest)
-			}
-			patch.TaskID = int64(number)
-		default:
-			return patch, common.ErrInvalidRequest
-		}
-	}
-	return patch, nil
 }
 
 func (p *PlatformClient) environment(ctx context.Context, authorization string, target models.ServiceTarget) (json.RawMessage, error) {
