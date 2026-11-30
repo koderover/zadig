@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -33,7 +34,7 @@ func (s *AgentService) emitUICard(ctx context.Context, e *execution, kind string
 	}
 	now := time.Now().UTC()
 	expires := now.Add(30 * time.Minute)
-	c := models.UICard{DraftFields: key == "project_onboarding", SchemaVersion: 1, ConversationID: e.Run.ConversationID, RunID: e.Run.ID, RunCreatedAt: e.Run.CreatedAt, AnswerVersion: e.Run.AnswerVersion, Type: kind, Title: in.Title, Status: status, Data: common.JSON(in.Data), Actions: in.Actions}
+	c := models.UICard{DraftFields: key == "project_onboarding" || key == "workflow_diagnosis", SchemaVersion: 1, ConversationID: e.Run.ConversationID, RunID: e.Run.ID, RunCreatedAt: e.Run.CreatedAt, AnswerVersion: e.Run.AnswerVersion, Type: kind, Title: in.Title, Status: status, Data: common.JSON(in.Data), Actions: in.Actions}
 	if c.AnswerVersion < 1 {
 		c.AnswerVersion = 1
 	}
@@ -42,6 +43,10 @@ func (s *AgentService) emitUICard(ctx context.Context, e *execution, kind string
 	}
 	card, err := s.Store.UpsertUICard(ctx, e.User, c, key)
 	if err != nil {
+		if errors.Is(err, common.ErrInvalidUICard) {
+			callID, _ := tool.ToolCallIDFromContext(ctx)
+			slog.DebugContext(ctx, "AI 卡片校验失败", "run_id", e.Run.ID, "tool_call_id", callID, "card_type", kind, "reason", err.Error())
+		}
 		return nil, err
 	}
 	e.Run.HasUICards = true

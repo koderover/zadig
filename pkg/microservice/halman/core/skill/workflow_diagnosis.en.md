@@ -17,7 +17,7 @@ Project, workflow name and task ID. Identify the step when additional logs are n
 
 ## Clarification
 
-Call the Skill's business tool even when parameters are incomplete, then ask about the returned `missing_fields`. Continue the same task with its `skill_execution_id` and submit only parameters added or changed in the current turn. The backend restores saved parameters; a new page must not replace the original target.
+Call the Skill's business tool even when parameters are incomplete. The backend saves the draft and presents a form for the missing fields. Wait for the user to submit the form or reply in text. Continue the same task with its `skill_execution_id` and submit only parameters added or changed in the current turn. The backend restores saved parameters; a new page must not replace the original target.
 
 If the target is missing or ambiguous, ask the user to identify the project, task or step. Do not guess task IDs. If evidence is insufficient, specify which logs or configurations are still needed.
 

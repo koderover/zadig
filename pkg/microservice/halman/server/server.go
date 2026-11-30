@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -25,6 +26,9 @@ import (
 
 func Serve(ctx context.Context) error {
 	log.Init(&log.Config{Level: config.LogLevel()})
+	if config.LogLevel() == "debug" {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cfg, err := halmanconfig.Load()

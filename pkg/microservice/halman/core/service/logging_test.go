@@ -15,10 +15,32 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/agent"
 	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/tool"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 	"github.com/koderover/zadig/v2/pkg/types"
 )
+
+func TestInvalidCardLogsValidationAtDebugWithoutPayload(t *testing.T) {
+	var output bytes.Buffer
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(original) })
+	store, _ := mockStore(t)
+	s := &AgentService{Store: store}
+	ctx := context.WithValue(context.Background(), executionKey{}, reportExecution("workflow_diagnosis"))
+	ctx = context.WithValue(ctx, tool.ContextKeyToolCallID{}, "call-card")
+	_, err := s.requestQuestion(ctx, models.UICardInput{
+		Title: "private-card-title",
+		Data:  models.UIData{Questions: []models.UIQuestion{{}}},
+	})
+	logged := output.String()
+	if err == nil || !strings.Contains(logged, `"level":"DEBUG"`) || !strings.Contains(logged, `"run_id":"run"`) ||
+		!strings.Contains(logged, `"tool_call_id":"call-card"`) || !strings.Contains(logged, "data.questions[0]") ||
+		strings.Contains(logged, "private-card-title") {
+		t.Fatalf("unexpected validation log or error: %s, %v", logged, err)
+	}
+}
 
 type failedLogRunner struct{}
 
