@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/common"
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
@@ -18,7 +17,7 @@ func (s *AgentService) prepareUIModelRequest(ctx context.Context, e *execution, 
 			}
 		}
 		req.Messages = append([]model.Message{model.NewSystemMessage(
-			"本轮用户消息接替了一张等待输入的卡片。补充原任务时先调用 read_saved_operation，再只提交本轮明确改动。若原卡没有已保存草稿，按本轮和上一轮消息继续理解任务。仅当用户明确开始无关的新任务时，调用 read_saved_operation 并传 start_new=true，保留原草稿。意图不明确时先追问。",
+			"本轮用户消息接替了一张等待输入的卡片。补充原任务或询问此前提供过哪些参数时，先调用 read_saved_operation 查找草稿，再用原业务工具提交本轮明确改动。只有查无草稿才根据会话继续理解任务。仅当用户明确开始无关的新任务时，调用 read_saved_operation 并传 start_new=true，保留原草稿。意图不明确时先追问。",
 		)}, req.Messages...)
 	}
 	if u := e.UIContinuation; u != nil {
@@ -91,7 +90,21 @@ func (s *AgentService) readCardReplySource(ctx context.Context, e *execution) (*
 		return nil, common.ErrRequestConflict
 	}
 	if len(run.Plan) == 0 || run.SkillExecutionID == nil {
-		return nil, fmt.Errorf("%w: 此卡片没有已保存的业务草稿，可根据用户的补充继续对话", common.ErrNotFound)
+		if run.SkillExecutionID != nil {
+			if models.IsOnboardingSkill(run.SkillID) {
+				return s.Store.SavedSkillRun(ctx, e.User, run.ConversationID, *run.SkillExecutionID, e.Cutoff)
+			}
+			return nil, common.ErrNotFound
+		}
+		// Older model-generated cards may have no run link to the initialization.
+		saved, err := s.Store.LatestSavedSkillRun(ctx, e.User, run.ConversationID, e.Cutoff, run.CreatedAt)
+		if err != nil {
+			return nil, err
+		}
+		if !models.IsOnboardingSkill(saved.SkillID) {
+			return nil, common.ErrNotFound
+		}
+		return saved, nil
 	}
 	if *run.SkillExecutionID != run.ID {
 		root, err := s.Store.GetRunReference(ctx, e.User, *run.SkillExecutionID, e.Cutoff)

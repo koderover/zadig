@@ -76,6 +76,9 @@ func (s *AgentService) presentInteractive(ctx context.Context, kind string, in m
 	if err != nil {
 		return nil, err
 	}
+	if e.onboardingInProgress() {
+		return nil, errors.New("请先恢复原草稿并调用对应的初始化工具补充参数")
+	}
 	if kind == "question" && len(in.Actions) == 0 {
 		in.Actions = []models.UIAction{
 			{ID: "submit", Label: e.Language.Text("继续", "Continue"), Type: "submit"},

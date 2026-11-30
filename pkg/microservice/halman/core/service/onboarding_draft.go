@@ -14,10 +14,14 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
 
-const onboardingContinuation = "本会话已有待补充或待确认的初始化清单。只以最新一条用户消息判断本轮意图。类似‘replicas 设为 1’的参数修改属于续接：先调用 read_saved_operation 恢复清单，再调用原初始化工具，只提交改动字段。恢复前不查询目录或重新准备清单。若用户明确开始无关的新任务，且需要查询目录或准备初始化，先调用 read_saved_operation 并传 start_new=true。目标不明确时请用户澄清。"
+const onboardingContinuation = "本会话已有待补充或待确认的初始化清单。根据最新用户输入（包括卡片提交数据）判断本轮意图。补充参数、修改参数或询问此前提供过哪些参数时，先调用 read_saved_operation 恢复清单。补参时用目录查询解析本轮新增的资源名称，再调用原初始化工具，只提交改动字段。若用户明确开始无关的新任务，先调用 read_saved_operation 并传 start_new=true。目标不明确时请用户澄清。"
 
 func (e *execution) continuingOnboarding() bool {
 	return e.RegenerateFrom == nil && e.RootID != "" && e.RootID != e.Run.ID && models.IsOnboardingSkill(e.ContinuingSkill)
+}
+
+func (e *execution) onboardingInProgress() bool {
+	return e.PendingOnboarding || e.continuingOnboarding() || models.IsOnboardingSkill(e.SkillID)
 }
 
 func (s *AgentService) applyOnboardingContinuation(ctx context.Context, e *execution, req *model.Request) error {
@@ -50,13 +54,19 @@ func (s *AgentService) applyOnboardingContinuation(ctx context.Context, e *execu
 		}
 		e.CheckedOnboarding = true
 	}
+	if e.onboardingInProgress() {
+		delete(req.Tools, "request_form")
+		delete(req.Tools, "request_question")
+		delete(req.Tools, "request_resource_selection")
+		delete(req.Tools, "present_actions")
+	}
 	if e.PendingOnboarding {
 		delete(req.Tools, "query_catalog")
 		delete(req.Tools, "project_onboarding")
 		delete(req.Tools, "service_onboarding")
 		req.Messages = append([]model.Message{model.NewSystemMessage(onboardingContinuation)}, req.Messages...)
 	} else if models.IsOnboardingSkill(e.ContinuingSkill) {
-		req.Messages = append([]model.Message{model.NewSystemMessage("本轮是初始化续接。只提交用户本轮修改的字段。补充构建源码时按草稿中的原构建名更新，保留构建数量和覆盖范围，尤其不要把共享构建拆成多条。仅查询本轮变更或缺失的参数及其依赖。")}, req.Messages...)
+		req.Messages = append([]model.Message{model.NewSystemMessage("本轮是初始化续接。把用户本轮补充的参数提交给原初始化工具，由后端合并草稿并生成补参卡或确认清单。只提交本轮改动。补充构建源码时按草稿中的原构建名更新，保留构建数量和覆盖范围，尤其不要把共享构建拆成多条。仅查询本轮变更或缺失的参数及其依赖。")}, req.Messages...)
 	}
 	return nil
 }

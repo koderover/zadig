@@ -200,6 +200,40 @@ func TestCardTextReplyRecoversChildDraftUsingRootStatus(t *testing.T) {
 	}
 }
 
+func TestCardTextReplyRecoversOnboardingDraftBehindLegacyCard(t *testing.T) {
+	store, mock := mockStore(t)
+	now := time.Now().UTC()
+	cutoff := now.Add(-time.Hour)
+	runRows := func(id, skill string, root, plan any) *sqlmock.Rows {
+		return sqlmock.NewRows([]string{
+			"id", "request_id", "conversation_id", "status", "context", "created_at", "finished_at", "error",
+			"input_tokens", "output_tokens", "skill_id", "skill_execution_id", "skill_status", "plan",
+			"plan_version", "plan_status", "plan_expires_at", "answer_version", "question_source_run_id", "answer_available",
+		}).AddRow(id, "request", "conversation", "awaiting_input", "{}", now, now, "", 0, 0, skill, root, nil, plan, 0, nil, nil, 1, nil, false)
+	}
+	mock.ExpectQuery("SELECT r.id, r.request_id,").WithArgs("legacy-card-run", "user", "user", cutoff).
+		WillReturnRows(runRows("legacy-card-run", "", nil, nil))
+	mock.ExpectQuery("SELECT r.id FROM ai_run r JOIN ai_conversation").WithArgs("user", "user", "conversation", cutoff, now).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("saved"))
+	plan := common.JSON(models.OperationPlan{Draft: &models.OnboardingInput{
+		ProjectKey: "demo", Environment: &models.EnvironmentInput{Name: "dev"},
+	}})
+	mock.ExpectQuery("SELECT r.id, r.request_id,").WithArgs("saved", "user", "user", cutoff).
+		WillReturnRows(runRows("saved", "project_onboarding", "root", []byte(plan)))
+	mock.ExpectQuery("SELECT r.id,r.conversation_id,r.created_at").WithArgs("root", "user", "user", cutoff).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "conversation_id", "created_at", "skill_id", "skill_execution_id", "skill_status"}).
+			AddRow("root", "conversation", now, "project_onboarding", "root", "awaiting_input"))
+
+	service := &AgentService{Store: store}
+	source, err := service.readCardReplySource(context.Background(), &execution{
+		User: "user", Cutoff: cutoff, Run: &models.Run{ConversationID: "conversation", RepliedCardRunID: "legacy-card-run"},
+	})
+	if err != nil || source.ID != "saved" || source.SkillStatus == nil || *source.SkillStatus != "awaiting_input" ||
+		!strings.Contains(string(source.Plan), `"name":"dev"`) {
+		t.Fatalf("text reply should recover the previous onboarding draft: %+v, %v", source, err)
+	}
+}
+
 func TestResourceSubmissionLoadsEachFieldAndPermissionsOnce(t *testing.T) {
 	counts := map[string]int{}
 	service := &AgentService{Platform: testPlatform(t, func(w http.ResponseWriter, r *http.Request) {

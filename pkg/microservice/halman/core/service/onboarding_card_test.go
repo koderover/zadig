@@ -33,6 +33,19 @@ func TestProjectCardClearsDeploymentsWithoutDiscardingOtherDraftValues(t *testin
 	}
 }
 
+func TestProjectCardFallbackAsksForAllMissingFields(t *testing.T) {
+	service := &AgentService{}
+	e := &execution{}
+	draft := models.OnboardingInput{
+		ProjectKey: "demo", ProjectName: "Demo", ProjectType: "k8s", SkipEnvironment: true,
+		Services: []models.ServiceInput{{Name: "api", Source: "yaml_template"}},
+	}
+	service.presentProjectDraft(context.Background(), e, draft, []string{"构建模板", "服务模板"})
+	if !strings.Contains(e.UIFallback, "\n- 构建模板\n- 服务模板") {
+		t.Fatalf("fallback should include both missing fields: %q", e.UIFallback)
+	}
+}
+
 func TestInvalidProjectKeyIsRejectedBeforeCreatingContinuation(t *testing.T) {
 	store, mock := mockStore(t)
 	mock.ExpectQuery("SELECT r.id,r.request_hash,r.created_at").WithArgs("user", "submit", "user").

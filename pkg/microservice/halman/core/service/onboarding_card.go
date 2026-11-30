@@ -83,9 +83,10 @@ func (s *AgentService) presentProjectDraft(ctx context.Context, e *execution, ar
 	if e.RegenerateFrom != nil || e.UIPending || len(missing) == 0 {
 		return
 	}
+	fallback := e.Language.Text("请补充以下信息。", "Please provide the following information.") + "\n\n- " + strings.Join(missing, "\n- ")
 	fields := projectCardFields(args, e.UICatalogOptions)
 	if len(fields) == 0 {
-		e.UIFallback = e.Language.Text("请补充 "+missing[0]+"。", "Please provide the missing information: "+missing[0]+".")
+		e.UIFallback = fallback
 		return
 	}
 	if len(fields) > 30 {
@@ -125,7 +126,7 @@ func (s *AgentService) presentProjectDraft(ctx context.Context, e *execution, ar
 		in.Data.Fields = fields
 	}
 	if _, err := s.emitUICard(ctx, e, kind, in, "project_onboarding"); err != nil {
-		e.UIFallback = e.Language.Text("请补充 "+missing[0]+"。", "Please provide the missing information: "+missing[0]+".")
+		e.UIFallback = fallback
 	}
 }
 
