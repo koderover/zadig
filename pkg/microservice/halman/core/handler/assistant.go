@@ -118,6 +118,12 @@ func respondError(c *gin.Context, err error) {
 		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrPlanChanged.Error(), "The plan has changed. Open the latest plan before confirming.")
 	case errors.Is(err, common.ErrPlanUnavailable):
 		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrPlanUnavailable.Error(), "The plan was cancelled or is not ready.")
+	case errors.Is(err, common.ErrFeedbackVersion):
+		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrFeedbackVersion.Error(), "The answer version does not match.")
+	case errors.Is(err, common.ErrFeedbackUnavailable):
+		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrFeedbackUnavailable.Error(), "This run has no answer available for feedback.")
+	case errors.Is(err, common.ErrFeedbackAlreadyRated):
+		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrFeedbackAlreadyRated.Error(), "This answer version has already been rated.")
 	case errors.Is(err, common.ErrRequestConflict):
 		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrRequestConflict.Error(), "The request or plan state has changed")
 	case errors.Is(err, common.ErrInvalidCluster):
@@ -239,6 +245,7 @@ func (a *API) deleteConversation(c *gin.Context) {
 // @Param cursor query string false "上一页返回的 next_cursor"
 // @Param limit query int false "每页原始消息事件数量" default(50) minimum(1) maximum(100)
 // @Param include_versions query bool false "是否包含回答旧版本" default(false)
+// @Description 历史事件附带回答的 answer_available 和本人反馈 helpful。helpful 为 null 表示未评价，true 表示点赞，false 表示点踩。
 // @Success 200 {object} object{items=[]models.HistoryEvent,next_cursor=string,runs=map[string]models.HistoryRun} "历史事件及本页可见运行的权威计划快照"
 // @Failure 400 {object} e.ErrorResponse "参数错误 code=400、许可证无效 code=7050，或 AI 助手业务错误 code=7213～7221"
 // @Failure 401 {object} e.ErrorResponse "登录态无效或已失效"

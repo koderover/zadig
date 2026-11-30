@@ -317,7 +317,7 @@ func TestEfficiencyPermissionIsRecheckedForContextAndRegeneration(t *testing.T) 
 		now := time.Now()
 		scopes := string(common.JSON([]models.ResourceScope{{SystemAction: efficiencyInsightAction}}))
 		mock.ExpectQuery("SELECT id,context,resource_scopes").WillReturnRows(sqlmock.NewRows([]string{"id", "context", "scopes"}).AddRow("past", `{"page_type":"efficiency"}`, scopes))
-		mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest"}).AddRow("past", "past", 1, false, true, "past"))
+		mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest", "answer_available", "helpful"}).AddRow("past", "past", 1, false, true, "past", true, nil))
 		state := session.NewSession("halman", "user", "conversation")
 		state.Events = []event.Event{historyEvent("past", "user", "分析指定项目", now), historyEvent("past", "assistant", "原效能报告", now)}
 		e := reportExecution("efficiency_diagnosis")

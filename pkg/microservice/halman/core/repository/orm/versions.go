@@ -35,8 +35,9 @@ func (s *Store) MessageVersions(ctx context.Context, user, conversation string, 
 
 	query := "SELECT r.id,COALESCE(r.question_source_run_id,r.id),r.answer_version," +
 		"r.question_source_run_id IS NOT NULL,o.id IS NOT NULL," +
-		"COALESCE((SELECT n.id FROM ai_run n WHERE n.user_id=r.user_id AND n.conversation_id=r.conversation_id AND n.created_at>=? AND n.answer_available=TRUE AND (n.id=COALESCE(r.question_source_run_id,r.id) OR n.question_source_run_id=COALESCE(r.question_source_run_id,r.id)) ORDER BY n.answer_version DESC,n.created_at DESC,n.id DESC LIMIT 1),COALESCE(r.question_source_run_id,r.id)) " +
+		"COALESCE((SELECT n.id FROM ai_run n WHERE n.user_id=r.user_id AND n.conversation_id=r.conversation_id AND n.created_at>=? AND n.answer_available=TRUE AND (n.id=COALESCE(r.question_source_run_id,r.id) OR n.question_source_run_id=COALESCE(r.question_source_run_id,r.id)) ORDER BY n.answer_version DESC,n.created_at DESC,n.id DESC LIMIT 1),COALESCE(r.question_source_run_id,r.id)),r.answer_available,f.helpful " +
 		"FROM ai_run r LEFT JOIN ai_run o ON o.id=COALESCE(r.question_source_run_id,r.id) AND o.user_id=r.user_id AND o.conversation_id=r.conversation_id AND o.created_at>=? " +
+		"LEFT JOIN ai_feedback f ON f.user_id=r.user_id AND f.answer_run_id=r.id AND f.answer_version=r.answer_version " +
 		"WHERE r.user_id=? AND r.conversation_id=? AND r.created_at>=? AND r.id IN (" + strings.Join(marks, ",") + ")"
 	rows, err := s.DB.WithContext(ctx).Raw(query, args...).Rows()
 	if err != nil {
@@ -47,7 +48,7 @@ func (s *Store) MessageVersions(ctx context.Context, user, conversation string, 
 	for rows.Next() {
 		var id string
 		var v models.MessageVersion
-		if err := rows.Scan(&id, &v.OriginalID, &v.Version, &v.Regenerated, &v.QuestionAvailable, &v.LatestID); err != nil {
+		if err := rows.Scan(&id, &v.OriginalID, &v.Version, &v.Regenerated, &v.QuestionAvailable, &v.LatestID, &v.AnswerAvailable, &v.Helpful); err != nil {
 			return nil, err
 		}
 

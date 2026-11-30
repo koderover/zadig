@@ -8,13 +8,15 @@ import (
 )
 
 type HistoryEvent struct {
-	ID            int64           `json:"id"`
-	RunID         string          `json:"run_id"`
-	QuestionRunID string          `json:"question_run_id"`
-	AnswerVersion int             `json:"answer_version"`
-	Latest        bool            `json:"latest"`
-	CreatedAt     time.Time       `json:"created_at"`
-	Messages      []model.Message `json:"messages"`
+	ID              int64           `json:"id"`
+	RunID           string          `json:"run_id"`
+	QuestionRunID   string          `json:"question_run_id"`
+	AnswerVersion   int             `json:"answer_version"`
+	AnswerAvailable bool            `json:"answer_available"`
+	Helpful         *bool           `json:"helpful" extensions:"x-nullable"`
+	Latest          bool            `json:"latest"`
+	CreatedAt       time.Time       `json:"created_at"`
+	Messages        []model.Message `json:"messages"`
 }
 
 // HistoryRun is the authoritative plan state for a run visible on a history page.
@@ -34,4 +36,6 @@ type MessageVersion struct {
 	Version           int
 	Regenerated       bool
 	QuestionAvailable bool
+	AnswerAvailable   bool
+	Helpful           *bool
 }

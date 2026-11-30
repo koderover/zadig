@@ -710,6 +710,7 @@ func (s *Store) Messages(ctx context.Context, user, conversation, after string, 
 		}
 
 		item.QuestionRunID, item.AnswerVersion, item.Latest = v.OriginalID, v.Version, item.RunID == v.LatestID
+		item.AnswerAvailable, item.Helpful = v.AnswerAvailable, v.Helpful
 		messages := make([]model.Message, 0, len(item.Messages))
 		for _, message := range item.Messages {
 			if includeVersions || item.Latest || (!v.Regenerated && message.Role == model.RoleUser) {

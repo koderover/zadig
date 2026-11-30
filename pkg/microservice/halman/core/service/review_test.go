@@ -64,10 +64,12 @@ func TestLatestAnswerContextAndRegeneration(t *testing.T) {
 				"regenerated",
 				"question_available",
 				"latest",
+				"answer_available",
+				"helpful",
 			}).
-				AddRow("original", "original", 1, false, available, "new").
-				AddRow("new", "original", 2, true, available, "new").
-				AddRow("failed", "original", 3, true, available, "new"))
+				AddRow("original", "original", 1, false, available, "new", true, nil).
+				AddRow("new", "original", 2, true, available, "new", true, nil).
+				AddRow("failed", "original", 3, true, available, "new", false, nil))
 			s := &AgentService{Store: store}
 			result, err := s.sessionContext(&session.GetSessionContext{Context: context.WithValue(context.Background(), executionKey{}, exec)}, func() (*session.Session, error) { return state, nil })
 			if err != nil {
@@ -122,8 +124,10 @@ func TestEveryHistoricalResourceMustStillBeAuthorized(t *testing.T) {
 		"regenerated",
 		"question_available",
 		"latest",
+		"answer_available",
+		"helpful",
 	}).
-		AddRow("past", "past", 1, false, true, "past"))
+		AddRow("past", "past", 1, false, true, "past", true, nil))
 	checks := 0
 	platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
 		checks++

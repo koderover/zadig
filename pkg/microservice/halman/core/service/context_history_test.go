@@ -37,8 +37,8 @@ func TestSessionHistoryDoesNotRequireMatchingPage(t *testing.T) {
 			now := time.Now().UTC()
 			mock.ExpectQuery("SELECT id,context,resource_scopes").WillReturnRows(sqlmock.NewRows([]string{"id", "context", "scopes"}).
 				AddRow("past", `{"project_key":"p","env_name":"dev","service_name":"api"}`, tc.scopes))
-			mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest"}).
-				AddRow("past", "past", 1, false, true, "past"))
+			mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest", "answer_available", "helpful"}).
+				AddRow("past", "past", 1, false, true, "past", true, nil))
 			checks := 0
 			platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
 				checks++
