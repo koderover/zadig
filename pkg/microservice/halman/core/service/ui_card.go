@@ -153,7 +153,11 @@ cardsLoop:
 		if !allowed {
 			continue
 		}
-		for _, value := range card.ResourceSelections {
+		var resourceSelections map[string]any
+		if card.Type == "resource_selector" {
+			resourceSelections = card.SubmittedValues
+		}
+		for _, value := range resourceSelections {
 			if common.UIValueEmpty(value) {
 				continue
 			}
@@ -173,6 +177,11 @@ cardsLoop:
 					return nil, err
 				}
 			}
+		}
+		if card.Submission != nil && len(card.SubmittedValues) > 0 {
+			submission := *card.Submission
+			submission.Values = sanitized(card.SubmittedValues).(map[string]any)
+			card.Submission = &submission
 		}
 		out = append(out, card)
 	}

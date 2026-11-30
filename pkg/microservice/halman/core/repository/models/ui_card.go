@@ -46,25 +46,25 @@ type UIData struct {
 	Questions []UIQuestion `json:"questions,omitempty"`
 }
 type UICard struct {
-	ResourceSelections map[string]any      `json:"-"`
-	DraftFields        bool                `json:"-"`
-	SchemaVersion      int                 `json:"schema_version"`
-	ID                 string              `json:"id"`
-	ConversationID     string              `json:"conversation_id"`
-	RunID              string              `json:"run_id"`
-	AnswerVersion      int                 `json:"answer_version"`
-	Revision           int                 `json:"revision"`
-	Sequence           int                 `json:"sequence"`
-	SourceKey          string              `json:"-"`
-	Type               string              `json:"type"`
-	Title              string              `json:"title"`
-	Status             string              `json:"status"`
-	CreatedAt          time.Time           `json:"created_at"`
-	RunCreatedAt       time.Time           `json:"run_created_at"`
-	ExpiresAt          *time.Time          `json:"expires_at,omitempty"`
-	Data               json.RawMessage     `json:"data" swaggertype:"object"`
-	Actions            []UIAction          `json:"actions"`
-	Submission         *UISubmissionResult `json:"submission,omitempty"`
+	SubmittedValues map[string]any      `json:"-"`
+	DraftFields     bool                `json:"-"`
+	SchemaVersion   int                 `json:"schema_version"`
+	ID              string              `json:"id"`
+	ConversationID  string              `json:"conversation_id"`
+	RunID           string              `json:"run_id"`
+	AnswerVersion   int                 `json:"answer_version"`
+	Revision        int                 `json:"revision"`
+	Sequence        int                 `json:"sequence"`
+	SourceKey       string              `json:"-"`
+	Type            string              `json:"type"`
+	Title           string              `json:"title"`
+	Status          string              `json:"status"`
+	CreatedAt       time.Time           `json:"created_at"`
+	RunCreatedAt    time.Time           `json:"run_created_at"`
+	ExpiresAt       *time.Time          `json:"expires_at,omitempty"`
+	Data            json.RawMessage     `json:"data" swaggertype:"object"`
+	Actions         []UIAction          `json:"actions"`
+	Submission      *UISubmissionResult `json:"submission,omitempty"`
 }
 type UISubmissionRequest struct {
 	RequestID string         `json:"request_id"`
@@ -80,6 +80,8 @@ type UISubmissionResult struct {
 	SubmissionID        string  `json:"submission_id"`
 	ContinuationRunID   string  `json:"continuation_run_id"`
 	CurrentAttemptRunID string  `json:"current_attempt_run_id"`
+	// Values contains the authorized, redacted answers keyed by card field ID.
+	Values map[string]any `json:"values,omitempty"`
 }
 type UICardInput struct {
 	Title   string     `json:"title"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,11 +159,51 @@ func TestLegacyEmptyResourceValuesKeepSubmittedCardVisible(t *testing.T) {
 	service := &AgentService{Store: store}
 	cards, err := service.FilterUICards(context.Background(), "user", "", []models.UICard{{
 		ID: "card", RunID: "run", ConversationID: "conversation", Type: "resource_selector", Status: "submitted",
-		Submission:         &models.UISubmissionResult{SubmissionID: "submission"},
-		ResourceSelections: map[string]any{"unset": nil, "empty": "", "empty_list": []any{}},
+		Submission:      &models.UISubmissionResult{SubmissionID: "submission"},
+		SubmittedValues: map[string]any{"unset": nil, "empty": "", "empty_list": []any{}},
 	}}, cutoff)
 	if err != nil || len(cards) != 1 || cards[0].Submission == nil {
 		t.Fatalf("card hidden by empty selections: %v %v", cards, err)
+	}
+}
+
+func TestAuthorizedUICardsShowSubmittedValuesAndHideRevokedResources(t *testing.T) {
+	store, mock := mockStore(t)
+	cutoff := time.Now().Add(-time.Hour)
+	rows := sqlmock.NewRows([]string{"payload", "status", "revision", "draft_fields", "run_status", "submission_id", "action_id", "first_run", "attempt_run", "attempt_status", "submitted", "latest"})
+	for _, test := range []struct {
+		id, cardType, values string
+	}{
+		{"form", "form", `{"enabled":false,"attempts":0,"services":[],"note":"token=hidden-value"}`},
+		{"question", "question", `{"workflow":"release"}`},
+		{"allowed", "resource_selector", `{"project":{"project_key":"demo"}}`},
+		{"revoked", "resource_selector", `{"project":{"project_key":"revoked-project"}}`},
+	} {
+		card := models.UICard{ID: test.id, RunID: "run", ConversationID: "conversation", Type: test.cardType}
+		rows.AddRow(string(common.JSON(card)), "submitted", 3, false, "awaiting_input", "sub-"+test.id, "submit", "first", "next", "completed", test.values, "next")
+	}
+	mock.ExpectQuery("SELECT c.payload,c.status,c.revision").WithArgs("user", "user", cutoff, cutoff, "run", 51).WillReturnRows(rows)
+	mock.ExpectQuery("SELECT id,context,resource_scopes FROM ai_run").WithArgs("user", "conversation", cutoff, "run").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "context", "scopes"}).AddRow("run", "{}", "[]"))
+	service := &AgentService{Store: store, Platform: testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/authorization/auth-info" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		w.Write([]byte(`{"project_auth_info":{"demo":{}}}`))
+	})}
+	cards, err := service.AuthorizedUICards(context.Background(), "user", token("user"), "run", cutoff)
+	if err != nil || len(cards) != 3 {
+		t.Fatalf("expected three authorized submitted cards, got %#v, %v", cards, err)
+	}
+	for i, expected := range []string{
+		`"values":{"attempts":0,"enabled":false,"note":"token=[已隐藏]","services":[]}`,
+		`"values":{"workflow":"release"}`,
+		`"values":{"project":{"project_key":"demo"}}`,
+	} {
+		wire := string(common.JSON(cards[i]))
+		if !strings.Contains(wire, expected) || strings.Contains(wire, "hidden-value") {
+			t.Errorf("expected %s in authorized card, got %s", expected, wire)
+		}
 	}
 }
 

@@ -96,7 +96,7 @@ func (s *Store) readUICards(ctx context.Context, user, conversation, run, cursor
 	if limit < 1 || limit > 50 {
 		return nil, "", common.ErrInvalidRequest
 	}
-	query := "SELECT c.payload,c.status,c.revision,c.draft_fields,r.status,sub.id,sub.action_id,sub.continuation_run_id,sub.current_attempt_run_id,COALESCE(a.status,''),CASE WHEN sub.id IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(c.payload, '$.type'))<>'resource_selector' THEN NULL ELSE sub.values_json END,(SELECT n.id FROM ai_run n WHERE n.conversation_id=c.conversation_id ORDER BY n.created_at DESC,n.id DESC LIMIT 1) FROM ai_ui_card c JOIN ai_run r ON r.id=c.run_id JOIN ai_conversation v ON v.id=c.conversation_id LEFT JOIN ai_ui_submission sub ON sub.card_id=c.id LEFT JOIN ai_run a ON a.id=sub.current_attempt_run_id WHERE c.user_id=? AND v.user_id=? AND v.deleted_at IS NULL AND c.created_at>=? AND r.created_at>=?"
+	query := "SELECT c.payload,c.status,c.revision,c.draft_fields,r.status,sub.id,sub.action_id,sub.continuation_run_id,sub.current_attempt_run_id,COALESCE(a.status,''),sub.values_json,(SELECT n.id FROM ai_run n WHERE n.conversation_id=c.conversation_id ORDER BY n.created_at DESC,n.id DESC LIMIT 1) FROM ai_ui_card c JOIN ai_run r ON r.id=c.run_id JOIN ai_conversation v ON v.id=c.conversation_id LEFT JOIN ai_ui_submission sub ON sub.card_id=c.id LEFT JOIN ai_run a ON a.id=sub.current_attempt_run_id WHERE c.user_id=? AND v.user_id=? AND v.deleted_at IS NULL AND c.created_at>=? AND r.created_at>=?"
 	args := []any{user, user, cutoff, cutoff}
 	if conversation != "" {
 		query += " AND c.conversation_id=?"
@@ -127,13 +127,13 @@ func (s *Store) readUICards(ctx context.Context, user, conversation, run, cursor
 	defer rows.Close()
 	cards := []models.UICard{}
 	for rows.Next() {
-		var raw, selected []byte
+		var raw, submitted []byte
 		var c models.UICard
 		var status, runStatus, attemptStatus, latest string
 		var revision int
 		var draftFields bool
 		var submissionID, action, firstRun, attemptRun sql.NullString
-		if err := rows.Scan(&raw, &status, &revision, &draftFields, &runStatus, &submissionID, &action, &firstRun, &attemptRun, &attemptStatus, &selected, &latest); err != nil {
+		if err := rows.Scan(&raw, &status, &revision, &draftFields, &runStatus, &submissionID, &action, &firstRun, &attemptRun, &attemptStatus, &submitted, &latest); err != nil {
 			return nil, "", err
 		}
 		if err := json.Unmarshal(raw, &c); err != nil {
@@ -144,8 +144,8 @@ func (s *Store) readUICards(ctx context.Context, user, conversation, run, cursor
 		c.DraftFields = draftFields
 		if submissionID.Valid {
 			c.Submission = &models.UISubmissionResult{SubmissionID: submissionID.String, ActionID: action.String, ContinuationRunID: firstRun.String, CurrentAttemptRunID: attemptRun.String, CurrentAttemptStatus: attemptStatus}
-			if len(selected) > 0 {
-				if err := json.Unmarshal(selected, &c.ResourceSelections); err != nil {
+			if len(submitted) > 0 {
+				if err := json.Unmarshal(submitted, &c.SubmittedValues); err != nil {
 					return nil, "", err
 				}
 			}

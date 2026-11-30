@@ -12,7 +12,7 @@ import (
 
 // uiCards godoc
 // @Summary 查询 AI 助手会话的卡片历史
-// @Description 按源运行和卡片顺序倒序分页，仅返回当前用户有权查看的卡片。
+// @Description 按源运行和卡片顺序倒序分页，仅返回当前用户有权查看的卡片。已提交答案通过 `submission.values` 按字段 ID 返回，用于只读回显。
 // @Tags AI助手
 // @Produce json
 // @Param Authorization header string true "Bearer 用户登录令牌"

@@ -56,7 +56,7 @@ func TestCardWireSnapshotKeepsSubmissionValuesPrivate(t *testing.T) {
 		t.Fatalf("cards = %#v, %v", cards, err)
 	}
 	got := cards[0]
-	if got.Submission == nil || got.Submission.CurrentAttemptStatus != "interrupted" || got.Submission.CurrentAttemptRunID != "next" || len(got.ResourceSelections) != 1 {
+	if got.Submission == nil || got.Submission.CurrentAttemptStatus != "interrupted" || got.Submission.CurrentAttemptRunID != "next" || len(got.SubmittedValues) != 1 {
 		t.Fatalf("snapshot did not load latest attempt and private selection: %#v", got)
 	}
 	if matches := string(common.JSON(got)); strings.Contains(matches, "internal-project") {
