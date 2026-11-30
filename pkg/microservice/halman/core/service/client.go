@@ -101,7 +101,7 @@ func (p *PlatformClient) ModelOptions(ctx context.Context, cfg types.AIAssistant
 	options, err := p.ListModels(ctx, ids)
 	if !cfg.AllowUserModelSelection {
 		for i := range options {
-			options[i].ReasoningEfforts = []string{}
+			options[i].ReasoningEffortOptions = []string{}
 		}
 	}
 	return types.AIAssistantModelOptions{DefaultModelID: cfg.LLMIntegrationID, Models: options, AllowUserModelSelection: cfg.AllowUserModelSelection}, err
@@ -152,7 +152,7 @@ func (p *PlatformClient) selectModel(ctx context.Context, cfg *types.AIAssistant
 	if _, err := modelEndpoint(cfg); err != nil {
 		return nil, common.ErrInvalidModelPreference
 	}
-	if !allowsReasoningEffort(cfg.ReasoningEfforts, selection.ReasoningEffort) {
+	if !allowsReasoningEffort(cfg.ReasoningEffortOptions, selection.ReasoningEffort) {
 		return nil, common.ErrInvalidModelPreference
 	}
 	override := *cfg
@@ -174,16 +174,15 @@ func (p *PlatformClient) modelPreferenceAllowed(ctx context.Context, cfg, curren
 	}
 	if id == current.LLMIntegrationID {
 		_, err := modelEndpoint(current)
-		return err == nil && allowsReasoningEffort(current.ReasoningEfforts, cfg.PreferredReasoningEffort)
+		return err == nil && allowsReasoningEffort(current.ReasoningEffortOptions, cfg.PreferredReasoningEffort)
 	}
 	option, err := p.modelOption(ctx, id)
-	return err == nil && allowsReasoningEffort(option.ReasoningEfforts, cfg.PreferredReasoningEffort)
+	return err == nil && allowsReasoningEffort(option.ReasoningEffortOptions, cfg.PreferredReasoningEffort)
 }
 
-// Empty effort inherits the integration default. Nil lists retain compatibility
-// with runtime providers that only supply the protocol defaults.
+// An empty personal effort inherits the integration default.
 func allowsReasoningEffort(options []string, effort string) bool {
-	return effort == "" || options == nil || slices.Contains(options, effort)
+	return effort == "" || slices.Contains(options, effort)
 }
 
 func (p *PlatformClient) modelOption(ctx context.Context, id string) (types.AIAssistantModelOption, error) {
@@ -211,7 +210,7 @@ func (s *AgentService) UpdateModelPreference(ctx context.Context, user string, c
 		if err != nil {
 			return err
 		}
-		if !allowsReasoningEffort(option.ReasoningEfforts, preference.ReasoningEffort) {
+		if !allowsReasoningEffort(option.ReasoningEffortOptions, preference.ReasoningEffort) {
 			return fmt.Errorf("%w: 所选模型不允许此思考强度", common.ErrInvalidRequest)
 		}
 	}

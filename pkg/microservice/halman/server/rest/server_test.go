@@ -82,7 +82,7 @@ func TestHTTPModelPreferences(t *testing.T) {
 		ListModels: func(_ context.Context, ids []string) ([]types.AIAssistantModelOption, error) {
 			var result []types.AIAssistantModelOption
 			for _, id := range ids {
-				result = append(result, types.AIAssistantModelOption{ID: id, ReasoningEfforts: []string{"high"}})
+				result = append(result, types.AIAssistantModelOption{ID: id, ReasoningEffortOptions: []string{"high"}})
 			}
 			return result, nil
 		},
@@ -103,7 +103,7 @@ func TestHTTPModelPreferences(t *testing.T) {
 	const saved = `{"llm_integration_id":"alternate","reasoning_effort":"high"}`
 	request(http.MethodPut, path, "alice", saved, http.StatusForbidden)
 	request(http.MethodPut, path, "alice", `{}`, http.StatusForbidden)
-	if body := request(http.MethodGet, "/api/halman/models", "alice", "", http.StatusOK); strings.Contains(body, "alternate") || !strings.Contains(body, `"reasoning_efforts":[]`) {
+	if body := request(http.MethodGet, "/api/halman/models", "alice", "", http.StatusOK); strings.Contains(body, "alternate") || !strings.Contains(body, `"reasoning_effort_options":[]`) {
 		t.Fatalf("关闭时应只返回默认模型和空强度选项: %s", body)
 	}
 

@@ -131,7 +131,7 @@ halman 通过现有 MongoDB repository 直接加载助手开关、保留策略�
 
 | 方法和路径 | 用途 |
 | --- | --- |
-| `GET /api/halman/models` | 返回默认模型、`allow_user_model_selection` 和模型选项。关闭时仅返回默认模型及其集成设置，`reasoning_efforts` 为空 |
+| `GET /api/halman/models` | 返回默认模型、`allow_user_model_selection` 和模型选项。每个模型的 `reasoning_effort_options` 由模型集成设置提供，未配置时为 `[]`。关闭个人选择时仅返回默认模型及其集成设置，选项列表为空 |
 | `GET /api/halman/preferences` | 读取本人已保存的偏好。没有记录时返回 `{}` |
 | `PUT /api/halman/preferences` | 完整替换偏好，例如 `{"llm_integration_id":"模型集成ID","reasoning_effort":"low"}`。传 `{}` 清除。关闭选择开关时返回 HTTP 403 |
 | `POST /api/halman/conversations` | 新建本人会话 |

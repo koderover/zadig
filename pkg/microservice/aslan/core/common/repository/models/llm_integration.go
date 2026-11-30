@@ -38,8 +38,8 @@ type LLMIntegration struct {
 	UpdatedBy    string             `bson:"updated_by"     json:"updated_by"`
 	UpdateTime   int64              `bson:"update_time"    json:"update_time"`
 
-	ReasoningEfforts    []string `bson:"reasoning_efforts" json:"reasoning_efforts"`
-	llm.ModelParameters `bson:",inline"`
+	ReasoningEffortOptions []string `bson:"reasoning_effort_options" json:"reasoning_effort_options"`
+	llm.ModelParameters    `bson:",inline"`
 }
 
 func (llm LLMIntegration) TableName() string {
@@ -51,25 +51,25 @@ func (m LLMIntegration) SupportsAIAssistant() bool {
 		m.ProviderName != llm.ProviderAzure && m.ProviderName != llm.ProviderAzureAD
 }
 
-// AvailableReasoningEfforts uses protocol defaults for older integrations.
-func (m LLMIntegration) AvailableReasoningEfforts() []string {
-	if m.ReasoningEfforts == nil {
-		return llm.ReasoningEfforts(m.Protocol)
+// AvailableReasoningEffortOptions represents an unconfigured selection as an empty array.
+func (m LLMIntegration) AvailableReasoningEffortOptions() []string {
+	if m.ReasoningEffortOptions == nil {
+		return []string{}
 	}
-	return m.ReasoningEfforts
+	return m.ReasoningEffortOptions
 }
 
-func (m LLMIntegration) ValidateReasoningEfforts() error {
+func (m LLMIntegration) ValidateReasoningEffortOptions() error {
 	supported := llm.ReasoningEfforts(m.Protocol)
-	seen := make(map[string]bool, len(m.ReasoningEfforts))
-	for _, effort := range m.ReasoningEfforts {
+	seen := make(map[string]bool, len(m.ReasoningEffortOptions))
+	for _, effort := range m.ReasoningEffortOptions {
 		if !slices.Contains(supported, effort) || seen[effort] {
-			return fmt.Errorf("reasoning_efforts 包含无效或重复的值 %q", effort)
+			return fmt.Errorf("reasoning_effort_options 包含无效或重复的值 %q", effort)
 		}
 		seen[effort] = true
 	}
-	if m.ReasoningEffort != "" && !slices.Contains(m.AvailableReasoningEfforts(), m.ReasoningEffort) {
-		return fmt.Errorf("reasoning_effort 必须在 reasoning_efforts 列表中")
+	if len(m.ReasoningEffortOptions) > 0 && m.ReasoningEffort != "" && !slices.Contains(m.ReasoningEffortOptions, m.ReasoningEffort) {
+		return fmt.Errorf("reasoning_effort 必须在 reasoning_effort_options 列表中")
 	}
 	return nil
 }

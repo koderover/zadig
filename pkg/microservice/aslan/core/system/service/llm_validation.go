@@ -73,7 +73,7 @@ func validateLLMIntegration(args *commonmodels.LLMIntegration) error {
 	if err := args.ModelParameters.Validate(args.Protocol); err != nil {
 		return err
 	}
-	return args.ValidateReasoningEfforts()
+	return args.ValidateReasoningEffortOptions()
 }
 
 func supportedLLMProvider(provider llm.Provider) bool {

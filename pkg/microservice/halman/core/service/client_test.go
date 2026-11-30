@@ -271,16 +271,16 @@ func TestPersonalReasoningEffortUsesSelectedModelsList(t *testing.T) {
 			Enabled: true, LLMIntegrationID: "default", LLMIntegrationIDs: []string{"alternate"}, AllowUserModelSelection: true,
 		},
 		Protocol: "openai", Model: "default-model", BaseURL: "https://model.example/v1", Token: "test-token",
-		ReasoningEffort: "low", ReasoningEfforts: []string{"low"},
+		ReasoningEffort: "low", ReasoningEffortOptions: []string{"low"},
 	}
 	alternate := *cfg
 	alternate.LLMIntegrationID = "alternate"
 	alternate.ReasoningEffort = "medium"
-	alternate.ReasoningEfforts = []string{"medium", "high"}
+	alternate.ReasoningEffortOptions = []string{"medium", "high"}
 	client := &PlatformClient{
 		LoadModelRuntime: func(context.Context, string) (*types.AIAssistantRuntime, error) { return &alternate, nil },
 		ListModels: func(_ context.Context, ids []string) ([]types.AIAssistantModelOption, error) {
-			return []types.AIAssistantModelOption{{ID: ids[0], ReasoningEfforts: alternate.ReasoningEfforts}}, nil
+			return []types.AIAssistantModelOption{{ID: ids[0], ReasoningEffortOptions: alternate.ReasoningEffortOptions}}, nil
 		},
 	}
 
@@ -289,7 +289,7 @@ func TestPersonalReasoningEffortUsesSelectedModelsList(t *testing.T) {
 	if err != nil || run.ReasoningEffort != "high" || !client.modelPreferenceAllowed(ctx, run, cfg) {
 		t.Fatalf("expected selected model's high effort to work: %v", err)
 	}
-	alternate.ReasoningEfforts = []string{"medium"}
+	alternate.ReasoningEffortOptions = []string{"medium"}
 	if client.modelPreferenceAllowed(ctx, run, cfg) {
 		t.Fatal("removing the selected effort should stop subsequent model calls")
 	}
@@ -304,5 +304,10 @@ func TestPersonalReasoningEffortUsesSelectedModelsList(t *testing.T) {
 	run, err = client.selectModel(ctx, cfg, preference)
 	if err != nil || run.ReasoningEffort != "medium" {
 		t.Fatalf("omitting a personal effort should use the selected model's default: %v", err)
+	}
+	alternate.ReasoningEffortOptions = nil
+	preference.ReasoningEffort = "medium"
+	if _, err := client.selectModel(ctx, cfg, preference); !errors.Is(err, common.ErrInvalidModelPreference) {
+		t.Fatalf("unset options should disable explicit personal selection: %v", err)
 	}
 }

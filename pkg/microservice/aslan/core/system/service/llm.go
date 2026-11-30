@@ -187,8 +187,8 @@ func preserveLLMIntegrationFields(args, current *commonmodels.LLMIntegration) {
 	if args.Token == "" || args.Token == setting.MaskValue {
 		args.Token = current.Token
 	}
-	if args.ReasoningEfforts == nil {
-		args.ReasoningEfforts = current.ReasoningEfforts
+	if args.ReasoningEffortOptions == nil {
+		args.ReasoningEffortOptions = current.ReasoningEffortOptions
 	}
 }
 

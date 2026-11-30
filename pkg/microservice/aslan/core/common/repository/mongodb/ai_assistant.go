@@ -55,7 +55,7 @@ func (c *SystemSettingColl) GetAIAssistantRuntimeForModel(ctx context.Context, m
 	runtime.ContextWindow = integration.ContextWindow
 	runtime.MaxOutputTokens = integration.MaxOutputTokens
 	runtime.ReasoningEffort = integration.ReasoningEffort
-	runtime.ReasoningEfforts = integration.AvailableReasoningEfforts()
+	runtime.ReasoningEffortOptions = integration.AvailableReasoningEffortOptions()
 	if integration.EnableProxy {
 		proxies := &ProxyColl{Collection: c.Database().Collection(models.Proxy{}.TableName())}
 		items, err := proxies.ListWithContext(ctx, &ProxyArgs{})
@@ -90,7 +90,7 @@ func (c *SystemSettingColl) ListAIAssistantModels(ctx context.Context, ids []str
 			continue
 		}
 		options = append(options, types.AIAssistantModelOption{
-			ID: id, Name: cmp.Or(item.Name, item.Model, id), DefaultReasoningEffort: item.ReasoningEffort, ReasoningEfforts: item.AvailableReasoningEfforts(),
+			ID: id, Name: cmp.Or(item.Name, item.Model, id), DefaultReasoningEffort: item.ReasoningEffort, ReasoningEffortOptions: item.AvailableReasoningEffortOptions(),
 		})
 	}
 	return options, nil

@@ -78,7 +78,7 @@ type AIAssistantModelOption struct {
 	ID                     string   `json:"llm_integration_id"`
 	Name                   string   `json:"name"`
 	DefaultReasoningEffort string   `json:"default_reasoning_effort"`
-	ReasoningEfforts       []string `json:"reasoning_efforts"`
+	ReasoningEffortOptions []string `json:"reasoning_effort_options"`
 }
 
 type AIAssistantModelOptions struct {
@@ -92,7 +92,7 @@ type AIAssistantRuntime struct {
 	AIAssistantConfig
 	UsingModelPreference     bool     `json:"-"`
 	PreferredReasoningEffort string   `json:"-"`
-	ReasoningEfforts         []string `json:"-"`
+	ReasoningEffortOptions   []string `json:"-"`
 	Language                 string   `json:"-"`
 	Protocol                 string   `json:"protocol"`
 	Provider                 string   `json:"provider"`

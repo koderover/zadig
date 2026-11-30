@@ -72,7 +72,7 @@ func TestStartStreamSubscribesBeforeModelAndSurvivesRequestDisconnect(t *testing
 	cfg := &types.AIAssistantRuntime{
 		AIAssistantConfig: types.AIAssistantConfig{Enabled: true, AllowUserModelSelection: true, HistoryRetentionDays: 90, LLMIntegrationID: "default", LLMIntegrationIDs: []string{"selected"}, RunTimeoutSeconds: model.IntPtr(60)},
 		Protocol:          "openai", BaseURL: "http://model.test/v1", Model: "test", Token: "model-secret", Language: "en-us",
-		MaxOutputTokens: 512, ReasoningEffort: "medium",
+		MaxOutputTokens: 512, ReasoningEffort: "medium", ReasoningEffortOptions: []string{"low", "medium"},
 	}
 	platform := testPlatform(t, func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("{}")) })
 	current := *cfg
