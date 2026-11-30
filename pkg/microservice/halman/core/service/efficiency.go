@@ -11,6 +11,7 @@ import (
 )
 
 const efficiencyInsightAction = "efficiency_over"
+const maxEfficiencyProjects = 10
 
 func (p *PlatformClient) authorizeScope(ctx context.Context, authorization string, scope models.ResourceScope) error {
 	return p.authorizeScopes(ctx, authorization, []models.ResourceScope{scope})
@@ -21,7 +22,7 @@ func (p *PlatformClient) authorizeEfficiency(ctx context.Context, authorization 
 }
 
 func validateEfficiencyInput(input *models.EfficiencyDiagnosisInput, now time.Time) error {
-	if len(input.Projects) == 0 || len(input.Projects) > 10 {
+	if len(input.Projects) == 0 || len(input.Projects) > maxEfficiencyProjects {
 		return fmt.Errorf("请明确指定一到十个项目，不支持自动扫描全部项目")
 	}
 	for i, name := range input.Projects {
@@ -82,7 +83,21 @@ func (s *AgentService) diagnoseEfficiency(ctx context.Context, input models.Effi
 		missing = append(missing, "分析结束时间")
 	}
 	if len(missing) > 0 {
-		return s.saveSkillInput(ctx, e, input, missing)
+		draft, err := s.saveSkillInput(ctx, e, input, missing)
+		if err == nil && e.UICardsEnabled && !e.UIPending && len(input.Projects) == 0 && len(missing) == 1 {
+			in := models.UICardInput{
+				Title: e.Language.Text("选择要诊断的项目", "Select projects to diagnose"),
+				Data: models.UIData{Fields: []models.UIField{{
+					ID: "project_list", Label: e.Language.Text("项目（最多十个）", "Projects (up to 10)"),
+					ResourceType: "project", Multiple: true, Required: true,
+				}}},
+				Actions: []models.UIAction{{ID: "submit", Type: "submit", Label: e.Language.Text("提交并继续", "Submit and continue")}},
+			}
+			if _, err := s.emitUICard(ctx, e, "resource_selector", in, "efficiency_diagnosis"); err != nil {
+				e.UIFallback = e.Language.Text("请提供要诊断的项目名称或标识，最多十个。", "Enter the names or identifiers of up to ten projects to diagnose.")
+			}
+		}
+		return draft, err
 	}
 	if err := validateEfficiencyInput(&input, time.Now()); err != nil {
 		return nil, err

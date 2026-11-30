@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,7 +13,106 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/common"
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 	"github.com/koderover/zadig/v2/pkg/types"
+	"trpc.group/trpc-go/trpc-agent-go/model"
 )
+
+func TestEfficiencyProjectPickerPreservesDraftAndRunsReport(t *testing.T) {
+	store, mock := mockStore(t)
+	source := reportExecution("efficiency_diagnosis")
+	source.UICardsEnabled, source.Run.SkillID = true, source.SkillID
+	events := make(chan StreamEvent, 1)
+	next := reportExecution(source.SkillID)
+	next.Run.ID, next.RootID = "next", source.Run.ID
+	source.Run.Context = models.PageContext{ProjectKey: "page-project"}
+	requested := models.EfficiencyDiagnosisInput{StartTime: source.Run.CreatedAt.AddDate(0, 0, -30).Unix(), EndTime: source.Run.CreatedAt.Unix(), Question: "分析交付瓶颈"}
+	posts := 0
+	s := &AgentService{
+		Store:  store,
+		active: map[string]*activeRun{source.Run.ID: {subscribers: map[chan StreamEvent]struct{}{events: {}}}},
+		Platform: testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/authorization/auth-info":
+				w.Write([]byte(`{"project_auth_info":{"demo":{},"second":{}},"system_actions":{"data_center":{"ViewInsight":true}}}`))
+			case "/api/v1/picket/projects":
+				w.Write([]byte(`[{"project_name":"demo"},{"project_name":"second"},{"project_name":"revoked"}]`))
+			case "/api/stat/v2/ai/analysis":
+				posts++
+				var body struct {
+					models.EfficiencyDiagnosisInput
+					Prompt string `json:"prompt"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.Join(body.Projects, ",") != "demo,second" ||
+					body.StartTime != requested.StartTime || body.EndTime != requested.EndTime || body.Prompt != requested.Question || r.Method != http.MethodPost {
+					t.Errorf("wrong report target or dates: %+v, %v", body, err)
+				}
+				w.Write([]byte(`{"answer":"发布耗时较长"}`))
+			default:
+				t.Errorf("unexpected call %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}),
+	}
+	expectReportScope(mock, true)
+	expectSkillInputSave(mock, source, "awaiting_input")
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT user_id FROM ai_conversation").WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user"))
+	mock.ExpectQuery("SELECT status FROM ai_run").WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow("running"))
+	mock.ExpectQuery("SELECT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"pending_confirmation"}).AddRow(false))
+	mock.ExpectQuery("SELECT payload FROM ai_ui_card").WillReturnRows(sqlmock.NewRows([]string{"payload"}))
+	mock.ExpectQuery("SELECT COUNT").WillReturnRows(sqlmock.NewRows([]string{"count", "pending"}).AddRow(0, 0))
+	mock.ExpectExec("INSERT INTO ai_ui_card").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	if _, err := s.diagnoseEfficiency(context.WithValue(context.Background(), executionKey{}, source), requested); err != nil {
+		t.Fatal(err)
+	}
+	var card models.UICard
+	select {
+	case event := <-events:
+		card = *event.Data.(*models.UICard)
+	default:
+		t.Fatal("expected the project picker after saving the draft")
+	}
+	data, err := common.UIDataOf(card)
+	if err != nil || !card.DraftFields || card.Type != "resource_selector" || len(data.Fields) != 1 ||
+		data.Fields[0].ResourceType != "project" || !data.Fields[0].Multiple || !data.Fields[0].Required || posts != 0 {
+		t.Fatalf("unexpected project picker: %+v, %v", data, err)
+	}
+	card.Status = "pending"
+	source.Run.Plan = common.JSON(models.OperationPlan{Input: source.SkillInput})
+	u := &models.UIContinuation{Card: card, SourceRun: source.Run, Revision: card.Revision, ActionID: "submit",
+		Values: map[string]any{}}
+	tooMany := make([]any, maxEfficiencyProjects+1)
+	for i := range tooMany {
+		tooMany[i] = map[string]any{"project_key": "demo"}
+	}
+	u.Values["project_list"] = tooMany
+	if err := s.prepareUICardRun(context.Background(), source.Authorization, u); !errors.Is(err, common.ErrInvalidRequest) {
+		t.Fatalf("too many selections should be rejected: %v", err)
+	}
+	u.Values["project_list"] = []any{map[string]any{"project_key": "revoked"}}
+	if err := s.prepareUICardRun(context.Background(), source.Authorization, u); err == nil {
+		t.Fatal("unauthorized projects must not be accepted")
+	}
+	u.Values["project_list"] = []any{map[string]any{"project_key": "demo"}, map[string]any{"project_key": "second"}}
+	if err := s.prepareUICardRun(context.Background(), source.Authorization, u); err != nil {
+		t.Fatal(err)
+	}
+	mock.ExpectQuery("SELECT id,context,resource_scopes FROM ai_run").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "context", "scopes"}).AddRow("run", "{}", `[{"system_action":"efficiency_over"}]`))
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT resource_scopes FROM ai_run").WithArgs("next", "user").WillReturnRows(sqlmock.NewRows([]string{"scopes"}).AddRow("[]"))
+	mock.ExpectExec("UPDATE ai_run SET context=.*resource_scopes=").WithArgs(sqlmock.AnyArg(), reportScopeArgument{true}, "next", "user").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	expectSkillInputSave(mock, next, nil)
+	next.UIContinuation = u
+	req := &model.Request{Messages: []model.Message{model.NewUserMessage("提交")}}
+	if _, err := s.prepareUIModelRequest(context.WithValue(context.Background(), executionKey{}, next), next, req); err != nil {
+		t.Fatal(err)
+	}
+	if posts != 1 || !next.EvidenceRead.Load() || !strings.Contains(req.Messages[len(req.Messages)-1].Content, "发布耗时较长") {
+		t.Fatalf("expected one report for the selected projects, got %d: %+v", posts, req.Messages)
+	}
+}
 
 func TestUIOptionsApplyParentAndCurrentPermissions(t *testing.T) {
 	store, mock := mockStore(t)

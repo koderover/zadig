@@ -91,6 +91,17 @@ func (s *AgentService) prepareUICardRun(ctx context.Context, auth string, u *mod
 	if err := common.ValidateUIValues(card, u.ActionID, u.Values); err != nil {
 		return err
 	}
+	efficiencyDraft := card.DraftFields && u.SourceRun.SkillID == "efficiency_diagnosis"
+	if efficiencyDraft {
+		var selected []models.UIResource
+		if err := json.Unmarshal(common.JSON(u.Values["project_list"]), &selected); err != nil || len(selected) == 0 || len(selected) > maxEfficiencyProjects {
+			return fmt.Errorf("%w: 请选择一到十个项目", common.ErrInvalidRequest)
+		}
+		u.EfficiencyProjects = make([]string, len(selected))
+		for i, resource := range selected {
+			u.EfficiencyProjects[i] = resource.ProjectKey
+		}
+	}
 	if card.Type == "resource_selector" {
 		// Keep the original fingerprint, but store and forward only actual choices.
 		normalized := make(map[string]any, len(u.Values))
@@ -106,7 +117,7 @@ func (s *AgentService) prepareUICardRun(ctx context.Context, auth string, u *mod
 		}
 		u.ResourceScopes = scopes
 	}
-	if card.DraftFields && u.ActionID != "skip" {
+	if card.DraftFields && !efficiencyDraft && u.ActionID != "skip" {
 		patch, err := onboardingCardPatch(u.SourceRun, u.Values)
 		if err != nil {
 			return err

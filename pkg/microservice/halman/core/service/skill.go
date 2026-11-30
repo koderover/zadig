@@ -84,7 +84,7 @@ func (s *AgentService) tools() []tool.Tool {
 		function.NewFunctionTool(s.inspectEnvironment, outputSchema, function.WithName("environment_inspection"), function.WithDescription("仅在用户明确要求巡检、检查或分析整个环境的健康状态时调用。当前环境页、环境参数或单独的检查/分析字样不能作为巡检意图；服务日志、状态、事件及异常分析使用 service_diagnosis。范围不明时先补问；巡检意图已明确但目标参数缺失时先保存草稿。调用原巡检功能并读取原模型报告，不配置定时任务、不执行修复。")),
 		function.NewFunctionTool(s.environmentInspectionHistory, outputSchema, function.WithName("environment_inspection_history"), function.WithDescription("查看指定环境的原有巡检历史，默认最近五条；历史结果不能当成当前健康状态。")),
 		function.NewFunctionTool(s.environmentServiceEvidence, outputSchema, function.WithName("environment_service_evidence"), function.WithDescription("仅在已经开始的环境巡检内补充指定服务的有限日志、事件和状态，每轮最多三个服务，不执行修复。单独查看服务日志使用 service_diagnosis，goal=diagnose。")),
-		function.NewFunctionTool(s.diagnoseEfficiency, outputSchema, function.WithName("efficiency_diagnosis"), function.WithDescription("效能诊断：仅分析明确指定的项目，使用原功能报告；需效能洞察权限，不要求项目权限。默认三十天，最多十个项目、九十天。不传项目时先补问，不扫描全部项目。")),
+		function.NewFunctionTool(s.diagnoseEfficiency, outputSchema, function.WithName("efficiency_diagnosis"), function.WithDescription("效能诊断：仅分析明确指定的项目，使用原功能报告；需效能洞察权限，直接指定项目不要求逐项目查看权限。默认三十天，最多十个项目、九十天。用户未指定项目时仍先调用本工具，省略 project_list，后端保存草稿并在时间范围已知时发项目多选卡；不要另行拼装发卡参数。")),
 	}
 }
 

@@ -33,7 +33,7 @@ func (s *AgentService) emitUICard(ctx context.Context, e *execution, kind string
 	}
 	now := time.Now().UTC()
 	expires := now.Add(30 * time.Minute)
-	c := models.UICard{DraftFields: key == "project_onboarding", SchemaVersion: 1, ConversationID: e.Run.ConversationID, RunID: e.Run.ID, RunCreatedAt: e.Run.CreatedAt, AnswerVersion: e.Run.AnswerVersion, Type: kind, Title: in.Title, Status: status, Data: common.JSON(in.Data), Actions: in.Actions}
+	c := models.UICard{DraftFields: key == "project_onboarding" || key == "efficiency_diagnosis", SchemaVersion: 1, ConversationID: e.Run.ConversationID, RunID: e.Run.ID, RunCreatedAt: e.Run.CreatedAt, AnswerVersion: e.Run.AnswerVersion, Type: kind, Title: in.Title, Status: status, Data: common.JSON(in.Data), Actions: in.Actions}
 	if c.AnswerVersion < 1 {
 		c.AnswerVersion = 1
 	}

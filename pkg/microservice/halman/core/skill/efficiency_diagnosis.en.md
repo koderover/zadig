@@ -18,7 +18,7 @@ One or more explicit project names or keys, plus an analysis time range. Default
 
 ## Clarification
 
-Call the Skill's business tool even when parameters are incomplete, then ask about the returned `missing_fields`. Continue the same task with its `skill_execution_id` and submit only parameters added or changed in the current turn. The backend restores saved parameters; a new page must not replace the original target.
+Call the Skill's business tool even when parameters are incomplete. If only projects are missing, the backend saves the draft and displays a project picker. Wait for a selection or a text reply. Ask about any other returned `missing_fields`. Continue the same task with its `skill_execution_id` and submit only parameters added or changed in the current turn. The backend restores saved parameters; a new page must not replace the original target.
 
 Ask about missing or ambiguous projects. If the project count or time range exceeds the limit, or only one time boundary is supplied, request a complete, bounded scope. Do not substitute the current page's project for an analysis target the user has not explicitly specified.
 

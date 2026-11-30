@@ -101,8 +101,9 @@ type UIResourceOption struct {
 }
 
 type UIContinuation struct {
-	OnboardingPatch *OnboardingInput
-	ResourceScopes  []ResourceScope
+	OnboardingPatch    *OnboardingInput
+	EfficiencyProjects []string
+	ResourceScopes     []ResourceScope
 	// Input is built from the authorized card and validated values; never accepted from JSON.
 	Input        json.RawMessage
 	Card         UICard
