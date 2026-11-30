@@ -192,7 +192,7 @@ func OpenAPICreateCollaborationMode(c *gin.Context) {
 }
 
 // @summary 删除协作模式
-// @description 删除协作模式
+// @description 删除协作模式，并立即撤销已有成员通过该模式获得的权限。成员的独立副本（new 类型）也会一并删除
 // @tags 	OpenAPI
 // @accept 	json
 // @produce json
@@ -230,7 +230,7 @@ func OpenAPIDeleteCollaborationMode(c *gin.Context) {
 		}
 	}
 
-	ctx.RespErr = service.DeleteCollaborationMode(ctx.Account, projectKey, name, ctx.Logger)
+	ctx.RespErr = service.OpenAPIDeleteCollaborationModeAndSync(ctx.Account, ctx.RequestID, projectKey, name, ctx.Logger)
 }
 
 // @summary 查询协作模式列表

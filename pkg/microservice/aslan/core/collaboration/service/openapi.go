@@ -445,6 +445,18 @@ func OpenAPIUpdateCollaborationModeAndSync(userName, requestID string, collabora
 	return nil
 }
 
+// OpenAPIDeleteCollaborationModeAndSync deletes the collaboration mode and then syncs its existing
+// members, so that the permissions granted by the mode are revoked immediately. Members that only
+// use OpenAPI never open the web console, which is where the instances are cleaned up otherwise.
+func OpenAPIDeleteCollaborationModeAndSync(userName, requestID, projectName, name string, logger *zap.SugaredLogger) error {
+	if err := OpenAPIDeleteCollaborationMode(userName, projectName, name, logger); err != nil {
+		return err
+	}
+
+	syncCollaborationModeMembers(projectName, name, requestID, logger)
+	return nil
+}
+
 // syncCollaborationModeMembers syncs every user that already has an instance of the mode.
 // Users without an instance have never accepted the mode, they still go through the web
 // console to confirm it. Failures are logged only, the mode itself has been saved.
