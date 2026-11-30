@@ -84,7 +84,7 @@ func TestStartStreamSubscribesBeforeModelAndSurvivesRequestDisconnect(t *testing
 		return &selected, nil
 	}
 	platform.ListModels = func(context.Context, []string) ([]types.AIAssistantModelOption, error) {
-		return []types.AIAssistantModelOption{{ID: "selected"}}, nil
+		return []types.AIAssistantModelOption{{ID: "selected", ReasoningEffortOptions: cfg.ReasoningEffortOptions}}, nil
 	}
 	s := &AgentService{Store: store, Platform: platform, Sessions: inmemory.NewSessionService(), Context: context.Background(), maxConcurrentRuns: 1, active: make(map[string]*activeRun)}
 	t.Cleanup(func() { s.Close() })
