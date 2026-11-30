@@ -297,6 +297,19 @@ func updateVisitTime(uid string, cis []*models.CollaborationInstance, logger *za
 	return nil
 }
 
+// collaborationVisitTouchInterval limits how often OpenAPI requests refresh the last visit time.
+// Recycling is counted in days, so a refresh at most once an hour does not change its result
+// while avoiding a write for every request of high frequency API callers.
+const collaborationVisitTouchInterval = time.Hour
+
+// TouchCollaborationVisitTime refreshes the last visit time of the user's collaboration instances
+// in the project. It is used for OpenAPI requests, which do not go through the web sync, so that
+// members using OpenAPI only are not recycled while they are still using the project.
+func TouchCollaborationVisitTime(projectName, uid string) error {
+	now := time.Now()
+	return mongodb.NewCollaborationInstanceColl().TouchVisitTime(projectName, uid, now.Add(-collaborationVisitTouchInterval).Unix(), now.Unix())
+}
+
 func GetCollaborationUpdate(projectName, uid, identityType, userName string, logger *zap.SugaredLogger) (*GetCollaborationUpdateResp, error) {
 	return getCollaborationUpdate(projectName, uid, identityType, userName, true, logger)
 }
