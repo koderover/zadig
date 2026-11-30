@@ -17,6 +17,9 @@ limitations under the License.
 package models
 
 import (
+	"fmt"
+	"slices"
+
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
 	"github.com/koderover/zadig/v2/pkg/tool/llm"
@@ -35,6 +38,7 @@ type LLMIntegration struct {
 	UpdatedBy    string             `bson:"updated_by"     json:"updated_by"`
 	UpdateTime   int64              `bson:"update_time"    json:"update_time"`
 
+	ReasoningEfforts    []string `bson:"reasoning_efforts" json:"reasoning_efforts"`
 	llm.ModelParameters `bson:",inline"`
 }
 
@@ -45,4 +49,27 @@ func (llm LLMIntegration) TableName() string {
 func (m LLMIntegration) SupportsAIAssistant() bool {
 	return (m.Protocol == "" || m.Protocol == llm.ProtocolOpenAI) &&
 		m.ProviderName != llm.ProviderAzure && m.ProviderName != llm.ProviderAzureAD
+}
+
+// AvailableReasoningEfforts uses protocol defaults for older integrations.
+func (m LLMIntegration) AvailableReasoningEfforts() []string {
+	if m.ReasoningEfforts == nil {
+		return llm.ReasoningEfforts(m.Protocol)
+	}
+	return m.ReasoningEfforts
+}
+
+func (m LLMIntegration) ValidateReasoningEfforts() error {
+	supported := llm.ReasoningEfforts(m.Protocol)
+	seen := make(map[string]bool, len(m.ReasoningEfforts))
+	for _, effort := range m.ReasoningEfforts {
+		if !slices.Contains(supported, effort) || seen[effort] {
+			return fmt.Errorf("reasoning_efforts 包含无效或重复的值 %q", effort)
+		}
+		seen[effort] = true
+	}
+	if m.ReasoningEffort != "" && !slices.Contains(m.AvailableReasoningEfforts(), m.ReasoningEffort) {
+		return fmt.Errorf("reasoning_effort 必须在 reasoning_efforts 列表中")
+	}
+	return nil
 }

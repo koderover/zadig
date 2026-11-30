@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,8 +152,12 @@ func (p *PlatformClient) selectModel(ctx context.Context, cfg *types.AIAssistant
 	if _, err := modelEndpoint(cfg); err != nil {
 		return nil, common.ErrInvalidModelPreference
 	}
+	if !allowsReasoningEffort(cfg.ReasoningEfforts, selection.ReasoningEffort) {
+		return nil, common.ErrInvalidModelPreference
+	}
 	override := *cfg
 	override.UsingModelPreference = true
+	override.PreferredReasoningEffort = selection.ReasoningEffort
 	if selection.ReasoningEffort != "" {
 		override.ReasoningEffort = selection.ReasoningEffort
 	}
@@ -169,20 +174,32 @@ func (p *PlatformClient) modelPreferenceAllowed(ctx context.Context, cfg, curren
 	}
 	if id == current.LLMIntegrationID {
 		_, err := modelEndpoint(current)
-		return err == nil
+		return err == nil && allowsReasoningEffort(current.ReasoningEfforts, cfg.PreferredReasoningEffort)
 	}
-	available, err := p.modelAvailable(ctx, id)
-	return err == nil && available
+	option, err := p.modelOption(ctx, id)
+	return err == nil && allowsReasoningEffort(option.ReasoningEfforts, cfg.PreferredReasoningEffort)
 }
 
-func (p *PlatformClient) modelAvailable(ctx context.Context, id string) (bool, error) {
+// Empty effort inherits the integration default. Nil lists retain compatibility
+// with runtime providers that only supply the protocol defaults.
+func allowsReasoningEffort(options []string, effort string) bool {
+	return effort == "" || options == nil || slices.Contains(options, effort)
+}
+
+func (p *PlatformClient) modelOption(ctx context.Context, id string) (types.AIAssistantModelOption, error) {
 	if p.ListModels == nil {
-		return false, common.ErrModelUnavailable
+		return types.AIAssistantModelOption{}, common.ErrModelUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	options, err := p.ListModels(ctx, []string{id})
-	return len(options) == 1 && options[0].ID == id, err
+	if err != nil {
+		return types.AIAssistantModelOption{}, err
+	}
+	if len(options) != 1 || options[0].ID != id {
+		return types.AIAssistantModelOption{}, common.ErrInvalidModelPreference
+	}
+	return options[0], nil
 }
 
 func (s *AgentService) UpdateModelPreference(ctx context.Context, user string, cfg *types.AIAssistantRuntime, preference models.ModelSelection) error {
@@ -190,12 +207,12 @@ func (s *AgentService) UpdateModelPreference(ctx context.Context, user string, c
 		return err
 	}
 	if id := preference.LLMIntegrationID; id != "" {
-		available, err := s.Platform.modelAvailable(ctx, id)
+		option, err := s.Platform.modelOption(ctx, id)
 		if err != nil {
 			return err
 		}
-		if !available {
-			return common.ErrInvalidModelPreference
+		if !allowsReasoningEffort(option.ReasoningEfforts, preference.ReasoningEffort) {
+			return fmt.Errorf("%w: 所选模型不允许此思考强度", common.ErrInvalidRequest)
 		}
 	}
 	return s.Store.SaveModelPreference(ctx, user, preference)

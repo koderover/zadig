@@ -70,7 +70,10 @@ func validateLLMIntegration(args *commonmodels.LLMIntegration) error {
 			return fmt.Errorf("base_url is invalid")
 		}
 	}
-	return args.ModelParameters.Validate(args.Protocol)
+	if err := args.ModelParameters.Validate(args.Protocol); err != nil {
+		return err
+	}
+	return args.ValidateReasoningEfforts()
 }
 
 func supportedLLMProvider(provider llm.Provider) bool {

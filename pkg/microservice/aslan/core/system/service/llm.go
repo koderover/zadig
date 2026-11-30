@@ -131,7 +131,7 @@ func ValidateLLMIntegration(ctx context.Context, id string, args *commonmodels.L
 		if err != nil {
 			return fmt.Errorf("验证 LLM 集成失败: find llm integration: %s", err)
 		}
-		restoreLLMIntegrationToken(args, current)
+		preserveLLMIntegrationFields(args, current)
 	}
 	if err := validateLLMIntegration(args); err != nil {
 		return fmt.Errorf("验证 LLM 集成失败: %s", err)
@@ -160,7 +160,7 @@ func UpdateLLMIntegration(ctx context.Context, ID string, args *commonmodels.LLM
 		if err != nil {
 			return fmt.Errorf("find llm integration: %w", err)
 		}
-		restoreLLMIntegrationToken(args, current)
+		preserveLLMIntegrationFields(args, current)
 		if err := validateLLMIntegration(args); err != nil {
 			return err
 		}
@@ -183,9 +183,12 @@ func UpdateLLMIntegration(ctx context.Context, ID string, args *commonmodels.LLM
 	return nil
 }
 
-func restoreLLMIntegrationToken(args, current *commonmodels.LLMIntegration) {
+func preserveLLMIntegrationFields(args, current *commonmodels.LLMIntegration) {
 	if args.Token == "" || args.Token == setting.MaskValue {
 		args.Token = current.Token
+	}
+	if args.ReasoningEfforts == nil {
+		args.ReasoningEfforts = current.ReasoningEfforts
 	}
 }
 

@@ -40,6 +40,8 @@ type CreateLLMIntegrationRequest struct {
 	EnableProxy  bool         `json:"enable_proxy"`
 	IsDefault    bool         `json:"is_default"`
 
+	// Omit to keep the current list on update. An empty list disables explicit selection.
+	ReasoningEfforts []string `json:"reasoning_efforts"`
 	llm.ModelParameters
 }
 
@@ -132,8 +134,11 @@ func GetLLMIntegration(c *gin.Context) {
 	}
 
 	integration, err := service.GetLLMIntegration(context.TODO(), id)
-	if err == nil && !hasAIManagementPermission(ctx, true) {
-		maskLLMIntegrationTokens(integration)
+	if err == nil {
+		integration.ReasoningEfforts = integration.AvailableReasoningEfforts()
+		if !hasAIManagementPermission(ctx, true) {
+			maskLLMIntegrationTokens(integration)
+		}
 	}
 	ctx.Resp, ctx.RespErr = integration, err
 }
@@ -154,8 +159,13 @@ func ListLLMIntegration(c *gin.Context) {
 	defer internalhandler.JSONResponse(c, ctx)
 
 	integrations, err := service.ListLLMIntegration(context.TODO())
-	if err == nil && !hasAIManagementPermission(ctx, true) {
-		maskLLMIntegrationTokens(integrations...)
+	if err == nil {
+		for _, integration := range integrations {
+			integration.ReasoningEfforts = integration.AvailableReasoningEfforts()
+		}
+		if !hasAIManagementPermission(ctx, true) {
+			maskLLMIntegrationTokens(integrations...)
+		}
 	}
 	ctx.Resp, ctx.RespErr = integrations, err
 }
@@ -206,7 +216,7 @@ func CheckLLMIntegration(c *gin.Context) {
 }
 
 // @Summary Update a llm integration
-// @Description Update a llm integration
+// @Description reasoning_efforts 为当前模型允许的思考强度。省略时保留已保存的列表，传 [] 时只允许使用模型默认强度。
 // @Description 需要 AI 能力编辑权限。
 // @Tags 	system
 // @Accept 	json
@@ -277,6 +287,7 @@ func convertLLMArgToModel(args *CreateLLMIntegrationRequest) *commonmodels.LLMIn
 		Model:        args.Model,
 		IsDefault:    args.IsDefault,
 
-		ModelParameters: args.ModelParameters,
+		ModelParameters:  args.ModelParameters,
+		ReasoningEfforts: args.ReasoningEfforts,
 	}
 }

@@ -263,3 +263,46 @@ func TestSubscribeKeepsNewestConnectionWhenFull(t *testing.T) {
 		t.Fatalf("最新连接应保持可用: %+v", event)
 	}
 }
+
+func TestPersonalReasoningEffortUsesSelectedModelsList(t *testing.T) {
+	ctx := context.Background()
+	cfg := &types.AIAssistantRuntime{
+		AIAssistantConfig: types.AIAssistantConfig{
+			Enabled: true, LLMIntegrationID: "default", LLMIntegrationIDs: []string{"alternate"}, AllowUserModelSelection: true,
+		},
+		Protocol: "openai", Model: "default-model", BaseURL: "https://model.example/v1", Token: "test-token",
+		ReasoningEffort: "low", ReasoningEfforts: []string{"low"},
+	}
+	alternate := *cfg
+	alternate.LLMIntegrationID = "alternate"
+	alternate.ReasoningEffort = "medium"
+	alternate.ReasoningEfforts = []string{"medium", "high"}
+	client := &PlatformClient{
+		LoadModelRuntime: func(context.Context, string) (*types.AIAssistantRuntime, error) { return &alternate, nil },
+		ListModels: func(_ context.Context, ids []string) ([]types.AIAssistantModelOption, error) {
+			return []types.AIAssistantModelOption{{ID: ids[0], ReasoningEfforts: alternate.ReasoningEfforts}}, nil
+		},
+	}
+
+	preference := models.ModelSelection{LLMIntegrationID: "alternate", ReasoningEffort: "high"}
+	run, err := client.selectModel(ctx, cfg, preference)
+	if err != nil || run.ReasoningEffort != "high" || !client.modelPreferenceAllowed(ctx, run, cfg) {
+		t.Fatalf("expected selected model's high effort to work: %v", err)
+	}
+	alternate.ReasoningEfforts = []string{"medium"}
+	if client.modelPreferenceAllowed(ctx, run, cfg) {
+		t.Fatal("removing the selected effort should stop subsequent model calls")
+	}
+	if _, err := client.selectModel(ctx, cfg, preference); !errors.Is(err, common.ErrInvalidModelPreference) {
+		t.Fatalf("expected invalid saved preference, got %v", err)
+	}
+	service := &AgentService{Platform: client}
+	if err := service.UpdateModelPreference(ctx, "user", cfg, preference); !errors.Is(err, common.ErrInvalidRequest) {
+		t.Fatalf("preference write should reject a level missing from the selected model, got %v", err)
+	}
+	preference.ReasoningEffort = ""
+	run, err = client.selectModel(ctx, cfg, preference)
+	if err != nil || run.ReasoningEffort != "medium" {
+		t.Fatalf("omitting a personal effort should use the selected model's default: %v", err)
+	}
+}

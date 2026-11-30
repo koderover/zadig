@@ -90,15 +90,17 @@ type AIAssistantModelOptions struct {
 // AIAssistantRuntime 由配置数据库加载，仅在进程内使用，不得持久化或返回给聊天用户。
 type AIAssistantRuntime struct {
 	AIAssistantConfig
-	UsingModelPreference bool   `json:"-"`
-	Language             string `json:"-"`
-	Protocol             string `json:"protocol"`
-	Provider             string `json:"provider"`
-	Model                string `json:"model"`
-	BaseURL              string `json:"base_url"`
-	Token                string `json:"token"`
-	Proxy                string `json:"proxy"`
-	ModelError           string `json:"model_error,omitempty"`
+	UsingModelPreference     bool     `json:"-"`
+	PreferredReasoningEffort string   `json:"-"`
+	ReasoningEfforts         []string `json:"-"`
+	Language                 string   `json:"-"`
+	Protocol                 string   `json:"protocol"`
+	Provider                 string   `json:"provider"`
+	Model                    string   `json:"model"`
+	BaseURL                  string   `json:"base_url"`
+	Token                    string   `json:"token"`
+	Proxy                    string   `json:"proxy"`
+	ModelError               string   `json:"model_error,omitempty"`
 
 	ContextWindow   int    `json:"context_window,omitempty"`
 	MaxOutputTokens int    `json:"max_output_tokens,omitempty"`
