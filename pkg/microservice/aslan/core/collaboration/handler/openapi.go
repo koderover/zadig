@@ -22,7 +22,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/collaboration/config"
 	cmmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/collaboration/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/collaboration/service"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
@@ -45,9 +44,9 @@ type OpenAPICreateCollaborationModeRequest struct {
 	// 用户组 ID 列表
 	GroupIDs []string `json:"group_ids"`
 	// 工作流
-	Workflows []OpenAPICollaborationModeWorkflowItem `json:"workflows"`
+	Workflows []service.OpenAPICollaborationModeWorkflowItem `json:"workflows"`
 	// 环境
-	Envs []OpenAPICollaborationModeEnvItem `json:"envs"`
+	Envs []service.OpenAPICollaborationModeEnvItem `json:"envs"`
 	// 资源回收天数，0表示不回收
 	RecycleDay int64 `json:"recycle_day"`
 }
@@ -130,24 +129,6 @@ func (r *OpenAPICreateCollaborationModeRequest) ToCollaborationMode() (*cmmodels
 		Workflows:   workflowCMItems,
 		Products:    envs,
 	}, nil
-}
-
-type OpenAPICollaborationModeWorkflowItem struct {
-	// 工作流标识
-	Name string `json:"name"`
-	// 协作类型，share或new
-	CollaborationType config.CollaborationType `json:"collaboration_type"`
-	// 操作权限，get_workflow、edit_workflow、run_workflow、rollback_workflow、debug_workflow
-	Verbs []string `json:"verbs"`
-}
-
-type OpenAPICollaborationModeEnvItem struct {
-	// 环境名称
-	Name string `json:"name"`
-	// 协作类型，share或new
-	CollaborationType config.CollaborationType `json:"collaboration_type"`
-	// 操作权限，get_environment、config_environment、manage_environment、restart_environment、rollback_environment、get_production_environment、config_production_environment、edit_production_environment、restart_production_environment、rollback_production_environment、debug_pod、production_debug_pod
-	Verbs []string `json:"verbs"`
 }
 
 // @summary 新建协作模式
@@ -250,4 +231,169 @@ func OpenAPIDeleteCollaborationMode(c *gin.Context) {
 	}
 
 	ctx.RespErr = service.DeleteCollaborationMode(ctx.Account, projectKey, name, ctx.Logger)
+}
+
+// @summary 查询协作模式列表
+// @description 查询指定项目下的全部协作模式
+// @tags 	OpenAPI
+// @accept 	json
+// @produce json
+// @Param   projectKey		query		string	true	"项目标识"
+// @success 200 			{object} 	service.OpenAPIListCollaborationModesResp
+// @failure 400 			{object} 	e.ErrorResponse
+// @failure 403 			{object} 	e.ErrorResponse
+// @failure 404 			{object} 	e.ErrorResponse
+// @router /openapi/collaborations [get]
+func OpenAPIListCollaborationModes(c *gin.Context) {
+	ctx, err := internalhandler.NewContextWithAuthorization(c)
+	if err != nil {
+		ctx.RespErr = fmt.Errorf("authorization Info Generation failed: err %s", err)
+		ctx.UnAuthorized = true
+		return
+	}
+	defer func() { internalhandler.JSONResponse(c, ctx) }()
+
+	projectKey := c.Query("projectKey")
+	if projectKey == "" {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, "projectKey can not be empty")
+		return
+	}
+
+	if !canViewProject(ctx, projectKey) {
+		ctx.UnAuthorized = true
+		return
+	}
+
+	ctx.Resp, ctx.RespErr = service.OpenAPIListCollaborationModes(projectKey, ctx.Logger)
+}
+
+// @summary 查询协作模式详情
+// @description 查询指定项目下的单个协作模式
+// @tags 	OpenAPI
+// @accept 	json
+// @produce json
+// @Param   projectKey		query		string	true	"项目标识"
+// @Param   name 			path 		string	true 	"协作模式名称"
+// @success 200 			{object} 	service.OpenAPICollaborationMode
+// @failure 400 			{object} 	e.ErrorResponse
+// @failure 403 			{object} 	e.ErrorResponse
+// @failure 404 			{object} 	e.ErrorResponse
+// @router /openapi/collaborations/{name} [get]
+func OpenAPIGetCollaborationMode(c *gin.Context) {
+	ctx, err := internalhandler.NewContextWithAuthorization(c)
+	if err != nil {
+		ctx.RespErr = fmt.Errorf("authorization Info Generation failed: err %s", err)
+		ctx.UnAuthorized = true
+		return
+	}
+	defer func() { internalhandler.JSONResponse(c, ctx) }()
+
+	projectKey := c.Query("projectKey")
+	if projectKey == "" {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, "projectKey can not be empty")
+		return
+	}
+	name := c.Param("name")
+	if name == "" {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, "name can not be empty")
+		return
+	}
+
+	if !canViewProject(ctx, projectKey) {
+		ctx.UnAuthorized = true
+		return
+	}
+
+	ctx.Resp, ctx.RespErr = service.OpenAPIGetCollaborationMode(projectKey, name, ctx.Logger)
+}
+
+// @summary 更新协作模式
+// @description 整体替换协作模式的成员、工作流权限、环境权限和资源回收天数，并同步已有成员的协作实例
+// @tags 	OpenAPI
+// @accept 	json
+// @produce json
+// @Param   projectKey		query		string										true	"项目标识"
+// @Param   name 			path 		string										true 	"协作模式名称"
+// @Param   body 			body 		service.OpenAPIUpdateCollaborationModeRequest	true 	"body"
+// @success 200 			{object} 	map[string]string
+// @failure 400 			{object} 	e.ErrorResponse
+// @failure 403 			{object} 	e.ErrorResponse
+// @failure 404 			{object} 	e.ErrorResponse
+// @router /openapi/collaborations/{name} [put]
+func OpenAPIUpdateCollaborationMode(c *gin.Context) {
+	ctx, err := internalhandler.NewContextWithAuthorization(c)
+	if err != nil {
+		ctx.RespErr = fmt.Errorf("authorization Info Generation failed: err %s", err)
+		ctx.UnAuthorized = true
+		return
+	}
+	defer func() { internalhandler.JSONResponse(c, ctx) }()
+
+	projectKey := c.Query("projectKey")
+	if projectKey == "" {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, "projectKey can not be empty")
+		return
+	}
+	name := c.Param("name")
+	if name == "" {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, "name can not be empty")
+		return
+	}
+
+	data, err := c.GetRawData()
+	if err != nil {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, err.Error())
+		return
+	}
+	args := new(service.OpenAPIUpdateCollaborationModeRequest)
+	if err = json.Unmarshal(data, args); err != nil {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, err.Error())
+		return
+	}
+
+	// authorization checks
+	if !ctx.Resources.IsSystemAdmin {
+		projectAuth, ok := ctx.Resources.ProjectAuthInfo[projectKey]
+		if !ok || !projectAuth.IsProjectAdmin {
+			ctx.UnAuthorized = true
+			return
+		}
+	}
+
+	_, exists, err := service.GetCollaborationMode(ctx.Account, projectKey, name, ctx.Logger)
+	if err != nil {
+		ctx.RespErr = e.NewWithDesc(e.ErrInternalError, err.Error())
+		return
+	}
+	if !exists {
+		ctx.RespErr = e.NewWithDesc(e.ErrNotFound, fmt.Sprintf("collaboration mode %s not found in project %s", name, projectKey))
+		return
+	}
+
+	cmArgs, err := args.ToCollaborationMode(projectKey, name)
+	if err != nil {
+		if _, ok := err.(*e.HTTPError); ok {
+			ctx.RespErr = err
+		} else {
+			ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, err.Error())
+		}
+		return
+	}
+
+	detail, err := generateCollaborationDetailLog(ctx.Account, cmArgs, ctx.Logger)
+	if err != nil {
+		ctx.RespErr = e.NewWithDesc(e.ErrInvalidParam, err.Error())
+		return
+	}
+	internalhandler.InsertOperationLog(c, ctx.UserName+"(OpenAPI)", projectKey, "更新", "协作模式", detail, detail, string(data), types.RequestBodyTypeJSON, ctx.Logger)
+
+	ctx.RespErr = service.OpenAPIUpdateCollaborationModeAndSync(ctx.Account, ctx.RequestID, cmArgs, ctx.Logger)
+}
+
+func canViewProject(ctx *internalhandler.Context, projectKey string) bool {
+	if ctx.Resources.IsSystemAdmin {
+		return true
+	}
+	_, ok := ctx.Resources.ProjectAuthInfo[projectKey]
+	return ok
 }

@@ -298,6 +298,13 @@ func updateVisitTime(uid string, cis []*models.CollaborationInstance, logger *za
 }
 
 func GetCollaborationUpdate(projectName, uid, identityType, userName string, logger *zap.SugaredLogger) (*GetCollaborationUpdateResp, error) {
+	return getCollaborationUpdate(projectName, uid, identityType, userName, true, logger)
+}
+
+// getCollaborationUpdate computes the diff between collaboration modes and the user's instances.
+// touchVisitTime should be false when the request is not made by the member, so that resource
+// recycling based on last visit time is not affected.
+func getCollaborationUpdate(projectName, uid, identityType, userName string, touchVisitTime bool, logger *zap.SugaredLogger) (*GetCollaborationUpdateResp, error) {
 	var relatedGroups *types.ListUserGroupResp
 	var err error
 
@@ -351,10 +358,20 @@ func GetCollaborationUpdate(projectName, uid, identityType, userName string, log
 		logger.Errorf("GetCollaborationUpdate error, err msg:%s", err)
 		return nil, err
 	}
-	err = updateVisitTime(uid, collaborationInstances, logger)
-	if err != nil {
-		logger.Errorf("GetCollaborationUpdate updateVisitTime error, err msg:%s", err)
-		return nil, err
+	if touchVisitTime {
+		err = updateVisitTime(uid, collaborationInstances, logger)
+		if err != nil {
+			logger.Errorf("GetCollaborationUpdate updateVisitTime error, err msg:%s", err)
+			return nil, err
+		}
+	} else {
+		// getDiff regenerates instances with the current time as last visit time, keep the
+		// original value since this is not a visit of the member.
+		for i := range resp.UpdateInstance {
+			if ci, ok := ciMap[resp.UpdateInstance[i].CollaborationName]; ok {
+				resp.UpdateInstance[i].LastVisitTime = ci.LastVisitTime
+			}
+		}
 	}
 	return resp, nil
 }
