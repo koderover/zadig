@@ -80,7 +80,7 @@ func TestProjectCardCollectsTemplateEnvironmentAndBuildInOneSubmission(t *testin
 			values := map[string]any{
 				"project_name": "Demo", "project_key": "demo", "project_type": projectType,
 				"service_names": "api\nweb", "services.source": "template", "services.template": "general",
-				"environment.choice": "deploy_all", "environment.name": "dev",
+				"environment.choice": "deploy_all", "environment.name": "dev", "environment.namespace": "使用系统建议值",
 				"environment.cluster_id": "本地集群", "environment.registry_id": "系统默认",
 				"build.choice": "template", "build.0.template_id": "general", "build.0.codehost_id": "1",
 				"build.0.owner": "team", "build.0.repo": "app", "build.0.branch": "main",
@@ -103,6 +103,7 @@ func TestProjectCardCollectsTemplateEnvironmentAndBuildInOneSubmission(t *testin
 			}
 			if len(saved.Services) != 2 || saved.Services[0].Source != wantSource || saved.Services[1].TemplateID != "general" ||
 				saved.Environment == nil || strings.Join(saved.Environment.Services, ",") != "api,web" ||
+				saved.Environment.Namespace != "" || suggestedOnboardingNamespace(saved) != "demo-env-dev" ||
 				len(saved.Builds) != 1 || len(saved.Builds[0].Repositories) != 1 || saved.Builds[0].Repositories[0].Branch != "main" {
 				t.Fatalf("incomplete draft: %#v", saved)
 			}
@@ -128,6 +129,46 @@ func TestProjectCardCollectsTemplateEnvironmentAndBuildInOneSubmission(t *testin
 			}
 			if err := common.ValidateUIValues(card, "submit", values); err != nil {
 				t.Fatalf("skipping should work without optional fields: %v", err)
+			}
+		})
+	}
+}
+
+func TestProjectCardNamespaceDefaultsAndCustomValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, previous, want string
+		invalid                     bool
+	}{
+		{name: "blank", want: "demo-env-dev"},
+		{name: "suggested value clears override", input: " 使用系统建议值 ", previous: "old-dev", want: "demo-env-dev"},
+		{name: "system default", input: "系统默认值", want: "demo-env-dev"},
+		{name: "custom", input: "custom-dev", want: "custom-dev"},
+		{name: "Chinese custom name", input: "开发环境", invalid: true},
+		{name: "invalid Kubernetes name", input: "dev_team", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := &models.OnboardingInput{ProjectKey: "demo", Environment: &models.EnvironmentInput{Name: "dev", Namespace: tc.previous}}
+			source := &models.Run{Plan: common.JSON(models.OperationPlan{Draft: draft})}
+			patch, err := onboardingCardPatch(source, map[string]any{"environment.namespace": tc.input})
+			if tc.invalid {
+				if !errors.Is(err, common.ErrInvalidRequest) || !strings.Contains(err.Error(), "Kubernetes namespace") {
+					t.Fatalf("want namespace validation error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := mergeOnboardingDraft(draft, patch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := saved.Environment.Namespace
+			if got == "" {
+				got = suggestedOnboardingNamespace(saved)
+			}
+			if got != tc.want {
+				t.Fatalf("namespace = %q, want %q", got, tc.want)
 			}
 		})
 	}

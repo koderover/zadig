@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/common"
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
@@ -69,7 +71,12 @@ func projectCardFields(args models.OnboardingInput, catalog map[string][]models.
 			add("environment.name", "环境名称", "text", true, condition)
 		}
 		if env.Namespace == "" && (condition != "" || env.Name == "" || suggestedOnboardingNamespace(args) == "") {
-			add("environment.namespace", "Kubernetes namespace（可使用系统建议值）", "text", env.Name != "" && args.ProjectKey != "", condition)
+			required := env.Name != "" && args.ProjectKey != ""
+			label := "Kubernetes namespace"
+			if !required {
+				label += "（留空则使用系统建议值）"
+			}
+			add("environment.namespace", label, "text", required, condition)
 		}
 		if env.ClusterID == "" {
 			if options := catalog["clusters"]; len(options) > 0 {
@@ -233,7 +240,7 @@ func onboardingCardPatch(source *models.Run, values map[string]any) (models.Onbo
 		if common.UIValueEmpty(value) {
 			continue
 		}
-		text, _ := value.(string)
+		text, isText := value.(string)
 		text = strings.TrimSpace(text)
 		switch key {
 		case "project_name", "project_key", "project_type":
@@ -246,11 +253,26 @@ func onboardingCardPatch(source *models.Run, values map[string]any) (models.Onbo
 				}
 			}
 			patch[key] = text
-		case "environment.name", "environment.namespace", "environment.cluster_id", "environment.registry_id":
+		case "environment.namespace":
+			if !isText {
+				return result, common.ErrInvalidRequest
+			}
+			switch strings.ToLower(text) {
+			case "":
+				continue
+			case "使用系统建议值", "系统建议值", "使用系统默认值", "系统默认值", "系统默认", "默认值", "默认", "system default", "default":
+				environment["namespace"] = nil
+			default:
+				if len(validation.IsDNS1123Label(text)) != 0 {
+					return result, fmt.Errorf("%w: Kubernetes namespace 须为 1 至 63 个小写字母、数字或短横线，首尾须为字母或数字。使用系统建议值时请留空", common.ErrInvalidRequest)
+				}
+				environment["namespace"] = text
+			}
+		case "environment.name", "environment.cluster_id", "environment.registry_id":
 			if text == "" {
 				return result, common.ErrInvalidRequest
 			}
-			if key == "environment.name" || key == "environment.namespace" {
+			if key == "environment.name" {
 				if err := checkNames(text); err != nil {
 					return result, fmt.Errorf("%w: %s", common.ErrInvalidRequest, err)
 				}

@@ -32,7 +32,7 @@ type catalogRegistry struct {
 
 func localClusterAlias(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "本地集群", "local cluster":
+	case "本地集群", "使用本地集群", "local cluster":
 		return true
 	}
 	return false
@@ -40,7 +40,7 @@ func localClusterAlias(value string) bool {
 
 func defaultRegistryAlias(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "系统默认", "默认镜像仓库", "系统默认镜像仓库", "default", "default registry", "system default":
+	case "系统默认", "使用系统默认", "默认", "默认仓库", "默认镜像仓库", "系统默认镜像仓库", "使用默认镜像仓库", "使用系统默认镜像仓库", "default", "default registry", "system default":
 		return true
 	}
 	return false

@@ -198,8 +198,8 @@ func TestOnboardingResolvesDefaultAliasesOnlyWhenUnique(t *testing.T) {
 				}
 			})
 			s := &AgentService{Platform: platform}
-			cluster, clusterErr := s.resolveOnboardingCluster(context.Background(), e, "", "本地集群")
-			registry, registryErr := s.resolveOnboardingRegistry(context.Background(), e, "", "系统默认")
+			cluster, clusterErr := s.resolveOnboardingCluster(context.Background(), e, "", "使用本地集群")
+			registry, registryErr := s.resolveOnboardingRegistry(context.Background(), e, "", "使用系统默认镜像仓库")
 			if duplicate {
 				if clusterErr == nil || registryErr == nil || cluster != "" || registry != "" {
 					t.Fatalf("ambiguous aliases were accepted: %q %v, %q %v", cluster, clusterErr, registry, registryErr)
