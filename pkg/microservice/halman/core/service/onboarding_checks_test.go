@@ -174,3 +174,39 @@ func TestOnboardingTemplateCheckDoesNotCacheFailuresOrTrustClientFingerprint(t *
 		t.Fatal("缓存不得持久化模板凭据")
 	}
 }
+
+func TestOnboardingResolvesDefaultAliasesOnlyWhenUnique(t *testing.T) {
+	for _, duplicate := range []bool{false, true} {
+		t.Run(fmt.Sprint(duplicate), func(t *testing.T) {
+			e := reportExecution("project_onboarding")
+			platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/cluster/clusters":
+					payload := []catalogCluster{{ID: "000000000000000000000006", Name: "local-222222", Local: true}}
+					if duplicate {
+						payload = append(payload, catalogCluster{ID: "000000000000000000000007", Name: "other", Local: true})
+					}
+					w.Write(common.JSON(payload))
+				case "/api/system/registry/project":
+					payload := []catalogRegistry{{ID: "default-id", IsDefault: true}}
+					if duplicate {
+						payload = append(payload, catalogRegistry{ID: "other-id", IsDefault: true})
+					}
+					w.Write(common.JSON(payload))
+				default:
+					t.Errorf("unexpected query: %s", r.URL)
+				}
+			})
+			s := &AgentService{Platform: platform}
+			cluster, clusterErr := s.resolveOnboardingCluster(context.Background(), e, "", "本地集群")
+			registry, registryErr := s.resolveOnboardingRegistry(context.Background(), e, "", "系统默认")
+			if duplicate {
+				if clusterErr == nil || registryErr == nil || cluster != "" || registry != "" {
+					t.Fatalf("ambiguous aliases were accepted: %q %v, %q %v", cluster, clusterErr, registry, registryErr)
+				}
+			} else if clusterErr != nil || registryErr != nil || cluster != "000000000000000000000006" || registry != "default-id" {
+				t.Fatalf("aliases were not resolved: %q %v, %q %v", cluster, clusterErr, registry, registryErr)
+			}
+		})
+	}
+}

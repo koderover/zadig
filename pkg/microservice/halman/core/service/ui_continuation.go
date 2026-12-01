@@ -34,7 +34,7 @@ func (s *AgentService) prepareUIModelRequest(ctx context.Context, e *execution, 
 				return uiAssistantResponse(e.Language.Text("请继续补充卡片中的信息。", "Please complete the next card.")), nil
 			}
 			if e.Outcome == "pending_confirmation" {
-				return uiAssistantResponse(e.Language.Text("参数已齐全，请核对操作清单并确认。", "Review and confirm the prepared operations.")), nil
+				return uiAssistantResponse(e.Language.Text("参数已齐全，请在操作清单中核对参数和查看状态。", "Review the parameters and status in the operation plan.")), nil
 			}
 		}
 		if len(u.EfficiencyProjects) > 0 {

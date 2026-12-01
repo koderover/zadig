@@ -127,11 +127,14 @@ func (s *AgentService) prepareOnboarding(ctx context.Context, args models.Onboar
 	}
 
 	if args.ProjectKey == "" && newProject && args.ProjectName != "" {
-		args.ProjectKey = strings.ToLower(strings.Join(pinyin.LazyPinyin(args.ProjectName, pinyin.NewArgs()), "-"))
-		args.ProjectKey = regexp.MustCompile(`[^a-z0-9-]+`).ReplaceAllString(args.ProjectKey, "-")
-		args.ProjectKey = strings.Trim(args.ProjectKey, "-")
-		if len(args.ProjectKey) > 32 {
-			args.ProjectKey = args.ProjectKey[:32]
+		args.ProjectKey = strings.ToLower(args.ProjectName)
+		if !projectKeyPattern.MatchString(args.ProjectKey) {
+			args.ProjectKey = strings.ToLower(strings.Join(pinyin.LazyPinyin(args.ProjectName, pinyin.NewArgs()), "-"))
+			args.ProjectKey = regexp.MustCompile(`[^a-z0-9-]+`).ReplaceAllString(args.ProjectKey, "-")
+			args.ProjectKey = strings.Trim(args.ProjectKey, "-")
+			if len(args.ProjectKey) > 32 {
+				args.ProjectKey = args.ProjectKey[:32]
+			}
 		}
 	}
 
@@ -537,16 +540,28 @@ func (s *AgentService) prepareOnboarding(ctx context.Context, args models.Onboar
 			plan.Notes = append(plan.Notes, fmt.Sprintf(e.text("构建 %s 将覆盖确认范围内的每个可用组件；如不需要某些组件，请在确认前提出。", "Build %s will cover every available component in scope. Tell us before confirming if any should be excluded."), build.Name))
 		}
 	}
-	if env := args.Environment; env != nil && env.ClusterID != "" {
+	if env := args.Environment; env != nil {
 		project := args.ProjectKey
 		if newProject {
 			project = ""
 		}
-		clusterID, err := s.resolveOnboardingCluster(ctx, e, project, env.ClusterID)
-		if err != nil {
+		var unmatched onboardingCatalogMatchError
+		if env.ClusterID != "" {
+			clusterID, err := s.resolveOnboardingCluster(ctx, e, project, env.ClusterID)
+			if errors.As(err, &unmatched) && newProject {
+				missing = append(missing, unmatched.Error())
+			} else if err != nil {
+				return nil, err
+			}
+			env.ClusterID = clusterID
+		}
+		registryID, err := s.resolveOnboardingRegistry(ctx, e, project, env.RegistryID)
+		if errors.As(err, &unmatched) && newProject {
+			missing = append(missing, unmatched.Error())
+		} else if err != nil {
 			return nil, err
 		}
-		env.ClusterID = clusterID
+		env.RegistryID = registryID
 	}
 	missing = append(missing, missingOnboardingEnvironment(args, newProject)...)
 	if args.Environment != nil {

@@ -65,3 +65,59 @@ func TestInvalidProjectKeyIsRejectedBeforeCreatingContinuation(t *testing.T) {
 		t.Fatalf("wanted a field validation error before opening a run transaction, got %v", err)
 	}
 }
+
+func TestProjectCardCollectsTemplateEnvironmentAndBuildInOneSubmission(t *testing.T) {
+	for _, projectType := range []string{"k8s", "helm"} {
+		t.Run(projectType, func(t *testing.T) {
+			draft := &models.OnboardingInput{}
+			card := models.UICard{
+				SchemaVersion: 1, Type: "form", Title: "项目初始化", Status: "pending",
+				Data: common.JSON(models.UIData{Fields: projectCardFields(*draft, map[string][]models.UIOption{
+					"codehosts": {{Label: "GitLab", Value: "1"}},
+				})}),
+				Actions: []models.UIAction{{ID: "submit", Type: "submit", Label: "提交"}},
+			}
+			values := map[string]any{
+				"project_name": "Demo", "project_key": "demo", "project_type": projectType,
+				"service_names": "api\nweb", "services.source": "template", "services.template": "general",
+				"environment.choice": "deploy_all", "environment.name": "dev",
+				"environment.cluster_id": "本地集群", "environment.registry_id": "系统默认",
+				"build.choice": "template", "build.0.template_id": "general", "build.0.codehost_id": "1",
+				"build.0.owner": "team", "build.0.repo": "app", "build.0.branch": "main",
+			}
+			if err := common.ValidateUIValues(card, "submit", values); err != nil {
+				t.Fatalf("complete submission rejected: %v", err)
+			}
+			source := &models.Run{Plan: common.JSON(models.OperationPlan{Draft: draft})}
+			patch, err := onboardingCardPatch(source, values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := mergeOnboardingDraft(draft, patch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSource := "yaml_template"
+			if projectType == "helm" {
+				wantSource = "helm_template"
+			}
+			if len(saved.Services) != 2 || saved.Services[0].Source != wantSource || saved.Services[1].TemplateID != "general" ||
+				saved.Environment == nil || strings.Join(saved.Environment.Services, ",") != "api,web" ||
+				len(saved.Builds) != 1 || len(saved.Builds[0].Repositories) != 1 || saved.Builds[0].Repositories[0].Branch != "main" {
+				t.Fatalf("incomplete draft: %#v", saved)
+			}
+			values["environment.choice"] = "skip"
+			if err := common.ValidateUIValues(card, "submit", values); err == nil {
+				t.Fatal("accepted values from a hidden section")
+			}
+			for key := range values {
+				if strings.HasPrefix(key, "environment.") && key != "environment.choice" {
+					delete(values, key)
+				}
+			}
+			if err := common.ValidateUIValues(card, "submit", values); err != nil {
+				t.Fatalf("hidden required fields should not prevent submission: %v", err)
+			}
+		})
+	}
+}

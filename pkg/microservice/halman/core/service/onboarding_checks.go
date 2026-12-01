@@ -71,6 +71,10 @@ func missingOnboardingEnvironment(args models.OnboardingInput, newProject bool) 
 	return missing
 }
 
+type onboardingCatalogMatchError string
+
+func (err onboardingCatalogMatchError) Error() string { return string(err) }
+
 func (s *AgentService) resolveOnboardingCluster(ctx context.Context, e *execution, project, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if id, err := primitive.ObjectIDFromHex(value); err == nil {
@@ -85,27 +89,53 @@ func (s *AgentService) resolveOnboardingCluster(ctx context.Context, e *executio
 	if err != nil {
 		return "", err
 	}
-	var candidates []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
+	var candidates []catalogCluster
 	if err := json.Unmarshal(raw, &candidates); err != nil {
 		return "", err
 	}
 	var resolved string
+	var matches []catalogCluster
 	for _, cluster := range candidates {
-		if cluster.Name != value || !primitive.IsValidObjectID(cluster.ID) {
+		matched := cluster.Name == value
+		if localClusterAlias(value) {
+			matched = cluster.Local
+		}
+		if !matched || !primitive.IsValidObjectID(cluster.ID) || cluster.ID == resolved {
 			continue
 		}
-		if resolved != "" && resolved != cluster.ID {
-			return "", errors.New(e.text("有多个集群使用该名称，请在集群目录中确认目标", "Multiple clusters have this name. Confirm the target in the cluster catalog."))
-		}
+		matches = append(matches, cluster)
 		resolved = cluster.ID
 	}
-	if resolved == "" {
-		return "", errors.New(e.text("未找到可用的目标集群，请核对完整集群名称", "No available cluster matched. Check the full cluster name."))
+	switch len(matches) {
+	case 0:
+		return "", onboardingCatalogMatchError(e.text("未找到可用的目标集群，请核对完整集群名称", "No available cluster matched. Check the full cluster name."))
+	case 1:
+		return resolved, nil
+	default:
+		recordCardCatalogOptions(e, "clusters", common.JSON(matches))
+		return "", onboardingCatalogMatchError(e.text("匹配到多个集群，请在目录中确认目标", "Multiple clusters match. Confirm the target in the cluster catalog."))
 	}
-	return resolved, nil
+}
+
+func (s *AgentService) resolveOnboardingRegistry(ctx context.Context, e *execution, project, value string) (string, error) {
+	if !defaultRegistryAlias(value) {
+		return value, nil
+	}
+	raw, err := s.Platform.catalog(ctx, e.Authorization, models.CatalogRequest{
+		Kind: "registries", Keyword: value, ProjectKey: project,
+	})
+	if err != nil {
+		return "", err
+	}
+	var matches []catalogRegistry
+	if err := json.Unmarshal(raw, &matches); err != nil {
+		return "", err
+	}
+	if len(matches) != 1 {
+		recordCardCatalogOptions(e, "registries", raw)
+		return "", onboardingCatalogMatchError(e.text("无法唯一确定系统默认镜像仓库，请在目录中选择目标", "Select a registry from the catalog because the system default is not unique."))
+	}
+	return matches[0].ID, nil
 }
 
 func suggestedOnboardingNamespace(args models.OnboardingInput) string {

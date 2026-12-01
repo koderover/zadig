@@ -14,7 +14,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
 
-const onboardingContinuation = "本会话已有待补充或待确认的初始化清单。根据最新用户输入（包括卡片提交数据）判断本轮意图。补充参数、修改参数或询问此前提供过哪些参数时，先调用 read_saved_operation 恢复清单。补参时用目录查询解析本轮新增的资源名称，再调用原初始化工具，只提交改动字段。若用户明确开始无关的新任务，先调用 read_saved_operation 并传 start_new=true。目标不明确时请用户澄清。"
+const onboardingContinuation = "本会话已有待补充或待确认的初始化清单。根据最新用户输入（包括卡片提交数据）判断本轮意图。补充参数、修改参数或询问此前提供过哪些参数时，先调用 read_saved_operation 恢复清单。补参时用目录查询解析本轮新增的资源名称，本地集群和系统默认镜像仓库可直接交给原初始化工具解析。只提交改动字段。若用户明确开始无关的新任务，先调用 read_saved_operation 并传 start_new=true。目标不明确时请用户澄清。"
 
 func (e *execution) continuingOnboarding() bool {
 	return e.RegenerateFrom == nil && e.RootID != "" && e.RootID != e.Run.ID && models.IsOnboardingSkill(e.ContinuingSkill)
@@ -30,7 +30,7 @@ func (s *AgentService) applyOnboardingContinuation(ctx context.Context, e *execu
 	}
 	if e.OnboardingSaved {
 		req.Tools = nil
-		req.Messages = append([]model.Message{model.NewSystemMessage("初始化工具已保存本轮结果。立即简短回答：有 missing_fields 就一次性补问，候选仅使用已经查到的结果；有确认清单就提示使用确认卡片。无需继续查询，也不要重新推导已经保存的参数。")}, req.Messages...)
+		req.Messages = append([]model.Message{model.NewSystemMessage("初始化工具已保存本轮结果。立即简短回答：有 missing_fields 就一次性补问，候选仅使用已经查到的结果；有确认清单就提示在操作清单中核对参数和查看状态，避免把当前等待确认状态写入对话正文。无需继续查询，也不要重新推导已经保存的参数。")}, req.Messages...)
 		return nil
 	}
 	if e.continuingOnboarding() && !e.CheckedOnboarding && e.OnboardingDraft == nil {

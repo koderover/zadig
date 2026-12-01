@@ -16,6 +16,36 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
+type catalogCluster struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Local  bool   `json:"local"`
+	Status string `json:"status,omitempty"`
+}
+
+type catalogRegistry struct {
+	ID        string `json:"id"`
+	RegAddr   string `json:"reg_addr"`
+	Namespace string `json:"namespace"`
+	IsDefault bool   `json:"is_default"`
+}
+
+func localClusterAlias(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "本地集群", "local cluster":
+		return true
+	}
+	return false
+}
+
+func defaultRegistryAlias(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "系统默认", "默认镜像仓库", "系统默认镜像仓库", "default", "default registry", "system default":
+		return true
+	}
+	return false
+}
+
 func applyCatalogClarification(e *execution, req *model.Request) {
 	if !e.CatalogNeedsInput {
 		return
@@ -219,15 +249,35 @@ func (p *PlatformClient) catalog(ctx context.Context, auth string, args models.C
 		}
 		raw = common.JSON(repositories)
 	}
-	if args.Kind == "registries" {
-		var registries []struct {
-			ID        string `json:"id"`
-			RegAddr   string `json:"reg_addr"`
-			Namespace string `json:"namespace"`
-			IsDefault bool   `json:"is_default"`
+	if args.Kind == "clusters" {
+		var clusters []catalogCluster
+		if err := json.Unmarshal(raw, &clusters); err != nil {
+			return nil, err
 		}
+		if localClusterAlias(args.Keyword) {
+			matches := []catalogCluster{}
+			for _, cluster := range clusters {
+				if cluster.Local && cluster.ID != "" {
+					matches = append(matches, cluster)
+				}
+			}
+			return common.JSON(matches), nil
+		}
+		raw = common.JSON(clusters)
+	}
+	if args.Kind == "registries" {
+		var registries []catalogRegistry
 		if err := json.Unmarshal(raw, &registries); err != nil {
 			return nil, err
+		}
+		if defaultRegistryAlias(args.Keyword) {
+			matches := []catalogRegistry{}
+			for _, registry := range registries {
+				if registry.IsDefault && registry.ID != "" {
+					matches = append(matches, registry)
+				}
+			}
+			return common.JSON(matches), nil
 		}
 		raw = common.JSON(registries)
 	}
