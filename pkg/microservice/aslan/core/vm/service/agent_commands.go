@@ -57,7 +57,7 @@ func agentInstallCommands(vm *commonmodels.PrivateKey, platform, arch string, up
 	base := strings.TrimRight(server, "/") + "/api/aslan/vm/agents/"
 	if platform == "windows" {
 		command := windowsAgentInstallCommand(base+"install.ps1", vm.Agent.Token, vm.Agent.Workspace, upgrade)
-		return map[string]string{"powershell": command, "cmd": command}, nil
+		return map[string]string{"powershell": command}, nil
 	}
 	return map[string]string{"shell": unixAgentInstallCommand(base+"install.sh", vm.Agent.Token, vm.Agent.Workspace, upgrade)}, nil
 }
@@ -70,11 +70,7 @@ func unixAgentInstallCommand(scriptURL, token, workspace string, upgrade bool) s
 	if upgrade {
 		args += " --upgrade"
 	}
-	protocols := "=https"
-	if strings.HasPrefix(scriptURL, "http://") {
-		protocols = "=http,https"
-	}
-	return "curl -fsSL --proto-redir " + shellQuote(protocols) + " " + shellQuote(scriptURL) +
+	return "curl -fsSL " + shellQuote(scriptURL) +
 		" -o zadig-agent-install.sh && sh zadig-agent-install.sh" + args
 }
 

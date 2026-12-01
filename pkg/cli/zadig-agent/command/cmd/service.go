@@ -62,10 +62,13 @@ func init() {
 		if err != nil {
 			return err
 		}
-		if _, err := daemon.PrepareRuntime(path); err != nil {
-			return err
-		}
-		return daemon.Run(cmd.Context(), runBackgroundAgent)
+		return daemon.Run(cmd.Context(), func(ctx context.Context, ready func()) error {
+			// Windows must connect to SCM before loading service settings and logs.
+			if _, err := daemon.PrepareRuntime(path); err != nil {
+				return err
+			}
+			return runBackgroundAgent(ctx, ready)
+		})
 	}}
 	run.Flags().String("settings", "", "Registered service settings file")
 	service.AddCommand(run)
