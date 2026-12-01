@@ -199,15 +199,8 @@ func (w *pod) Resource() *resource.Pod {
 		initStatuses[status.Name] = status
 	}
 	for _, container := range w.Spec.InitContainers {
-		status, found := initStatuses[container.Name]
-		if !found {
-			status = corev1.ContainerStatus{
-				Name: container.Name,
-				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
-					Reason: "PodInitializing",
-				}},
-			}
-		}
+		status := initStatuses[container.Name]
+		status.Name = container.Name
 		cs := containerResource(status, container.Ports)
 		cs.Image = container.Image
 		p.InitContainers = append(p.InitContainers, cs)
