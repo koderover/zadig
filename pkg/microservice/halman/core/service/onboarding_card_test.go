@@ -107,16 +107,27 @@ func TestProjectCardCollectsTemplateEnvironmentAndBuildInOneSubmission(t *testin
 				t.Fatalf("incomplete draft: %#v", saved)
 			}
 			values["environment.choice"] = "skip"
-			if err := common.ValidateUIValues(card, "submit", values); err == nil {
-				t.Fatal("accepted values from a hidden section")
+			values["build.choice"] = "skip"
+			values["services.source"] = "individual"
+			// The current portal shows all fields and may keep values entered before the choice changed.
+			if err := common.ValidateUIValues(card, "submit", values); err != nil {
+				t.Fatalf("the current form should accept a changed choice: %v", err)
+			}
+			patch, err = onboardingCardPatch(source, values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !patch.SkipEnvironment || patch.Environment != nil || patch.Builds == nil || len(patch.Builds) != 0 || patch.Services[0].TemplateID != "" {
+				t.Fatalf("inapplicable values survived the changed choices: %#v", patch)
 			}
 			for key := range values {
-				if strings.HasPrefix(key, "environment.") && key != "environment.choice" {
+				if strings.HasPrefix(key, "environment.") && key != "environment.choice" ||
+					strings.HasPrefix(key, "build.") && key != "build.choice" || key == "services.template" {
 					delete(values, key)
 				}
 			}
 			if err := common.ValidateUIValues(card, "submit", values); err != nil {
-				t.Fatalf("hidden required fields should not prevent submission: %v", err)
+				t.Fatalf("skipping should work without optional fields: %v", err)
 			}
 		})
 	}

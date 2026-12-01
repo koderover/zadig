@@ -14,17 +14,20 @@ import (
 
 func projectCardFields(args models.OnboardingInput, catalog map[string][]models.UIOption) []models.UIField {
 	var fields []models.UIField
-	add := func(id, label, kind string, required bool, condition *models.UIFieldCondition, options ...models.UIOption) {
-		fields = append(fields, models.UIField{ID: id, Label: label, Type: kind, Required: required, VisibleWhen: condition, Options: options})
+	add := func(id, label, kind string, required bool, when string, options ...models.UIOption) {
+		if when != "" {
+			label += "（" + when + "时填写）"
+		}
+		fields = append(fields, models.UIField{ID: id, Label: label, Type: kind, Required: required && when == "", Options: options})
 	}
 	if args.ProjectName == "" {
-		add("project_name", "项目展示名称", "text", true, nil)
+		add("project_name", "项目展示名称", "text", true, "")
 	}
 	if args.ProjectKey == "" {
-		add("project_key", "项目标识", "text", args.ProjectName != "", nil)
+		add("project_key", "项目标识", "text", args.ProjectName != "", "")
 	}
 	if args.ProjectType == "" {
-		add("project_type", "项目类型", "radio", true, nil,
+		add("project_type", "项目类型", "radio", true, "",
 			models.UIOption{Value: "k8s", Label: "K8s YAML"}, models.UIOption{Value: "helm", Label: "Helm"})
 	}
 	needsNames := len(args.Services) == 0 || args.ExpectedServiceCount > len(args.Services)
@@ -37,35 +40,35 @@ func projectCardFields(args models.OnboardingInput, catalog map[string][]models.
 		}
 	}
 	if needsNames {
-		add("service_names", "服务名称（每行一个）", "textarea", true, nil)
-		add("services.source", "新服务的配置来源", "radio", true, nil,
+		add("service_names", "服务名称（每行一个）", "textarea", true, "")
+		add("services.source", "新服务的配置来源", "radio", true, "",
 			models.UIOption{Value: "template", Label: "共用服务模板"},
 			models.UIOption{Value: "individual", Label: "按服务分别配置"})
 		add("services.template", "服务模板名称或 ID", "text", true,
-			&models.UIFieldCondition{Field: "services.source", Values: []string{"template"}})
+			"共用模板")
 	}
 	if !args.SkipEnvironment || args.Environment != nil {
 		env := args.Environment
-		var condition *models.UIFieldCondition
+		var condition string
 		if env == nil {
-			add("environment.choice", "是否创建环境", "radio", true, nil,
+			add("environment.choice", "是否创建环境", "radio", true, "",
 				models.UIOption{Value: "skip", Label: "不创建环境"},
 				models.UIOption{Value: "empty", Label: "只创建环境"},
 				models.UIOption{Value: "deploy", Label: "创建环境并部署指定服务"},
 				models.UIOption{Value: "deploy_all", Label: "创建环境并部署本次全部服务"})
-			deploy := &models.UIFieldCondition{Field: "environment.choice", Values: []string{"deploy"}}
+			deploy := "部署指定服务"
 			if needsNames {
 				add("environment.service_names", "要部署的服务名称（每行一个）", "textarea", true, deploy)
 			} else {
 				add("environment.services", "要部署的服务", "checkbox", true, deploy, named...)
 			}
-			condition = &models.UIFieldCondition{Field: "environment.choice", Values: []string{"empty", "deploy", "deploy_all"}}
+			condition = "创建环境"
 			env = &models.EnvironmentInput{}
 		}
 		if env.Name == "" {
 			add("environment.name", "环境名称", "text", true, condition)
 		}
-		if env.Namespace == "" && (condition != nil || env.Name == "" || suggestedOnboardingNamespace(args) == "") {
+		if env.Namespace == "" && (condition != "" || env.Name == "" || suggestedOnboardingNamespace(args) == "") {
 			add("environment.namespace", "Kubernetes namespace（可使用系统建议值）", "text", env.Name != "" && args.ProjectKey != "", condition)
 		}
 		if env.ClusterID == "" {
@@ -84,11 +87,11 @@ func projectCardFields(args models.OnboardingInput, catalog map[string][]models.
 		}
 	}
 	builds := args.Builds
-	var buildCondition *models.UIFieldCondition
+	var buildCondition string
 	if builds == nil {
-		add("build.choice", "是否创建构建", "radio", true, nil,
+		add("build.choice", "是否创建构建", "radio", true, "",
 			models.UIOption{Value: "skip", Label: "跳过构建"}, models.UIOption{Value: "template", Label: "使用构建模板"})
-		buildCondition = &models.UIFieldCondition{Field: "build.choice", Values: []string{"template"}}
+		buildCondition = "创建构建"
 		builds = []models.BuildInput{{}}
 	}
 	for i, build := range builds {
@@ -123,7 +126,7 @@ func projectCardFields(args models.OnboardingInput, catalog map[string][]models.
 			continue
 		}
 		prefix := "service." + strconv.Itoa(i) + "."
-		var condition *models.UIFieldCondition
+		var condition string
 		if item.Source == "" {
 			var options []models.UIOption
 			switch args.ProjectType {
@@ -135,10 +138,10 @@ func projectCardFields(args models.OnboardingInput, catalog map[string][]models.
 			if len(options) == 0 {
 				continue
 			}
-			add(prefix+"source", "服务 "+item.Name+" 的配置来源", "radio", true, nil, options...)
-			condition = &models.UIFieldCondition{Field: prefix + "source", Values: []string{options[1].Value}}
+			add(prefix+"source", "服务 "+item.Name+" 的配置来源", "radio", true, "", options...)
+			condition = "选用服务模板"
 		}
-		if item.TemplateID == "" && (condition != nil || item.Source == "yaml_template" || item.Source == "helm_template") {
+		if item.TemplateID == "" && (condition != "" || item.Source == "yaml_template" || item.Source == "helm_template") {
 			add(prefix+"template_id", "服务 "+item.Name+" 的模板名称或 ID", "text", true, condition)
 		}
 	}
@@ -179,7 +182,7 @@ func (s *AgentService) presentProjectDraft(ctx context.Context, e *execution, ar
 		Actions: []models.UIAction{{ID: "submit", Type: "submit", Label: e.Language.Text("提交并继续", "Submit and continue")}},
 	}
 	kind := "form"
-	if len(fields) <= 5 && !slices.ContainsFunc(fields, func(field models.UIField) bool { return field.VisibleWhen != nil }) {
+	if len(fields) <= 5 {
 		var questions []models.UIQuestion
 		for _, field := range fields {
 			q := models.UIQuestion{ID: field.ID, Title: field.Label, Required: field.Required, Options: field.Options}
@@ -221,6 +224,12 @@ func onboardingCardPatch(source *models.Run, values map[string]any) (models.Onbo
 	serviceEdits := map[int]map[string]any{}
 	buildEdits := map[int]map[string]string{}
 	for key, value := range values {
+		if values["environment.choice"] == "skip" && strings.HasPrefix(key, "environment.") {
+			continue
+		}
+		if values["build.choice"] == "skip" && strings.HasPrefix(key, "build.") {
+			continue
+		}
 		if common.UIValueEmpty(value) {
 			continue
 		}
@@ -250,10 +259,16 @@ func onboardingCardPatch(source *models.Run, values map[string]any) (models.Onbo
 		case "environment.choice", "services.source", "services.template", "build.choice":
 			// Apply choices after collecting their fields.
 		case "environment.services":
+			if values["environment.choice"] != "deploy" {
+				continue
+			}
 			if json.Unmarshal(common.JSON(value), &deploy) != nil {
 				return result, common.ErrInvalidRequest
 			}
 		case "environment.service_names", "service_names":
+			if key == "environment.service_names" && values["environment.choice"] != "deploy" {
+				continue
+			}
 			names, err := onboardingCardNames(text)
 			if err != nil {
 				return result, err
@@ -296,7 +311,9 @@ func onboardingCardPatch(source *models.Run, values map[string]any) (models.Onbo
 			}
 		}
 	}
-	if template, _ := values["services.template"].(string); strings.TrimSpace(template) != "" {
+	if values["services.source"] == "template" {
+		template, _ := values["services.template"].(string)
+		template = strings.TrimSpace(template)
 		projectType := plan.Draft.ProjectType
 		if selected, ok := patch["project_type"].(string); ok {
 			projectType = selected
@@ -309,21 +326,31 @@ func onboardingCardPatch(source *models.Run, values map[string]any) (models.Onbo
 			if slices.ContainsFunc(plan.Draft.Services, func(existing models.ServiceInput) bool { return existing.Name == service["name"] }) {
 				return result, fmt.Errorf("%w: 已在草稿中的服务请单独配置", common.ErrInvalidRequest)
 			}
-			service["source"], service["template_id"] = source, strings.TrimSpace(template)
+			service["source"] = source
+			if template != "" {
+				service["template_id"] = template
+			}
 		}
 	}
 	for i := range plan.Draft.Services {
 		if edit := serviceEdits[i]; edit != nil {
+			source := plan.Draft.Services[i].Source
+			if chosen, ok := edit["source"].(string); ok {
+				source = chosen
+			}
+			if source != "yaml_template" && source != "helm_template" {
+				delete(edit, "template_id")
+			}
 			services = append(services, edit)
 		}
 	}
 	if values["build.choice"] == "skip" {
 		patch["builds"] = []models.BuildInput{}
-	} else if len(buildEdits) > 0 {
+	} else if len(buildEdits) > 0 || values["build.choice"] == "template" {
 		var changes []map[string]any
 		for i := range max(1, len(plan.Draft.Builds)) {
 			edit := buildEdits[i]
-			if len(edit) == 0 {
+			if len(edit) == 0 && !(i == 0 && values["build.choice"] == "template") {
 				continue
 			}
 			var build models.BuildInput
@@ -375,6 +402,7 @@ func onboardingCardPatch(source *models.Run, values map[string]any) (models.Onbo
 	case "empty":
 		patch["skip_environment"], environment["services"] = false, []string{}
 	case "deploy_all":
+		deploy = nil
 		seen := map[string]bool{}
 		for _, item := range plan.Draft.Services {
 			if item.Name != "" {

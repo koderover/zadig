@@ -17,26 +17,20 @@ type UIOption struct {
 	Value string `json:"value"`
 }
 type UIField struct {
-	ID            string            `json:"id"`
-	Type          string            `json:"type,omitempty"`
-	Label         string            `json:"label"`
-	Required      bool              `json:"required,omitempty"`
-	Default       any               `json:"default,omitempty"`
-	Min           *float64          `json:"min,omitempty"`
-	Max           *float64          `json:"max,omitempty"`
-	MinLength     *int              `json:"min_length,omitempty"`
-	MaxLength     *int              `json:"max_length,omitempty"`
-	Options       []UIOption        `json:"options,omitempty"`
-	ResourceType  string            `json:"resource_type,omitempty"`
-	Multiple      bool              `json:"multiple,omitempty"`
-	ParentFieldID string            `json:"parent_field_id,omitempty"`
-	Production    bool              `json:"production,omitempty"`
-	VisibleWhen   *UIFieldCondition `json:"visible_when,omitempty"`
-}
-
-type UIFieldCondition struct {
-	Field  string   `json:"field"`
-	Values []string `json:"values"`
+	ID            string     `json:"id"`
+	Type          string     `json:"type,omitempty"`
+	Label         string     `json:"label"`
+	Required      bool       `json:"required,omitempty"`
+	Default       any        `json:"default,omitempty"`
+	Min           *float64   `json:"min,omitempty"`
+	Max           *float64   `json:"max,omitempty"`
+	MinLength     *int       `json:"min_length,omitempty"`
+	MaxLength     *int       `json:"max_length,omitempty"`
+	Options       []UIOption `json:"options,omitempty"`
+	ResourceType  string     `json:"resource_type,omitempty"`
+	Multiple      bool       `json:"multiple,omitempty"`
+	ParentFieldID string     `json:"parent_field_id,omitempty"`
+	Production    bool       `json:"production,omitempty"`
 }
 type UIQuestion struct {
 	ID          string     `json:"id"`

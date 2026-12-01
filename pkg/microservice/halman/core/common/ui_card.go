@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -46,17 +45,6 @@ func ValidateUICard(c models.UICard) error {
 	for _, f := range d.Fields {
 		if f.ID == "" || len(f.ID) > 64 || ids[f.ID].ID != "" || len(f.Options) > 100 || len(f.Label) > 512 || strings.TrimSpace(f.Label) == "" || credentialField.MatchString(f.ID+" "+f.Label) {
 			return bad()
-		}
-		if rule := f.VisibleWhen; rule != nil {
-			parent := ids[rule.Field]
-			if c.Type != "form" || (parent.Type != "radio" && parent.Type != "select") || parent.VisibleWhen != nil || len(rule.Values) == 0 {
-				return bad()
-			}
-			for _, value := range rule.Values {
-				if !slices.ContainsFunc(parent.Options, func(option models.UIOption) bool { return option.Value == value }) {
-					return bad()
-				}
-			}
 		}
 		if f.Min != nil && f.Max != nil && *f.Min > *f.Max {
 			return bad()
@@ -206,15 +194,6 @@ func ValidateUIValues(c models.UICard, actionID string, values map[string]any) e
 	for _, f := range d.Fields {
 		fields[f.ID] = true
 		v := values[f.ID]
-		if rule := f.VisibleWhen; rule != nil {
-			parent, _ := values[rule.Field].(string)
-			if !slices.Contains(rule.Values, parent) {
-				if !UIValueEmpty(v) {
-					return ErrInvalidRequest
-				}
-				continue
-			}
-		}
 		if UIValueEmpty(v) {
 			if f.Required {
 				return fmt.Errorf("%s is required", f.Label)
