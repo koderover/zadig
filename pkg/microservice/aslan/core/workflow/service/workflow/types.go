@@ -1966,16 +1966,8 @@ func (p *NacosJobInput) UpdateJobSpec(job *commonmodels.Job) (*commonmodels.Job,
 		return nil, fmt.Errorf("failed to convert job.Spec to commonmodels.NacosJobSpec, err: %w", err)
 	}
 
-	if p.NamespaceID != "" && p.NamespaceID != newSpec.NamespaceID {
-		if newSpec.Source == config.ParamSourceFixed {
-			return nil, fmt.Errorf("namespace_id is fixed to %s by the workflow", newSpec.NamespaceID)
-		}
-		newSpec.NamespaceID = p.NamespaceID
-	}
-	rangeSet := sets.NewString(newSpec.NacosDataRange...)
-	fixedSet := sets.NewString()
-	for _, data := range newSpec.DefaultNacosDatas {
-		fixedSet.Insert(data.Group + "/" + data.DataID)
+	if err := setNacosJobNamespace(newSpec, p.NamespaceID); err != nil {
+		return nil, err
 	}
 
 	inputs := make(map[string]*NacosJobDataInput, len(p.NacosDatas))
@@ -1988,11 +1980,8 @@ func (p *NacosJobInput) UpdateJobSpec(job *commonmodels.Job) (*commonmodels.Job,
 		if _, ok := inputs[key]; ok {
 			return nil, fmt.Errorf("duplicate nacos config: %s", key)
 		}
-		if newSpec.DataFixed && !fixedSet.Has(key) {
-			return nil, fmt.Errorf("nacos config %s is not one of the configs fixed by the workflow", key)
-		}
-		if rangeSet.Len() > 0 && !rangeSet.Has("*") && !rangeSet.Has(key) {
-			return nil, fmt.Errorf("nacos config %s is outside the config range of the workflow", key)
+		if err := checkNacosJobConfig(newSpec, input.Group, input.DataID); err != nil {
+			return nil, err
 		}
 		inputs[key] = input
 		selected = append(selected, types.NacosDataID{Group: input.Group, DataID: input.DataID})
@@ -2051,6 +2040,40 @@ func (p *NacosJobInput) UpdateJobSpec(job *commonmodels.Job) (*commonmodels.Job,
 	job.Spec = newSpec
 
 	return job, nil
+}
+
+// setNacosJobNamespace switches the job to namespaceID, unless the workflow fixes the namespace.
+func setNacosJobNamespace(spec *commonmodels.NacosJobSpec, namespaceID string) error {
+	if namespaceID == "" || namespaceID == spec.NamespaceID {
+		return nil
+	}
+	if spec.Source == config.ParamSourceFixed {
+		return fmt.Errorf("namespace_id is fixed to %s by the workflow", spec.NamespaceID)
+	}
+	spec.NamespaceID = namespaceID
+	return nil
+}
+
+// checkNacosJobConfig reports whether the job lets users select the config, as the UI does.
+func checkNacosJobConfig(spec *commonmodels.NacosJobSpec, group, dataID string) error {
+	key := group + "/" + dataID
+	if spec.DataFixed {
+		fixed := false
+		for _, data := range spec.DefaultNacosDatas {
+			if data.Group == group && data.DataID == dataID {
+				fixed = true
+				break
+			}
+		}
+		if !fixed {
+			return fmt.Errorf("nacos config %s is not one of the configs fixed by the workflow", key)
+		}
+	}
+	rangeSet := sets.NewString(spec.NacosDataRange...)
+	if rangeSet.Len() > 0 && !rangeSet.Has("*") && !rangeSet.Has(key) {
+		return fmt.Errorf("nacos config %s is outside the config range of the workflow", key)
+	}
+	return nil
 }
 
 type GetHelmValuesDifferenceResp struct {
