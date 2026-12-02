@@ -95,10 +95,11 @@ func (*Router) Inject(router *gin.RouterGroup) {
 		aiReviewV2.GET("/repo/:name", GetAIReviewStatsRepoPRs)
 	}
 
-	aiInsightV2 := v2.Group("ai_insight", authorizeAIInsightBaseline)
+	// 查看和更新的权限不同：查看挂中间件，更新在 handler 中校验编辑权限。
+	aiInsightV2 := v2.Group("ai_insight")
 	{
-		aiInsightV2.GET("/baseline", GetAIInsightBaseline)
-		aiInsightV2.GET("/baseline/default", GetAIInsightBaselineDefault)
+		aiInsightV2.GET("/baseline", authorizeAIInsightBaseline, GetAIInsightBaseline)
+		aiInsightV2.GET("/baseline/default", authorizeAIInsightBaseline, GetAIInsightBaselineDefault)
 		aiInsightV2.PUT("/baseline", UpdateAIInsightBaseline)
 	}
 

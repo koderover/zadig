@@ -204,7 +204,7 @@ func getDefaultSystemNavigation() []*commonmodels.NavigationItem {
 					URL:      "insight",
 				},
 				{
-					Name:     "AI 效能报告",
+					Name:     "AI 洞察报告",
 					EnName:   "AI Insights",
 					Key:      "aiInsights",
 					Type:     "page",
