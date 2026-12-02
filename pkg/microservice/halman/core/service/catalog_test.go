@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/common"
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
@@ -306,5 +308,26 @@ func TestCodehostCatalogAndGitValidationUseBusinessList(t *testing.T) {
 	kind, err := platform.gitSource(context.Background(), token("user"), hosts[0].ID)
 	if err != nil || kind != "gitlab" {
 		t.Fatalf("构建及仓库预检必须复用可用的业务列表: %q %v", kind, err)
+	}
+}
+
+func TestCatalogAliasesReturnOnlyMatchingResourceMetadata(t *testing.T) {
+	for _, tc := range []struct{ kind, keyword, fallback, payload, want string }{
+		{"clusters", "本地集群", "local-222222", `[{"id":"1","name":"local-222222","local":true,"status":"normal","advanced_config":{"hidden":"value"}},{"id":"2","name":"本地集群","local":false}]`, `[{"id":"1","name":"local-222222","local":true,"status":"normal"}]`},
+		{"registries", "系统默认", "harbor.local", `[{"id":"1","reg_addr":"harbor.local","namespace":"apps","is_default":true,"projects":["hidden"]},{"id":"2","reg_addr":"other.local","is_default":false}]`, `[{"id":"1","reg_addr":"harbor.local","namespace":"apps","is_default":true}]`},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != token("user") || r.URL.Query().Get("projectName") != "demo" {
+					t.Error("catalog must stay in the supplied user and project scope")
+				}
+				w.Write([]byte(tc.payload))
+			})
+			for _, keyword := range []string{tc.keyword, tc.fallback} {
+				raw, err := platform.catalog(context.Background(), token("user"), models.CatalogRequest{Kind: tc.kind, Keyword: keyword, ProjectKey: "demo"})
+				require.NoError(t, err, "lookup %q", keyword)
+				require.JSONEq(t, tc.want, string(raw), "lookup %q", keyword)
+			}
+		})
 	}
 }

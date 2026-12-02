@@ -121,10 +121,12 @@ func TestSessionContextExcludesExpiredAndUnauthorizedHistory(t *testing.T) {
 			"regenerated",
 			"question_available",
 			"latest",
+			"answer_available",
+			"helpful",
 		}).
-			AddRow("plain", "plain", 1, false, true, "plain").
-			AddRow("scoped", "scoped", 1, false, true, "scoped").
-			AddRow("old", "old", 1, false, false, "old"))
+			AddRow("plain", "plain", 1, false, true, "plain", true, nil).
+			AddRow("scoped", "scoped", 1, false, true, "scoped", true, nil).
+			AddRow("old", "old", 1, false, false, "old", false, nil))
 	platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/authorization/auth-info" {
 			t.Fatalf("历史资源应通过当前权限过滤: %s", r.URL)

@@ -33,6 +33,7 @@ func normalizeLLMIntegration(args *commonmodels.LLMIntegration) {
 	args.Name = strings.TrimSpace(args.Name)
 	args.Model = strings.TrimSpace(args.Model)
 	args.BaseURL = strings.TrimSpace(args.BaseURL)
+	args.ReasoningEffort = strings.TrimSpace(args.ReasoningEffort)
 	if args.Protocol == "" {
 		args.Protocol = llm.ProtocolOpenAI
 	}
@@ -69,7 +70,10 @@ func validateLLMIntegration(args *commonmodels.LLMIntegration) error {
 			return fmt.Errorf("base_url is invalid")
 		}
 	}
-	return nil
+	if err := args.ModelParameters.Validate(args.Protocol); err != nil {
+		return err
+	}
+	return args.ValidateReasoningEffortOptions()
 }
 
 func supportedLLMProvider(provider llm.Provider) bool {

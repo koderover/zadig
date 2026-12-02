@@ -203,11 +203,16 @@ func TestHistoryUsesOwnerAndTimeFilterWithoutResourcePermission(t *testing.T) {
 			"regenerated",
 			"question_available",
 			"latest",
+			"answer_available",
+			"helpful",
 		}).
-			AddRow("run-1", "run-1", 1, false, true, "run-1"))
+			AddRow("run-1", "run-1", 1, false, true, "run-1", true, true))
 	items, next, err := s.Messages(context.Background(), "user-1", "conversation-1", "", 1, cutoff, false)
 	if err != nil || len(items) != 1 || items[0].Messages[0].Content != "已保存的诊断" || next == "" {
 		t.Fatalf("历史快照分页失败: %+v %s %v", items, next, err)
+	}
+	if !items[0].AnswerAvailable || items[0].Helpful == nil || !*items[0].Helpful {
+		t.Fatalf("历史快照应包含已提交的点赞: %+v", items[0])
 	}
 
 	c, err := common.DecodeCursor(next)

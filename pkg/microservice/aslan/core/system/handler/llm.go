@@ -39,6 +39,10 @@ type CreateLLMIntegrationRequest struct {
 	Model        string       `json:"model"`
 	EnableProxy  bool         `json:"enable_proxy"`
 	IsDefault    bool         `json:"is_default"`
+
+	// Omit to keep the current list on update. An empty list disables explicit selection.
+	ReasoningEffortOptions []string `json:"reasoning_effort_options"`
+	llm.ModelParameters
 }
 
 type ValidateLLMIntegrationRequest struct {
@@ -130,8 +134,11 @@ func GetLLMIntegration(c *gin.Context) {
 	}
 
 	integration, err := service.GetLLMIntegration(context.TODO(), id)
-	if err == nil && !hasAIManagementPermission(ctx, true) {
-		maskLLMIntegrationTokens(integration)
+	if err == nil {
+		integration.ReasoningEffortOptions = integration.AvailableReasoningEffortOptions()
+		if !hasAIManagementPermission(ctx, true) {
+			maskLLMIntegrationTokens(integration)
+		}
 	}
 	ctx.Resp, ctx.RespErr = integration, err
 }
@@ -152,8 +159,13 @@ func ListLLMIntegration(c *gin.Context) {
 	defer internalhandler.JSONResponse(c, ctx)
 
 	integrations, err := service.ListLLMIntegration(context.TODO())
-	if err == nil && !hasAIManagementPermission(ctx, true) {
-		maskLLMIntegrationTokens(integrations...)
+	if err == nil {
+		for _, integration := range integrations {
+			integration.ReasoningEffortOptions = integration.AvailableReasoningEffortOptions()
+		}
+		if !hasAIManagementPermission(ctx, true) {
+			maskLLMIntegrationTokens(integrations...)
+		}
 	}
 	ctx.Resp, ctx.RespErr = integrations, err
 }
@@ -204,7 +216,7 @@ func CheckLLMIntegration(c *gin.Context) {
 }
 
 // @Summary Update a llm integration
-// @Description Update a llm integration
+// @Description reasoning_effort_options 为当前模型允许的思考强度。省略时保留已保存的列表，传 [] 时清除可选项，用户侧沿用模型集成的默认强度。
 // @Description 需要 AI 能力编辑权限。
 // @Tags 	system
 // @Accept 	json
@@ -274,5 +286,8 @@ func convertLLMArgToModel(args *CreateLLMIntegrationRequest) *commonmodels.LLMIn
 		EnableProxy:  args.EnableProxy,
 		Model:        args.Model,
 		IsDefault:    args.IsDefault,
+
+		ModelParameters:        args.ModelParameters,
+		ReasoningEffortOptions: args.ReasoningEffortOptions,
 	}
 }

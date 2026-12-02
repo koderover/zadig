@@ -125,7 +125,7 @@ func TestEfficiencyReportUsesOnlyInsightPermissionAndAnswer(t *testing.T) {
 	expectSkillInputSave(mock, e, nil)
 	value, err := s.diagnoseEfficiency(context.WithValue(context.Background(), executionKey{}, e), models.EfficiencyDiagnosisInput{Projects: []string{"指定项目"}})
 	text := string(common.JSON(value))
-	if err != nil || posts != 1 || !e.EvidenceRead.Load() || e.Run.Context.ProjectKey != "" || !strings.Contains(text, "优化缓存") || strings.Contains(text, "private") || strings.Contains(text, "999") {
+	if err != nil || posts != 1 || !e.EvidenceRead.Load() || e.Run.Context.ProjectKey != "" || !strings.Contains(text, "优化缓存") || strings.Contains(text, "private") || strings.Contains(text, `"token_num"`) {
 		t.Fatalf("只应返回原报告，不包含内部输入和估算用量: %s %v", text, err)
 	}
 	expectReportScope(mock, true)
@@ -317,7 +317,7 @@ func TestEfficiencyPermissionIsRecheckedForContextAndRegeneration(t *testing.T) 
 		now := time.Now()
 		scopes := string(common.JSON([]models.ResourceScope{{SystemAction: efficiencyInsightAction}}))
 		mock.ExpectQuery("SELECT id,context,resource_scopes").WillReturnRows(sqlmock.NewRows([]string{"id", "context", "scopes"}).AddRow("past", `{"page_type":"efficiency"}`, scopes))
-		mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest"}).AddRow("past", "past", 1, false, true, "past"))
+		mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest", "answer_available", "helpful"}).AddRow("past", "past", 1, false, true, "past", true, nil))
 		state := session.NewSession("halman", "user", "conversation")
 		state.Events = []event.Event{historyEvent("past", "user", "分析指定项目", now), historyEvent("past", "assistant", "原效能报告", now)}
 		e := reportExecution("efficiency_diagnosis")

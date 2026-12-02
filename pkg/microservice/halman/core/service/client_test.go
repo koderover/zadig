@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/common"
+	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 	"github.com/koderover/zadig/v2/pkg/types"
 	rpcstatus "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
@@ -147,6 +149,57 @@ func TestRuntimeLoadsLocallyAndValidatesConfig(t *testing.T) {
 	}
 }
 
+func TestModelSelectionRejectsUnavailableChoicesBeforeLookup(t *testing.T) {
+	cfg := &types.AIAssistantRuntime{AIAssistantConfig: types.AIAssistantConfig{LLMIntegrationID: "default"}}
+	p := &PlatformClient{LoadModelRuntime: func(context.Context, string) (*types.AIAssistantRuntime, error) {
+		t.Fatal("不在配置列表内的模型不能触发查找")
+		return nil, nil
+	}}
+	for _, tc := range []struct {
+		choice models.ModelSelection
+		want   error
+	}{
+		{models.ModelSelection{LLMIntegrationID: "unlisted"}, common.ErrInvalidModelPreference},
+		{models.ModelSelection{LLMIntegrationID: "default", ReasoningEffort: "custom"}, common.ErrInvalidRequest},
+		{models.ModelSelection{ReasoningEffort: "low"}, common.ErrInvalidRequest},
+	} {
+		if _, err := p.selectModel(context.Background(), cfg, tc.choice); !errors.Is(err, tc.want) {
+			t.Fatalf("选择 %+v 应返回 %v，实际为 %v", tc.choice, tc.want, err)
+		}
+	}
+	if selected, err := p.selectModel(context.Background(), cfg, models.ModelSelection{}); err != nil || selected != cfg {
+		t.Fatal("旧请求必须沿用默认模型")
+	}
+}
+
+func TestModelPreferenceRevocation(t *testing.T) {
+	used := &types.AIAssistantRuntime{UsingModelPreference: true, AIAssistantConfig: types.AIAssistantConfig{LLMIntegrationID: "alternate"}}
+	current := &types.AIAssistantRuntime{AIAssistantConfig: types.AIAssistantConfig{LLMIntegrationID: "default", LLMIntegrationIDs: []string{"alternate"}}}
+	available := false
+	p := &PlatformClient{ListModels: func(context.Context, []string) ([]types.AIAssistantModelOption, error) {
+		if available {
+			return []types.AIAssistantModelOption{{ID: "alternate"}}, nil
+		}
+		return nil, nil
+	}}
+	ctx := context.Background()
+	if p.modelPreferenceAllowed(ctx, used, current) {
+		t.Fatal("管理员关闭开关后必须阻止后续模型调用")
+	}
+	current.AllowUserModelSelection = true
+	if p.modelPreferenceAllowed(ctx, used, current) {
+		t.Fatal("管理员删除模型后必须阻止后续模型调用")
+	}
+	available = true
+	if !p.modelPreferenceAllowed(ctx, used, current) {
+		t.Fatal("重新开启开关后应允许仍可用的模型")
+	}
+	current.LLMIntegrationIDs = nil
+	if p.modelPreferenceAllowed(ctx, used, current) {
+		t.Fatal("管理员移出可选列表后必须阻止后续模型调用")
+	}
+}
+
 func TestSubscribeBackpressureDoesNotCancelRun(t *testing.T) {
 	cancelled := false
 	s := &AgentService{active: map[string]*activeRun{"run-1": {cancel: func() { cancelled = true }, subscribers: make(map[chan StreamEvent]struct{})}}}
@@ -208,5 +261,53 @@ func TestSubscribeKeepsNewestConnectionWhenFull(t *testing.T) {
 	s.publish("run-1", StreamEvent{Type: "conversation_title"})
 	if event := <-newest; event.Type != "conversation_title" {
 		t.Fatalf("最新连接应保持可用: %+v", event)
+	}
+}
+
+func TestPersonalReasoningEffortUsesSelectedModelsList(t *testing.T) {
+	ctx := context.Background()
+	cfg := &types.AIAssistantRuntime{
+		AIAssistantConfig: types.AIAssistantConfig{
+			Enabled: true, LLMIntegrationID: "default", LLMIntegrationIDs: []string{"alternate"}, AllowUserModelSelection: true,
+		},
+		Protocol: "openai", Model: "default-model", BaseURL: "https://model.example/v1", Token: "test-token",
+		ReasoningEffort: "low", ReasoningEffortOptions: []string{"low"},
+	}
+	alternate := *cfg
+	alternate.LLMIntegrationID = "alternate"
+	alternate.ReasoningEffort = "medium"
+	alternate.ReasoningEffortOptions = []string{"medium", "high"}
+	client := &PlatformClient{
+		LoadModelRuntime: func(context.Context, string) (*types.AIAssistantRuntime, error) { return &alternate, nil },
+		ListModels: func(_ context.Context, ids []string) ([]types.AIAssistantModelOption, error) {
+			return []types.AIAssistantModelOption{{ID: ids[0], ReasoningEffortOptions: alternate.ReasoningEffortOptions}}, nil
+		},
+	}
+
+	preference := models.ModelSelection{LLMIntegrationID: "alternate", ReasoningEffort: "high"}
+	run, err := client.selectModel(ctx, cfg, preference)
+	if err != nil || run.ReasoningEffort != "high" || !client.modelPreferenceAllowed(ctx, run, cfg) {
+		t.Fatalf("expected selected model's high effort to work: %v", err)
+	}
+	alternate.ReasoningEffortOptions = []string{"medium"}
+	if client.modelPreferenceAllowed(ctx, run, cfg) {
+		t.Fatal("removing the selected effort should stop subsequent model calls")
+	}
+	if _, err := client.selectModel(ctx, cfg, preference); !errors.Is(err, common.ErrInvalidModelPreference) {
+		t.Fatalf("expected invalid saved preference, got %v", err)
+	}
+	service := &AgentService{Platform: client}
+	if err := service.UpdateModelPreference(ctx, "user", cfg, preference); !errors.Is(err, common.ErrInvalidRequest) {
+		t.Fatalf("preference write should reject a level missing from the selected model, got %v", err)
+	}
+	preference.ReasoningEffort = ""
+	run, err = client.selectModel(ctx, cfg, preference)
+	if err != nil || run.ReasoningEffort != "medium" {
+		t.Fatalf("omitting a personal effort should use the selected model's default: %v", err)
+	}
+	alternate.ReasoningEffortOptions = nil
+	preference.ReasoningEffort = "medium"
+	if _, err := client.selectModel(ctx, cfg, preference); !errors.Is(err, common.ErrInvalidModelPreference) {
+		t.Fatalf("unset options should disable explicit personal selection: %v", err)
 	}
 }

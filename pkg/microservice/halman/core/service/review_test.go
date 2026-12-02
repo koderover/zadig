@@ -64,10 +64,12 @@ func TestLatestAnswerContextAndRegeneration(t *testing.T) {
 				"regenerated",
 				"question_available",
 				"latest",
+				"answer_available",
+				"helpful",
 			}).
-				AddRow("original", "original", 1, false, available, "new").
-				AddRow("new", "original", 2, true, available, "new").
-				AddRow("failed", "original", 3, true, available, "new"))
+				AddRow("original", "original", 1, false, available, "new", true, nil).
+				AddRow("new", "original", 2, true, available, "new", true, nil).
+				AddRow("failed", "original", 3, true, available, "new", false, nil))
 			s := &AgentService{Store: store}
 			result, err := s.sessionContext(&session.GetSessionContext{Context: context.WithValue(context.Background(), executionKey{}, exec)}, func() (*session.Session, error) { return state, nil })
 			if err != nil {
@@ -96,12 +98,12 @@ func TestLogicalTurnBudgetCannotKeepAnswerWithoutQuestion(t *testing.T) {
 		historyEvent("question", "user", "问题", now),
 		historyEvent("answer", "assistant", "答案", now),
 	}
-	answer, _ := json.Marshal(events[1])
 	selected := contextEvents(
+		context.Background(),
 		events,
 		map[string]bool{"question": true, "answer": true},
 		now.Add(-time.Hour),
-		len(answer),
+		model.IntPtr(4),
 		map[string]string{"question": "turn", "answer": "turn"},
 	)
 	if len(selected) != 0 {
@@ -122,8 +124,10 @@ func TestEveryHistoricalResourceMustStillBeAuthorized(t *testing.T) {
 		"regenerated",
 		"question_available",
 		"latest",
+		"answer_available",
+		"helpful",
 	}).
-		AddRow("past", "past", 1, false, true, "past"))
+		AddRow("past", "past", 1, false, true, "past", true, nil))
 	checks := 0
 	platform := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
 		checks++
@@ -451,9 +455,18 @@ func testSavedDraftRecovery(t *testing.T, discover bool, status string, authoriz
 	ctx := context.WithValue(context.Background(), executionKey{}, e)
 	if !discover {
 		e.ContinuingSkill = "project_onboarding"
-		req := &model.Request{}
+		req := &model.Request{Tools: make(map[string]tool.Tool)}
+		for _, name := range []string{"query_catalog", "project_onboarding", "request_form", "request_question", "request_resource_selection", "present_actions"} {
+			req.Tools[name] = nativeSkillTool(t, s, name)
+		}
 		if err := s.applyOnboardingContinuation(ctx, e, req); err != nil {
 			t.Fatal(err)
+		}
+		if len(req.Tools) != 2 || req.Tools["query_catalog"] == nil || req.Tools["project_onboarding"] == nil {
+			t.Fatalf("初始化续接只能通过原业务工具补参，目录查询仍需可用: %v", req.Tools)
+		}
+		if _, err := s.requestForm(ctx, models.UICardInput{}); err == nil {
+			t.Fatal("初始化续接的通用表单应被拒绝")
 		}
 		prompt := string(common.JSON(req.Messages))
 		if e.OnboardingDraft == nil || e.Outcome != "awaiting_input" || e.SkillID != "project_onboarding" || reads != 1 ||
@@ -467,12 +480,13 @@ func testSavedDraftRecovery(t *testing.T, discover bool, status string, authoriz
 	}
 	if discover && status == "pending_confirmation" {
 		e.Message = "replicas 设为 1"
-		req := &model.Request{Tools: make(map[string]tool.Tool)}
-		for _, name := range []string{"query_catalog", "project_onboarding", "read_saved_operation"} {
+		req := &model.Request{Messages: []model.Message{model.NewUserMessage(e.Message)}, Tools: make(map[string]tool.Tool)}
+		for _, name := range []string{"query_catalog", "project_onboarding", "read_saved_operation", "request_form"} {
 			req.Tools[name] = nativeSkillTool(t, s, name)
 		}
 		if err := s.applyOnboardingContinuation(ctx, e, req); err != nil || !e.PendingOnboarding || e.RootID != "" ||
-			len(req.Tools) != 1 || req.Tools["read_saved_operation"] == nil || !strings.Contains(req.Messages[0].Content, e.Message) {
+			len(req.Tools) != 1 || req.Tools["read_saved_operation"] == nil ||
+			!strings.Contains(req.Messages[0].Content, "read_saved_operation") || req.Messages[1].Content != e.Message {
 			t.Fatalf("应先恢复原清单，不自动绑定或重查目录: %v %v", req, err)
 		}
 		if value, err := s.catalog(ctx, models.CatalogRequest{Kind: "clusters"}); err != nil || value.(map[string]string)["status"] != "restore_required" || reads != 0 {
@@ -520,12 +534,16 @@ func testSavedDraftRecovery(t *testing.T, discover bool, status string, authoriz
 }
 
 func TestPendingOnboardingAllowsExplicitNewTaskWithoutChangingSavedPlan(t *testing.T) {
-	e := &execution{PendingOnboarding: true, CheckedOnboarding: true}
+	e := &execution{Run: &models.Run{ID: "current"}, PendingOnboarding: true, CheckedOnboarding: true}
 	s := &AgentService{}
 	ctx := context.WithValue(context.Background(), executionKey{}, e)
 	value, err := s.readSavedOperation(ctx, savedOperationInput{StartNew: true})
 	if err != nil || value.(map[string]string)["status"] != "new_task" || e.PendingOnboarding || e.RootID != "" || e.OnboardingDraft != nil {
 		t.Fatalf("新任务不应绑定或修改旧清单: %v %v", value, err)
+	}
+	req := &model.Request{Tools: map[string]tool.Tool{"request_form": nativeSkillTool(t, s, "request_form")}}
+	if err := s.applyOnboardingContinuation(ctx, e, req); err != nil || req.Tools["request_form"] == nil {
+		t.Fatalf("新任务应能使用通用表单: %v %v", req.Tools, err)
 	}
 }
 

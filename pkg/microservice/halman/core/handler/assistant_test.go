@@ -98,6 +98,9 @@ func TestAssistantErrorsUseExistingBusinessErrorContract(t *testing.T) {
 		{"开关", common.ErrAIDisabled, 400, 7214},
 		{"用户忙碌", common.ErrBusy, 400, 7215},
 		{"冲突", common.ErrRequestConflict, 400, 7216},
+		{"回答版本不匹配", common.ErrFeedbackVersion, 400, 7216},
+		{"无可评价回答", common.ErrFeedbackUnavailable, 400, 7216},
+		{"重复评价", common.ErrFeedbackAlreadyRated, 400, 7216},
 		{"清单过期", common.ErrPlanExpired, 400, 7216},
 		{"清单变化", common.ErrPlanChanged, 400, 7216},
 		{"清单不可用", common.ErrPlanUnavailable, 400, 7216},
@@ -126,6 +129,12 @@ func TestAssistantErrorsUseExistingBusinessErrorContract(t *testing.T) {
 			}
 			if input.err == common.ErrPlanExpired && body.Description != common.ErrPlanExpired.Error() {
 				t.Fatalf("过期确认应返回取消原因: %s", recorder.Body)
+			}
+			switch input.err {
+			case common.ErrFeedbackVersion, common.ErrFeedbackUnavailable, common.ErrFeedbackAlreadyRated:
+				if body.Description != input.err.Error() {
+					t.Fatalf("评价冲突应返回具体原因: %s", recorder.Body)
+				}
 			}
 		})
 	}

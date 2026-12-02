@@ -71,6 +71,23 @@ func cutoff(c *gin.Context) time.Time {
 	return time.Now().UTC().AddDate(0, 0, -requestConfig(c).HistoryRetentionDays)
 }
 
+// listModels godoc
+// @Summary 查询 AI 助手可选模型与思考强度
+// @Tags AI助手
+// @Produce json
+// @Param Authorization header string true "Bearer 用户登录令牌"
+// @Success 200 {object} types.AIAssistantModelOptions
+// @Router /api/halman/models [get]
+func (a *API) listModels(c *gin.Context) {
+	cfg := requestConfig(c)
+	options, err := a.Agent.Platform.ModelOptions(c.Request.Context(), cfg.AIAssistantConfig)
+	if err != nil {
+		respondError(c, e.ErrAIAssistantRuntime)
+		return
+	}
+	c.JSON(http.StatusOK, options)
+}
+
 func respondError(c *gin.Context, err error) {
 	var httpError *e.HTTPError
 	if errors.As(err, &httpError) {
@@ -101,12 +118,20 @@ func respondError(c *gin.Context, err error) {
 		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrPlanChanged.Error(), "The plan has changed. Open the latest plan before confirming.")
 	case errors.Is(err, common.ErrPlanUnavailable):
 		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrPlanUnavailable.Error(), "The plan was cancelled or is not ready.")
+	case errors.Is(err, common.ErrFeedbackVersion):
+		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrFeedbackVersion.Error(), "The answer version does not match.")
+	case errors.Is(err, common.ErrFeedbackUnavailable):
+		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrFeedbackUnavailable.Error(), "This run has no answer available for feedback.")
+	case errors.Is(err, common.ErrFeedbackAlreadyRated):
+		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrFeedbackAlreadyRated.Error(), "This answer version has already been rated.")
 	case errors.Is(err, common.ErrRequestConflict):
 		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrRequestConflict.Error(), "The request or plan state has changed")
 	case errors.Is(err, common.ErrInvalidCluster):
 		template, description = e.ErrAIAssistantConflict, lang.Text(common.ErrInvalidCluster.Error(), "The plan contains an invalid cluster ID. Select the cluster again and regenerate the plan.")
 	case errors.Is(err, common.ErrCapacity):
 		template, description = e.ErrAIAssistantCapacity, lang.Text(common.ErrCapacity.Error(), "The assistant is busy; please try again shortly")
+	case errors.Is(err, common.ErrInvalidModelPreference):
+		template, description = e.ErrAIAssistantModel, lang.Text(common.ErrInvalidModelPreference.Error(), "Your saved AI assistant model is unavailable. Change or clear your preferences.")
 	case errors.Is(err, common.ErrModelUnavailable):
 		template, description = e.ErrAIAssistantModel, lang.Text(common.ErrModelUnavailable.Error(), "The AI assistant model is unavailable")
 	case errors.Is(err, common.ErrInvalidCursor), errors.Is(err, common.ErrInvalidRequest):
@@ -220,6 +245,7 @@ func (a *API) deleteConversation(c *gin.Context) {
 // @Param cursor query string false "上一页返回的 next_cursor"
 // @Param limit query int false "每页原始消息事件数量" default(50) minimum(1) maximum(100)
 // @Param include_versions query bool false "是否包含回答旧版本" default(false)
+// @Description 历史事件附带回答的 answer_available 和本人反馈 helpful。helpful 为 null 表示未评价，true 表示点赞，false 表示点踩。
 // @Success 200 {object} object{items=[]models.HistoryEvent,next_cursor=string,runs=map[string]models.HistoryRun} "历史事件及本页可见运行的权威计划快照"
 // @Failure 400 {object} e.ErrorResponse "参数错误 code=400、许可证无效 code=7050，或 AI 助手业务错误 code=7213～7221"
 // @Failure 401 {object} e.ErrorResponse "登录态无效或已失效"
@@ -286,6 +312,12 @@ func (a *API) getRun(c *gin.Context) {
 		return
 	}
 
+	cards, err := a.Agent.AuthorizedUICards(c.Request.Context(), requestUser(c), c.GetHeader("Authorization"), item.ID, cutoff(c))
+	if err != nil {
+		respondError(c, err)
+		return
+	}
+	item.Cards = &cards
 	c.JSON(http.StatusOK, item)
 }
 
@@ -488,7 +520,7 @@ func (a *API) recommendations(c *gin.Context) {
 // @Produce json
 // @Param Authorization header string true "Bearer 用户登录令牌"
 // @Param id path string true "需要替换的最新回答运行 ID"
-// @Param body body RequestIDRequest true "新请求标识，重复提交同一请求时保持不变"
+// @Param body body RequestIDRequest true "新请求标识，重复提交时保持不变"
 // @Success 202 {object} models.Run "重新回答的运行快照"
 // @Failure 400 {object} e.ErrorResponse "参数错误 code=400、许可证无效 code=7050，或 AI 助手业务错误 code=7213～7221"
 // @Failure 401 {object} e.ErrorResponse "登录态无效或已失效"
@@ -497,8 +529,19 @@ func (a *API) recommendations(c *gin.Context) {
 // @Failure 500 {object} e.ErrorResponse "AI 许可证查询失败"
 // @Router /api/halman/runs/{id}/regenerate [post]
 func (a *API) regenerate(c *gin.Context) {
-	var req RequestIDRequest
-	if c.ShouldBindJSON(&req) != nil || common.ValidateRequest(models.RunRequest{RequestID: req.RequestID, Message: "重新回答"}) != nil {
+	var req struct {
+		RequestIDRequest
+		modelOverrides
+	}
+	if c.ShouldBindJSON(&req) != nil {
+		respondError(c, e.NewWithDesc(e.ErrInvalidParam, "需要有效的 request_id"))
+		return
+	}
+	if req.modelOverrides.present() {
+		respondError(c, e.NewWithDesc(e.ErrInvalidParam, modelOverrideMessage))
+		return
+	}
+	if common.ValidateRequest(models.RunRequest{RequestID: req.RequestID, Message: "重新回答"}) != nil {
 		respondError(c, e.NewWithDesc(e.ErrInvalidParam, "需要有效的 request_id"))
 		return
 	}

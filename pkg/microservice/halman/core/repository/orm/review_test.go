@@ -33,11 +33,16 @@ func TestHistoryVersionsAndFilteredPageCursor(t *testing.T) {
 				"regenerated",
 				"question_available",
 				"latest",
+				"answer_available",
+				"helpful",
 			}).
-				AddRow("old", "old", 1, false, true, "new"))
+				AddRow("old", "old", 1, false, true, "new", true, false))
 			items, next, err := s.Messages(context.Background(), "u", "c", "", 1, now.Add(-time.Hour), trace)
 			if err != nil || next == "" || len(items) != map[bool]int{false: 0, true: 1}[trace] {
 				t.Fatalf("过滤后空页也必须推进游标: %+v %s %v", items, next, err)
+			}
+			if trace && (!items[0].AnswerAvailable || !strings.Contains(string(common.JSON(items[0])), `"helpful":false`)) {
+				t.Fatalf("旧版本应保留本版本的评价: %+v", items[0])
 			}
 
 			cursor, err := common.DecodeCursor(next)
@@ -57,13 +62,16 @@ func TestHistoryKeepsVisibleReasoningWithLatestAnswer(t *testing.T) {
 	e.RequestID = "run"
 	mock.ExpectQuery("SELECT `id` FROM `ai_conversation`").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("conversation"))
 	mock.ExpectQuery("SELECT id,event,created_at FROM session_events").WillReturnRows(sqlmock.NewRows([]string{"id", "event", "created_at"}).AddRow(1, []byte(common.JSON(e)), now))
-	mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest"}).AddRow("run", "run", 1, false, true, "run"))
+	mock.ExpectQuery("SELECT r.id,COALESCE").WillReturnRows(sqlmock.NewRows([]string{"id", "origin", "version", "regenerated", "question_available", "latest", "answer_available", "helpful"}).AddRow("run", "run", 1, false, true, "run", true, nil))
 	items, _, err := s.Messages(context.Background(), "user", "conversation", "", 50, now.Add(-time.Hour), false)
 	if err != nil || len(items) != 1 || len(items[0].Messages) != 1 || items[0].Messages[0].ReasoningContent != message.ReasoningContent {
 		t.Fatalf("历史消息应保留最新回答及其可见推理: %+v %v", items, err)
 	}
 	if !strings.Contains(string(common.JSON(items)), `"reasoning_content":"先检查失败步骤和日志证据"`) {
 		t.Fatal("前端应能从历史消息恢复可见推理")
+	}
+	if !items[0].AnswerAvailable || !strings.Contains(string(common.JSON(items[0])), `"helpful":null`) {
+		t.Fatalf("未评价的历史回答应区分可评价与评价值: %+v", items[0])
 	}
 }
 
@@ -101,6 +109,7 @@ func TestFeedbackIsVersionedAtomicAndIdempotent(t *testing.T) {
 		"same",
 		"changed",
 		"unavailable",
+		"wrong_version",
 		"aggregate_failure",
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -115,7 +124,7 @@ func TestFeedbackIsVersionedAtomicAndIdempotent(t *testing.T) {
 				"available",
 			}).
 				AddRow(2, "succeeded", "workflow_diagnosis", mode != "unavailable"))
-			if mode != "unavailable" {
+			if mode != "unavailable" && mode != "wrong_version" {
 				previous := sqlmock.NewRows([]string{"helpful", "created"})
 				if mode == "same" || mode == "changed" {
 					previous.AddRow(mode == "same", time.Now())
@@ -141,9 +150,17 @@ func TestFeedbackIsVersionedAtomicAndIdempotent(t *testing.T) {
 				mock.ExpectRollback()
 			}
 
-			err := s.Feedback(context.Background(), "u", &models.Run{ID: "r", ConversationID: "c"}, 2, true)
+			version := 2
+			if mode == "wrong_version" {
+				version = 1
+			}
+			err := s.Feedback(context.Background(), "u", &models.Run{ID: "r", ConversationID: "c"}, version, true)
 			if (err == nil) != (mode == "new" || mode == "same") {
 				t.Fatalf("反馈不能重复计数，聚合失败必须回滚: %v", err)
+			}
+			want := map[string]error{"wrong_version": common.ErrFeedbackVersion, "unavailable": common.ErrFeedbackUnavailable, "changed": common.ErrFeedbackAlreadyRated}[mode]
+			if want != nil && !errors.Is(err, want) {
+				t.Fatalf("反馈错误 = %v，预期 %v", err, want)
 			}
 		})
 	}
