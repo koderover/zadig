@@ -58,6 +58,7 @@ func (s *engine) injectMiddlewares() {
 	g.Use(ginmiddleware.RequestID())
 	g.Use(ginmiddleware.RequestLog(log.NewFileLogger(config.RequestLogFile())))
 	g.Use(ginmiddleware.GetCollaborationNew())
+	g.Use(ginmiddleware.TouchCollaborationVisitTime())
 	g.Use(gin.Recovery())
 }
 

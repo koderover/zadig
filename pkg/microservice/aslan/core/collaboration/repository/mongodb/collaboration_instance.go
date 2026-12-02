@@ -128,6 +128,25 @@ func (c *CollaborationInstanceColl) Update(uid string, args *models.Collaboratio
 	return err
 }
 
+// TouchVisitTime sets the last visit time of the user's instances in the project to now, skipping
+// instances that were visited after notBefore.
+func (c *CollaborationInstanceColl) TouchVisitTime(projectName, uid string, notBefore, now int64) error {
+	if len(projectName) == 0 || len(uid) == 0 {
+		return errors.New("nil projectName or uid")
+	}
+
+	query := bson.M{
+		"project_name":    projectName,
+		"user_uid":        uid,
+		"is_deleted":      false,
+		"last_visit_time": bson.M{"$lt": notBefore},
+	}
+	change := bson.M{"$set": bson.M{"last_visit_time": now}}
+
+	_, err := c.UpdateMany(context.TODO(), query, change)
+	return err
+}
+
 func (c *CollaborationInstanceColl) ResetRevision(modeName, projectName string) error {
 	if len(modeName) == 0 || len(projectName) == 0 {
 		return errors.New("nil modeName or projectName")
