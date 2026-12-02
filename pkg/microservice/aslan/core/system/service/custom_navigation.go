@@ -19,6 +19,7 @@ package service
 import (
 	"go.uber.org/zap"
 
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 )
@@ -27,9 +28,29 @@ func GetSystemNavigation(log *zap.SugaredLogger) (*commonmodels.CustomNavigation
 	repo := commonrepo.NewCustomNavigationColl()
 	res, err := repo.Get()
 	if err == nil && res != nil {
+		renameLegacyAIInsightsNavigation(res.Items)
 		return res, nil
 	}
 	return &commonmodels.CustomNavigation{Items: getDefaultSystemNavigation()}, nil
+}
+
+// legacyAIInsightsNavigationName 是 5.1.0 的入口名称，已保存的自定义导航中仍可能使用。
+const legacyAIInsightsNavigationName = "AI 效能报告"
+
+// renameLegacyAIInsightsNavigation 读取时把仍为旧名称的 AI 洞察报告入口改为新名称；管理员改过的名称保持不变。
+func renameLegacyAIInsightsNavigation(items []*commonmodels.NavigationItem) {
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if item.Type == config.NavigationItemTypeFolder {
+			renameLegacyAIInsightsNavigation(item.Children)
+			continue
+		}
+		if item.PageType == config.NavigationPageTypeSystem && item.Key == config.NavigationKeyAIInsights && item.Name == legacyAIInsightsNavigationName {
+			item.Name = "AI 洞察报告"
+		}
+	}
 }
 
 func UpdateSystemNavigation(updateBy string, items []*commonmodels.NavigationItem, log *zap.SugaredLogger) error {
@@ -204,7 +225,7 @@ func getDefaultSystemNavigation() []*commonmodels.NavigationItem {
 					URL:      "insight",
 				},
 				{
-					Name:     "AI 效能报告",
+					Name:     "AI 洞察报告",
 					EnName:   "AI Insights",
 					Key:      "aiInsights",
 					Type:     "page",

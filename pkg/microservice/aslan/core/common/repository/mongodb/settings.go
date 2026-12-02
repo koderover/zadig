@@ -390,6 +390,31 @@ func (c *SystemSettingColl) UpdateAIAssistantConfig(ctx context.Context, config 
 	return err
 }
 
+// GetAIInsightBaseline 未保存过配置时返回推荐值。
+func (c *SystemSettingColl) GetAIInsightBaseline(ctx context.Context) (*models.AIInsightBaseline, error) {
+	id, err := primitive.ObjectIDFromHex(setting.LocalClusterID)
+	if err != nil {
+		return nil, err
+	}
+	var settings models.SystemSetting
+	if err := c.FindOne(ctx, bson.M{"_id": id}).Decode(&settings); err != nil && err != mongo.ErrNoDocuments {
+		return nil, err
+	}
+	if settings.AIInsightBaseline == nil {
+		return models.DefaultAIInsightBaseline(), nil
+	}
+	return settings.AIInsightBaseline, nil
+}
+
+func (c *SystemSettingColl) UpdateAIInsightBaseline(ctx context.Context, baseline *models.AIInsightBaseline) error {
+	id, err := primitive.ObjectIDFromHex(setting.LocalClusterID)
+	if err != nil {
+		return err
+	}
+	_, err = c.UpdateOne(ctx, bson.M{"_id": id}, bson.M{"$set": bson.M{"ai_insight_baseline": baseline}}, options.Update().SetUpsert(true))
+	return err
+}
+
 func (c *SystemSettingColl) GetAIReleaseSpecialistConfig(ctx context.Context) (*models.AIReleaseSpecialistConfig, error) {
 	id, err := primitive.ObjectIDFromHex(setting.LocalClusterID)
 	if err != nil {

@@ -15,13 +15,10 @@ func (s *AIAssistantStatsStore) Report(ctx context.Context, kind string, from, t
 	case "overview":
 	case "trends":
 		group = "DATE_FORMAT(date,'%Y-%m-%d')"
-	case "skills":
+	case "skills", "skill_categories":
 		group = "s.category"
 		join = " JOIN ai_skill s ON s.id=ai_usage_daily.skill_id"
 		extra = " AND s.category IN ('发布辅助','故障排查','实施辅助','巡检诊断')"
-	case "skill_details":
-		group = "skill_id"
-		extra = " AND skill_id<>''"
 	case "rankings":
 		group = "user_id"
 		order = "completed_count DESC,run_count DESC,group_key"
@@ -87,7 +84,8 @@ func (s *AIAssistantStatsStore) Report(ctx context.Context, kind string, from, t
 			keys = append(keys, item.Key)
 		}
 	}
-	if len(keys) == 0 || kind == "skill_details" {
+	// skill_categories 只用于估算节省人力，不需要模型明细。
+	if len(keys) == 0 || kind == "skill_categories" {
 		return items, nil
 	}
 	// Token 总数与模型明细使用同一次查询结果，避免并发写入时总量与明细不一致。
