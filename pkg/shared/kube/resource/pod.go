@@ -25,6 +25,7 @@ type Pod struct {
 	IP                   string            `json:"ip"`
 	Labels               map[string]string `json:"labels"`
 	Containers           []Container       `json:"containers"`
+	InitContainers       []Container       `json:"init_containers"`
 	NodeName             string            `json:"node_name"`
 	HostIP               string            `json:"host_ip"`
 	EnableDebugContainer bool              `json:"enable_debug_container"`
@@ -49,7 +50,8 @@ type Container struct {
 	// Time at which previous execution of the container started
 	StartedAt int64 `json:"started_at,omitempty"`
 	// Time at which the container last terminated
-	FinishedAt int64 `json:"finished_at,omitempty"`
+	FinishedAt int64  `json:"finished_at,omitempty"`
+	ExitCode   *int32 `json:"exit_code,omitempty"`
 }
 
 type ContainerPort struct {
