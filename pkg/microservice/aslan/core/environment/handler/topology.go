@@ -17,6 +17,8 @@ limitations under the License.
 package handler
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 
 	"github.com/gin-gonic/gin"
@@ -41,6 +43,10 @@ func GetTopology(c *gin.Context) {
 	args := topologyArgsFromQuery(c)
 	if args.ProjectName == "" {
 		ctx.RespErr = e.ErrInvalidParam.AddDesc("projectName can't be empty")
+		return
+	}
+	if args.ServiceName == "" {
+		ctx.RespErr = e.ErrInvalidParam.AddDesc("serviceName can't be empty")
 		return
 	}
 	if !authorizeTopologyView(ctx, args.ProjectName, args.EnvName, args.Production) {
@@ -116,10 +122,17 @@ func SyncTopology(c *gin.Context) {
 		ctx.RespErr = e.ErrInvalidParam.AddDesc("projectName can't be empty")
 		return
 	}
-	req := new(service.TopologySyncRequest)
-	if err := c.BindJSON(req); err != nil {
+	rawBody, err := internalhandler.GetRawData(c)
+	if err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)
 		return
+	}
+	req := new(service.TopologySyncRequest)
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		if err := json.Unmarshal(rawBody, req); err != nil {
+			ctx.RespErr = e.ErrInvalidParam.AddErr(err)
+			return
+		}
 	}
 	if !authorizeTopologySync(ctx, args.ProjectName, args.EnvName, args.Production) {
 		return
@@ -128,7 +141,7 @@ func SyncTopology(c *gin.Context) {
 	detail := fmt.Sprintf("环境名称:%s,服务:%v", args.EnvName, req.ServiceNames)
 	detailEn := fmt.Sprintf("Environment Name:%s, Services:%v", args.EnvName, req.ServiceNames)
 	internalhandler.InsertDetailedOperationLog(c, ctx.UserName, args.ProjectName, setting.OperationSceneEnv,
-		"同步", "环境拓扑", detail, detailEn, "", types.RequestBodyTypeJSON, ctx.Logger, args.EnvName)
+		"同步", "环境拓扑", detail, detailEn, string(rawBody), types.RequestBodyTypeJSON, ctx.Logger, args.EnvName)
 
 	ctx.Resp, ctx.RespErr = service.SyncTopology(args, req, ctx.UserName, ctx.RequestID, ctx.Logger)
 }
@@ -153,31 +166,25 @@ func authorizeTopologyView(ctx *internalhandler.Context, projectName, envName st
 		return false
 	}
 	if production {
-		if projectAuth.IsProjectAdmin || projectAuth.ProductionEnv.View {
-			if err := commonutil.CheckZadigProfessionalLicense(); err != nil {
-				ctx.RespErr = err
+		if !projectAuth.IsProjectAdmin && !projectAuth.ProductionEnv.View {
+			permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.ProductionEnvActionView)
+			if err != nil || !permitted {
+				ctx.UnAuthorized = true
 				return false
 			}
-			return true
 		}
-		permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.ProductionEnvActionView)
-		if err == nil && permitted {
-			if err := commonutil.CheckZadigProfessionalLicense(); err != nil {
-				ctx.RespErr = err
-				return false
-			}
-			return true
+		if err := commonutil.CheckZadigProfessionalLicense(); err != nil {
+			ctx.RespErr = err
+			return false
 		}
-		ctx.UnAuthorized = true
-		return false
-	}
-	if projectAuth.IsProjectAdmin || projectAuth.Env.View {
 		return true
 	}
-	permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.EnvActionView)
-	if err != nil || !permitted {
-		ctx.UnAuthorized = true
-		return false
+	if !projectAuth.IsProjectAdmin && !projectAuth.Env.View {
+		permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.EnvActionView)
+		if err != nil || !permitted {
+			ctx.UnAuthorized = true
+			return false
+		}
 	}
 	return true
 }
@@ -192,31 +199,25 @@ func authorizeTopologySync(ctx *internalhandler.Context, projectName, envName st
 		return false
 	}
 	if production {
-		if projectAuth.IsProjectAdmin || projectAuth.ProductionEnv.EditConfig {
-			if err := commonutil.CheckZadigProfessionalLicense(); err != nil {
-				ctx.RespErr = err
+		if !projectAuth.IsProjectAdmin && !projectAuth.ProductionEnv.EditConfig {
+			permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.ProductionEnvActionEditConfig)
+			if err != nil || !permitted {
+				ctx.UnAuthorized = true
 				return false
 			}
-			return true
 		}
-		permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.ProductionEnvActionEditConfig)
-		if err == nil && permitted {
-			if err := commonutil.CheckZadigProfessionalLicense(); err != nil {
-				ctx.RespErr = err
-				return false
-			}
-			return true
+		if err := commonutil.CheckZadigProfessionalLicense(); err != nil {
+			ctx.RespErr = err
+			return false
 		}
-		ctx.UnAuthorized = true
-		return false
-	}
-	if projectAuth.IsProjectAdmin || projectAuth.Env.EditConfig {
 		return true
 	}
-	permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.EnvActionEditConfig)
-	if err != nil || !permitted {
-		ctx.UnAuthorized = true
-		return false
+	if !projectAuth.IsProjectAdmin && !projectAuth.Env.EditConfig {
+		permitted, err := internalhandler.GetCollaborationModePermission(ctx.UserID, projectName, types.ResourceTypeEnvironment, envName, types.EnvActionEditConfig)
+		if err != nil || !permitted {
+			ctx.UnAuthorized = true
+			return false
+		}
 	}
 	return true
 }
