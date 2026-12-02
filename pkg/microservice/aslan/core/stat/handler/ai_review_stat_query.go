@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 
+	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	statmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/models"
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/service"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 )
 
@@ -68,6 +71,31 @@ func aiReviewDifference(now, previous *float64, multiplier float64) *float64 {
 	return &value
 }
 
+// aiReviewSavedHours 返回未舍入的节省工时，环比必须基于未舍入的值计算；采纳率为 null 时返回 null。
+func aiReviewSavedHours(metrics AIReviewStatsMetrics, effort aiReviewEffort, baseline *commonmodels.AIInsightBaseline) *float64 {
+	if metrics.ApprovalRate == nil {
+		return nil
+	}
+	hours := effort.Lines * baseline.ReviewSavedMinutesPerLine() * *metrics.ApprovalRate / 60
+	return &hours
+}
+
+// aiReviewSavings 按人工基准计算节省工时、成本和效能杠杆；节省工时和成本乘采纳率，效能杠杆不乘。
+func aiReviewSavings(metrics AIReviewStatsMetrics, effort aiReviewEffort, baseline *commonmodels.AIInsightBaseline) AIReviewStatsOverviewMetrics {
+	result := AIReviewStatsOverviewMetrics{AIReviewStatsMetrics: metrics}
+	savedMinutes := effort.Lines * baseline.ReviewSavedMinutesPerLine()
+	if hours := aiReviewSavedHours(metrics, effort, baseline); hours != nil {
+		roundedHours := math.Round(*hours*100) / 100
+		cost := math.Round(*hours/8*baseline.DayCost*100) / 100
+		result.SavedPersonHours, result.SavedCost = &roundedHours, &cost
+	}
+	if effort.DurationMS > 0 {
+		leverage := math.Round(savedMinutes/60/(float64(effort.DurationMS)/3600000)*10) / 10
+		result.Leverage = &leverage
+	}
+	return result
+}
+
 func queryAIReviewOverview(ctx context.Context, args *AIReviewStatsOverviewRequest, scope AIReviewStatsScope) (AIReviewStatsOverviewResponse, error) {
 	if args.EndTime-args.StartTime > 366*24*60*60 {
 		return AIReviewStatsOverviewResponse{}, e.ErrInvalidParam.AddErr(fmt.Errorf("overview time range must not exceed 366 days"))
@@ -84,11 +112,18 @@ func queryAIReviewOverview(ctx context.Context, args *AIReviewStatsOverviewReque
 		return AIReviewStatsOverviewResponse{}, err
 	}
 	period := args.EndTime - args.StartTime
-	prior, err := loadAIReviewComparisonMetrics(ctx, args.StartTime-period, args.StartTime, filter)
+	prior, priorEffort, err := loadAIReviewComparisonMetrics(ctx, args.StartTime-period, args.StartTime, filter)
 	if err != nil {
 		return AIReviewStatsOverviewResponse{}, err
 	}
-	metrics, distributions, repoCount, savedPersonHours, weeklyTrend := current.result()
+	baseline, err := service.GetAIInsightBaseline(ctx)
+	if err != nil {
+		return AIReviewStatsOverviewResponse{}, err
+	}
+	metrics, distributions, repoCount, effort, weeklyTrend := current.result()
+	overviewMetrics := aiReviewSavings(metrics, effort, baseline)
+	currentSavedHours := aiReviewSavedHours(metrics, effort, baseline)
+	priorSavedHours := aiReviewSavedHours(prior, priorEffort, baseline)
 	scope.RepoCount = repoCount
 	if scope.Type == "project" || scope.Type == "repo" {
 		scope.ProjectDisplayName = scope.ProjectName
@@ -100,11 +135,11 @@ func queryAIReviewOverview(ctx context.Context, args *AIReviewStatsOverviewReque
 		scope.RepoDisplayName = scope.RepoName
 	}
 	var savedHoursChange *float64
-	if prior.SavedPersonHours > 0 {
-		change := (savedPersonHours - prior.SavedPersonHours) / prior.SavedPersonHours
+	if currentSavedHours != nil && priorSavedHours != nil && *priorSavedHours > 0 {
+		change := (*currentSavedHours - *priorSavedHours) / *priorSavedHours
 		savedHoursChange = &change
 	}
-	response := AIReviewStatsOverviewResponse{Scope: scope, Metrics: AIReviewStatsOverviewMetrics{AIReviewStatsMetrics: metrics, SavedPersonHours: savedPersonHours}, AIReviewStatsDistributions: distributions,
+	response := AIReviewStatsOverviewResponse{Scope: scope, Metrics: overviewMetrics, AIReviewStatsDistributions: distributions,
 		Comparison:  AIReviewStatsComparison{SavedPersonHours: savedHoursChange, PRCount: aiReviewRelative(metrics.PRCount, prior.PRCount), ResolutionRate: aiReviewDifference(metrics.ResolutionRate, prior.ResolutionRate, 100), UpDownRatio: aiReviewDifference(metrics.UpDownRatio, prior.UpDownRatio, 1), TotalTokens: aiReviewRelative(metrics.TotalTokens, prior.TotalTokens)},
 		WeeklyTrend: weeklyTrend,
 	}

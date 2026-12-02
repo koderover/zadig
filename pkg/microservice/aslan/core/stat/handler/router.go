@@ -95,6 +95,13 @@ func (*Router) Inject(router *gin.RouterGroup) {
 		aiReviewV2.GET("/repo/:name", GetAIReviewStatsRepoPRs)
 	}
 
+	aiInsightV2 := v2.Group("ai_insight")
+	{
+		aiInsightV2.GET("/baseline", GetAIInsightBaseline)
+		aiInsightV2.GET("/baseline/default", GetAIInsightBaselineDefault)
+		aiInsightV2.PUT("/baseline", UpdateAIInsightBaseline)
+	}
+
 	aiAssistantV2 := v2.Group("ai_assistant", authorizeAIAssistantStats)
 	{
 		aiAssistantV2.GET("/overview", GetAIAssistantStatsOverview)
