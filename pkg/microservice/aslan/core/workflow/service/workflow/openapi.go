@@ -30,11 +30,13 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
+	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	runtimeJobController "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/workflowcontroller/jobcontroller"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/workflow/service/workflow/controller"
 	"github.com/koderover/zadig/v2/pkg/microservice/systemconfig/core/codehost/repository/mongodb"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
+	"github.com/koderover/zadig/v2/pkg/types"
 	"github.com/koderover/zadig/v2/pkg/util"
 )
 
@@ -295,6 +297,9 @@ func OpenAPIGetCustomWorkflowTaskPreset(encryptedKey, projectKey, workflowKey, u
 	}
 	workflow, err = GetWorkflowV4Preset(encryptedKey, workflowKey, userID, username, "", log)
 	if err != nil {
+		return nil, err
+	}
+	if err := filterOpenAPINacosOptions(workflow); err != nil {
 		return nil, err
 	}
 	codehosts, err := mongodb.NewCodehostColl().AvailableCodeHost(projectKey)
@@ -596,6 +601,10 @@ func getInputUpdater(job *commonmodels.Job, input interface{}, workflow *commonm
 		updater := new(TapdJobInput)
 		err := commonmodels.IToi(input, updater)
 		return updater, err
+	case config.JobNacos:
+		updater := new(NacosJobInput)
+		err := commonmodels.IToi(input, updater)
+		return updater, err
 	default:
 		return nil, errors.New("undefined job type of type:" + string(job.JobType))
 	}
@@ -833,4 +842,90 @@ func OpenAPIGetCustomWorkflowTaskV4(name, projectName string, pageNum, pageSize 
 	}
 
 	return resp, nil
+}
+
+// filterOpenAPINacosOptions keeps only the fixed configs as options when a Nacos job fixes them,
+// because such a job runs exactly those configs. Content is read on demand by OpenAPIGetNacosJobConfig.
+func filterOpenAPINacosOptions(workflow *commonmodels.WorkflowV4) error {
+	for _, stage := range workflow.Stages {
+		for _, job := range stage.Jobs {
+			if job.JobType != config.JobNacos {
+				continue
+			}
+			spec := new(commonmodels.NacosJobSpec)
+			if err := commonmodels.IToi(job.Spec, spec); err != nil {
+				return fmt.Errorf("failed to decode nacos job %s: %w", job.Name, err)
+			}
+			if !spec.DataFixed {
+				continue
+			}
+			fixedSet := sets.NewString()
+			for _, data := range spec.DefaultNacosDatas {
+				fixedSet.Insert(data.Group + "/" + data.DataID)
+			}
+			options := make([]*types.NacosConfig, 0, len(spec.NacosDataOptions))
+			for _, option := range spec.NacosDataOptions {
+				if fixedSet.Has(option.Group + "/" + option.DataID) {
+					options = append(options, option)
+				}
+			}
+			spec.NacosDataOptions = options
+			job.Spec = spec
+		}
+	}
+	return nil
+}
+
+type OpenAPINacosJobConfig struct {
+	NamespaceID string `json:"namespace_id"`
+	Group       string `json:"group"`
+	DataID      string `json:"data_id"`
+	Format      string `json:"format"`
+	Content     string `json:"content"`
+}
+
+// OpenAPIGetNacosJobConfig reads the current content of one config that the Nacos job lets users select.
+func OpenAPIGetNacosJobConfig(projectKey, workflowKey, jobName, namespaceID, group, dataID string, log *zap.SugaredLogger) (*OpenAPINacosJobConfig, error) {
+	// Render template-bound workflows, so the job matches what the preset shows and what runs.
+	workflow, err := FindWorkflowV4RenderedForExecution(workflowKey, log)
+	if err != nil {
+		return nil, err
+	}
+	if workflow.Project != projectKey {
+		return nil, e.ErrInvalidParam.AddDesc("workflow does not belong to the specified project")
+	}
+
+	job, err := workflow.FindJob(jobName, "")
+	if err != nil {
+		return nil, e.ErrNotFound.AddDesc(fmt.Sprintf("job %s not found in workflow %s", jobName, workflowKey))
+	}
+	if job.JobType != config.JobNacos {
+		return nil, e.ErrInvalidParam.AddDesc(fmt.Sprintf("job %s is not a nacos job", jobName))
+	}
+	spec := new(commonmodels.NacosJobSpec)
+	if err := commonmodels.IToi(job.Spec, spec); err != nil {
+		return nil, fmt.Errorf("failed to decode nacos job %s: %w", jobName, err)
+	}
+	if err := setNacosJobNamespace(spec, namespaceID); err != nil {
+		return nil, e.ErrInvalidParam.AddDesc(err.Error())
+	}
+	if err := checkNacosJobConfig(spec, group, dataID); err != nil {
+		return nil, e.ErrInvalidParam.AddDesc(err.Error())
+	}
+
+	client, err := commonservice.GetNacosClient(spec.NacosID)
+	if err != nil {
+		return nil, e.ErrGetNacosInfo.AddErr(err)
+	}
+	current, err := client.GetConfig(dataID, group, spec.NamespaceID)
+	if err != nil {
+		return nil, e.ErrGetNacosInfo.AddErr(err)
+	}
+	return &OpenAPINacosJobConfig{
+		NamespaceID: spec.NamespaceID,
+		Group:       group,
+		DataID:      dataID,
+		Format:      current.Format,
+		Content:     current.Content,
+	}, nil
 }

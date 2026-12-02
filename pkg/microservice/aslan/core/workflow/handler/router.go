@@ -201,6 +201,7 @@ func (*OpenAPIRouter) Inject(router *gin.RouterGroup) {
 		custom.GET("/:name/detail", OpenAPIGetCustomWorkflowV4)
 		custom.PUT("/:name/template-binding", OpenAPIUpdateWorkflowTemplateBinding)
 		custom.GET("/:name/task/preset", OpenAPIGetCustomWorkflowTaskPreset)
+		custom.GET("/:name/job/:jobName/nacos/config", OpenAPIGetNacosJobConfig)
 		custom.POST("/:name/task/:taskID", OpenAPIRetryCustomWorkflowTaskV4)
 		custom.PUT("/:name/task/:taskID", OpenAPIUpdateWorkflowV4TaskRemark)
 		custom.GET("/:name/task/:taskID/manual-exec", OpenAPIGetManualExecWorkflowTaskV4Context)
