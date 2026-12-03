@@ -108,6 +108,7 @@ func ListProductSnapsByOption(deployType string, log *zap.SugaredLogger) ([]*Pro
 		prodRev := &ProductRevision{
 			ProductName: prod.ProductName,
 			EnvName:     prod.EnvName,
+			Production:  prod.Production,
 		}
 		for _, svc := range prod.GetServiceMap() {
 			prodRev.ServiceRevisions = append(prodRev.ServiceRevisions, &SvcRevision{
@@ -135,6 +136,7 @@ func GetProductRevision(product *commonmodels.Product, allServiceTmpls []*common
 	prodRev.EnvName = product.EnvName
 	prodRev.ID = product.ID.Hex()
 	prodRev.ProductName = product.ProductName
+	prodRev.Production = product.Production
 	prodRev.CurrentRevision = product.Revision
 	prodRev.NextRevision = prodTmpl.Revision
 	prodRev.ServiceRevisions = make([]*SvcRevision, 0)
