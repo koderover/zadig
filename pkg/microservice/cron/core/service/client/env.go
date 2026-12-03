@@ -107,7 +107,7 @@ func (c *Client) GetEnvService(productName, envName string, production bool, log
 		var body []byte
 		body, err = ioutil.ReadAll(ret.Body)
 		if err == nil {
-			if ret.StatusCode < http.StatusOK || ret.StatusCode >= http.StatusMultipleChoices {
+			if ret.StatusCode != http.StatusOK {
 				return nil, fmt.Errorf("failed to get env service %s/%s (production=%t): status=%d body=%s", productName, envName, production, ret.StatusCode, strings.TrimSpace(string(body)))
 			}
 			if err = json.Unmarshal(body, &envObj); err == nil {
