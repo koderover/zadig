@@ -89,6 +89,8 @@ type ReleaseInstallParam struct {
 // SkipUpgradeCRDsFunc decides per service whether to skip upgrading CRDs; nil keeps upgrading CRDs.
 type SkipUpgradeCRDsFunc func(render *templatemodels.ServiceRender) bool
 
+const defaultHelmDeployConcurrency = 5
+
 // SkipUpgradeCRDsForAll applies the same CRD upgrade decision to every service.
 func SkipUpgradeCRDsForAll(skip bool) SkipUpgradeCRDsFunc {
 	if !skip {
@@ -149,6 +151,11 @@ func InstallOrUpgradeHelmChartWithValuesWithContext(ctx context.Context, param *
 	}
 	if param.Timeout > 0 {
 		chartSpec.Timeout = time.Second * time.Duration(param.Timeout)
+	}
+
+	helmClient, err = helmClient.Clone()
+	if err != nil {
+		return fmt.Errorf("failed to clone helm client: %s", err)
 	}
 
 	stuckDeployments, stuckStatefulSets, err := getStuckWorkload(helmClient, chartSpec)
@@ -869,6 +876,7 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 		return fmt.Errorf("failed to find template project %s, error: %v", productResp.ProductName, err)
 	}
 
+	var sessionMu sync.Mutex
 	handler := func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) (err error) {
 		start := time.Now()
 		defer func() {
@@ -879,7 +887,9 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 				if err != nil {
 					param.ProdService.Error = err.Error()
 				} else {
+					sessionMu.Lock()
 					err = commonutil.CreateEnvServiceVersion(productResp, param.ProdService, user, config.EnvOperationDefault, "", "", session, log)
+					sessionMu.Unlock()
 					if err != nil {
 						log.Errorf("failed to create service version, err: %v", err)
 					}
@@ -971,7 +981,12 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			installParamList = append(installParamList, param)
 
 		}
-		groupServiceErr := BatchExecutorWithRetry(3, time.Millisecond*500, installParamList, handler, log)
+		groupStart := time.Now()
+		groupServiceErr := BatchExecutorWithRetryConcurrent(3, defaultHelmDeployConcurrency, installParamList, handler, log)
+		if len(installParamList) > 0 {
+			log.Infof("deploy helm group %d (%d services, concurrency=%d) in %s/%s finished in %s",
+				groupIndex, len(installParamList), defaultHelmDeployConcurrency, productName, envName, time.Since(groupStart))
+		}
 		if groupServiceErr != nil {
 			errList = multierror.Append(errList, groupServiceErr...)
 		}
@@ -1057,6 +1072,81 @@ func BuildInstallParam(defaultValues string, productInfo *commonmodels.Product, 
 	ret.MergedValues = finalValues
 	ret.Production = productInfo.Production
 	return ret, nil
+}
+
+func BatchExecutorWithRetryConcurrent(retryCount uint64, concurrency int, paramList []*ReleaseInstallParam, handler IntervalExecutorHandler, log *zap.SugaredLogger) []error {
+	if len(paramList) == 0 {
+		return nil
+	}
+	bo := backoff.NewConstantBackOff(time.Second * 3)
+	retryBo := backoff.WithMaxRetries(bo, retryCount)
+	errList := make([]error, 0)
+	isRetry := false
+	_ = backoff.Retry(func() error {
+		failedParams := make([]*ReleaseInstallParam, 0)
+		errList = batchExecutorConcurrent(concurrency, paramList, &failedParams, isRetry, handler, log)
+		if len(errList) == 0 {
+			return nil
+		}
+		log.Infof("%d services waiting to retry", len(failedParams))
+		paramList = failedParams
+		isRetry = true
+		return fmt.Errorf("%d services apply failed", len(errList))
+	}, retryBo)
+	return errList
+}
+
+func batchExecutorConcurrent(concurrency int, serviceList []*ReleaseInstallParam, failedParams *[]*ReleaseInstallParam, isRetry bool, handler IntervalExecutorHandler, log *zap.SugaredLogger) []error {
+	if len(serviceList) == 0 {
+		return nil
+	}
+	if concurrency <= 1 || len(serviceList) == 1 {
+		errList := make([]error, 0)
+		for _, data := range serviceList {
+			if err := handler(data, isRetry, log); err != nil {
+				errList = append(errList, err)
+				*failedParams = append(*failedParams, data)
+				log.Errorf("service:%s apply failed, err %s", data.ServiceObj.ServiceName, err)
+			}
+		}
+		return errList
+	}
+
+	workerCount := concurrency
+	if workerCount > len(serviceList) {
+		workerCount = len(serviceList)
+	}
+
+	jobs := make(chan *ReleaseInstallParam, len(serviceList))
+	for _, data := range serviceList {
+		jobs <- data
+	}
+	close(jobs)
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		errList = make([]error, 0)
+	)
+
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for data := range jobs {
+				if err := handler(data, isRetry, log); err != nil {
+					mu.Lock()
+					errList = append(errList, err)
+					*failedParams = append(*failedParams, data)
+					mu.Unlock()
+					log.Errorf("service:%s apply failed, err %s", data.ServiceObj.ServiceName, err)
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	return errList
 }
 
 func BatchExecutorWithRetry(retryCount uint64, interval time.Duration, paramList []*ReleaseInstallParam, handler IntervalExecutorHandler, log *zap.SugaredLogger) []error {
