@@ -32,6 +32,7 @@ type ProductRevision struct {
 	ID          string `json:"id,omitempty"`
 	EnvName     string `json:"env_name"`
 	ProductName string `json:"product_name"`
+	Production  bool   `json:"production"`
 	// 表示该产品更新前版本
 	CurrentRevision int64 `json:"current_revision"`
 	// 表示该产品更新后版本

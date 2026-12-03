@@ -35,6 +35,7 @@ type ProductRevision struct {
 	ID               string         `json:"id,omitempty"`
 	EnvName          string         `json:"env_name"`
 	ProductName      string         `json:"product_name"`
+	Production       bool           `json:"production"`
 	ServiceRevisions []*SvcRevision `json:"services"`
 }
 

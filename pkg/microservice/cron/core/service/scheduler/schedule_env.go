@@ -50,9 +50,9 @@ func (c *CronClient) UpsertEnvServiceScheduler(log *zap.SugaredLogger) {
 
 	log.Info("[vm] start init env scheduler..")
 	for _, env := range envs {
-		envObj, err := c.AslanCli.GetEnvService(env.ProductName, env.EnvName, log)
+		envObj, err := c.AslanCli.GetEnvService(env.ProductName, env.EnvName, env.Production, log)
 		if err != nil {
-			log.Errorf("[vm] GetEnvService productName: %s envName: %s err: %v", env.ProductName, env.EnvName, err)
+			log.Errorf("[vm] GetEnvService productName: %s envName: %s production: %t err: %v", env.ProductName, env.EnvName, env.Production, err)
 			continue
 		}
 		envServiceNames := sets.String{}
