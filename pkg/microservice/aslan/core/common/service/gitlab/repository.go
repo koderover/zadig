@@ -17,6 +17,8 @@ limitations under the License.
 package gitlab
 
 import (
+	"fmt"
+
 	"github.com/27149chen/afero"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/git"
@@ -41,5 +43,11 @@ func (c *Client) GetTreeContents(owner, repo, path, branch string) (afero.Fs, er
 
 func (c *Client) GetLatestRepositoryCommit(owner, repo, path, branch string) (*git.RepositoryCommit, error) {
 	res, err := c.Client.GetLatestRepositoryCommit(owner, repo, path, branch)
-	return git.ToRepositoryCommit(res), err
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, fmt.Errorf("no commits found for repository %s/%s, branch %s, path %s", owner, repo, branch, path)
+	}
+	return git.ToRepositoryCommit(res), nil
 }
