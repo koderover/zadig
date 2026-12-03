@@ -182,6 +182,9 @@ type ReleasePlanVersion struct {
 	BaseSnapshot    interface{}        `bson:"base_snapshot,omitempty" json:"base_snapshot,omitempty"`
 	Snapshot        interface{}        `bson:"snapshot" json:"snapshot"`
 	CreatedAt       int64              `bson:"created_at" json:"created_at"`
+	// ChangedKeys records the custom field keys changed by a custom fields update.
+	// A nil value means the record predates field-level tracking.
+	ChangedKeys *[]string `bson:"changed_keys,omitempty" json:"changed_keys,omitempty"`
 }
 
 func (ReleasePlanVersion) TableName() string {

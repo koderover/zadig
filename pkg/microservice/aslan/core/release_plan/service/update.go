@@ -166,6 +166,8 @@ func NewPlanUpdater(args *UpdateReleasePlanArgs) (PlanUpdater, error) {
 
 type CustomFieldsUpdater struct {
 	CustomFields map[string]interface{} `json:"custom_fields"`
+	// Partial updates only the submitted fields and keeps the others unchanged.
+	Partial bool `json:"partial"`
 }
 
 func NewCustomFieldsUpdater(args *UpdateReleasePlanArgs) (*CustomFieldsUpdater, error) {
@@ -183,7 +185,16 @@ func (u *CustomFieldsUpdater) Update(plan *models.ReleasePlan) error {
 	if err := validateReleasePlanCustomFieldValues(plan.CustomFieldDefinitions, u.CustomFields, false); err != nil {
 		return err
 	}
-	plan.CustomFields = u.CustomFields
+	if !u.Partial {
+		plan.CustomFields = u.CustomFields
+		return nil
+	}
+	if plan.CustomFields == nil {
+		plan.CustomFields = make(map[string]interface{}, len(u.CustomFields))
+	}
+	for key, value := range u.CustomFields {
+		plan.CustomFields[key] = value
+	}
 	return nil
 }
 
