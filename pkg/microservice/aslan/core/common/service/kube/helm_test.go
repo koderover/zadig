@@ -1,0 +1,139 @@
+package kube
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+)
+
+func makeTestParams(count int) []*ReleaseInstallParam {
+	params := make([]*ReleaseInstallParam, 0, count)
+	for i := 0; i < count; i++ {
+		params = append(params, &ReleaseInstallParam{
+			ServiceObj: &commonmodels.Service{
+				ServiceName: fmt.Sprintf("svc-%d", i),
+			},
+		})
+	}
+	return params
+}
+
+func TestBatchExecutorWithRetryConcurrent_BoundedParallelism(t *testing.T) {
+	const (
+		totalTasks  = 9
+		concurrency = 3
+		taskDelay   = 60 * time.Millisecond
+	)
+
+	var (
+		inFlight    int32
+		maxInFlight int32
+		completed   int32
+	)
+
+	params := makeTestParams(totalTasks)
+	start := time.Now()
+	errs := BatchExecutorWithRetryConcurrent(0, concurrency, params, func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		cur := atomic.AddInt32(&inFlight, 1)
+		for {
+			prev := atomic.LoadInt32(&maxInFlight)
+			if cur <= prev || atomic.CompareAndSwapInt32(&maxInFlight, prev, cur) {
+				break
+			}
+		}
+		time.Sleep(taskDelay)
+		atomic.AddInt32(&inFlight, -1)
+		atomic.AddInt32(&completed, 1)
+		return nil
+	}, zap.NewNop().Sugar())
+	elapsed := time.Since(start)
+
+	if len(errs) != 0 {
+		t.Fatalf("expected no errors, got %v", errs)
+	}
+	if got := atomic.LoadInt32(&completed); got != totalTasks {
+		t.Fatalf("expected %d completed tasks, got %d", totalTasks, got)
+	}
+	if got := atomic.LoadInt32(&maxInFlight); got > concurrency {
+		t.Fatalf("expected max concurrency <= %d, got %d", concurrency, got)
+	}
+	if got := atomic.LoadInt32(&maxInFlight); got < 2 {
+		t.Fatalf("expected parallel execution (maxInFlight >= 2), got %d", got)
+	}
+	// Serial would take >= 9 * 60ms = 540ms; with concurrency 3 it should finish well under 450ms.
+	if elapsed >= 450*time.Millisecond {
+		t.Fatalf("expected concurrent execution under 450ms, took %s", elapsed)
+	}
+}
+
+func TestBatchExecutorWithRetryConcurrent_RetryOnlyFailed(t *testing.T) {
+	params := makeTestParams(5)
+	var (
+		mu       sync.Mutex
+		attempts = make(map[string]int)
+		retrySet = make(map[string]bool)
+	)
+
+	errs := BatchExecutorWithRetryConcurrent(1, 3, params, func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		name := param.ServiceObj.ServiceName
+		mu.Lock()
+		attempts[name]++
+		count := attempts[name]
+		if isRetry {
+			retrySet[name] = true
+		}
+		mu.Unlock()
+
+		// Fail svc-1 and svc-3 on first attempt, succeed on retry.
+		if (name == "svc-1" || name == "svc-3") && count == 1 {
+			return errors.New("transient error")
+		}
+		return nil
+	}, zap.NewNop().Sugar())
+
+	if len(errs) != 0 {
+		t.Fatalf("expected all services to succeed after retry, got %v", errs)
+	}
+	for _, p := range params {
+		name := p.ServiceObj.ServiceName
+		expectedAttempts := 1
+		if name == "svc-1" || name == "svc-3" {
+			expectedAttempts = 2
+			if !retrySet[name] {
+				t.Fatalf("expected %s to receive isRetry=true on retry", name)
+			}
+		} else if retrySet[name] {
+			t.Fatalf("expected %s not to be retried", name)
+		}
+		if attempts[name] != expectedAttempts {
+			t.Fatalf("expected %s attempts=%d, got %d", name, expectedAttempts, attempts[name])
+		}
+	}
+}
+
+func TestBatchExecutorWithRetryConcurrent_EmptyAndSerialFallback(t *testing.T) {
+	if errs := BatchExecutorWithRetryConcurrent(3, 8, nil, func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		t.Fatal("handler should not be called for empty list")
+		return nil
+	}, zap.NewNop().Sugar()); len(errs) != 0 {
+		t.Fatalf("expected nil errors for empty list, got %v", errs)
+	}
+
+	params := makeTestParams(3)
+	errs := BatchExecutorWithRetryConcurrent(0, 1, params, func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		if param.ServiceObj.ServiceName == "svc-2" {
+			return errors.New("permanent error")
+		}
+		return nil
+	}, zap.NewNop().Sugar())
+	if len(errs) != 1 {
+		t.Fatalf("expected 1 error, got %v", errs)
+	}
+}
