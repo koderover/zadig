@@ -17,12 +17,9 @@ limitations under the License.
 package service
 
 import (
-	"errors"
-
 	"go.uber.org/zap"
 
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
-	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/workflowcontroller"
 )
 
 func GetWorkflowConcurrency() (*WorkflowConcurrencySettings, error) {
@@ -37,12 +34,6 @@ func GetWorkflowConcurrency() (*WorkflowConcurrencySettings, error) {
 }
 
 func UpdateWorkflowConcurrency(workflowConcurrency, buildConcurrency int64, log *zap.SugaredLogger) error {
-	// check if there are running tasks
-	tasks := workflowcontroller.RunningTasks()
-	if len(tasks) > 0 {
-		return errors.New("workflow settings must be set when NO task is running")
-	}
-	// first update system configuration table
 	err := commonrepo.NewSystemSettingColl().UpdateConcurrencySetting(workflowConcurrency, buildConcurrency)
 	if err != nil {
 		log.Errorf("Failed to update system settings, the error is: %s", err)
