@@ -29,7 +29,6 @@ import (
 	"github.com/hashicorp/go-multierror"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
-	mongotool "github.com/koderover/zadig/v2/pkg/tool/mongo"
 	helmclient "github.com/mittwald/go-helm-client"
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
@@ -817,20 +816,11 @@ func DownloadInstantiateChart(projectName, chartRepo, chartName, chartVersion, r
 func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmtool.HelmClient, filter DeploySvcFilter, user string, skipUpgradeCRDs SkipUpgradeCRDsFunc, log *zap.SugaredLogger) error {
 	productName, envName := productResp.ProductName, productResp.EnvName
 
-	session := mongotool.Session()
-	defer session.EndSession(context.TODO())
-
-	err := mongotool.StartTransaction(session)
-	if err != nil {
-		return err
-	}
-
 	templateProduct, err := templaterepo.NewProductColl().Find(productResp.ProductName)
 	if err != nil {
 		return fmt.Errorf("failed to find template project %s, error: %v", productResp.ProductName, err)
 	}
 
-	var sessionMu sync.Mutex
 	handler := func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) (err error) {
 		start := time.Now()
 		defer func() {
@@ -841,9 +831,7 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 				if err != nil {
 					param.ProdService.Error = err.Error()
 				} else {
-					sessionMu.Lock()
-					err = commonutil.CreateEnvServiceVersion(productResp, param.ProdService, user, config.EnvOperationDefault, "", "", session, log)
-					sessionMu.Unlock()
+					err = commonutil.CreateEnvServiceVersion(productResp, param.ProdService, user, config.EnvOperationDefault, "", "", nil, log)
 					if err != nil {
 						log.Errorf("failed to create service version, err: %v", err)
 					}
@@ -903,7 +891,6 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 				_, err = helmservice.NewHelmDeployService().GenMergedValues(prodSvc, productResp.DefaultValues, nil)
 				if err != nil {
 					err = fmt.Errorf("failed to gene merged values, err: %s", err)
-					mongotool.AbortTransaction(session)
 					log.Error(err)
 					return err
 				}
@@ -911,7 +898,7 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 				prodSvc.Render = chartInfo
 				prodSvc.UpdateTime = time.Now().Unix()
 
-				err = commonutil.CreateEnvServiceVersion(productResp, prodSvc, user, config.EnvOperationDefault, "", "", session, log)
+				err = commonutil.CreateEnvServiceVersion(productResp, prodSvc, user, config.EnvOperationDefault, "", "", nil, log)
 				if err != nil {
 					log.Errorf("failed to create service version, err: %v", err)
 				}
@@ -922,7 +909,6 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			param, err := BuildInstallParam(productResp.DefaultValues, productResp, chartInfo, prodSvc, templateProduct.ReleaseMaxHistory)
 			if err != nil {
 				log.Errorf("failed to generate install param, service: %s, namespace: %s, err: %s", prodSvc.ServiceName, productResp.Namespace, err)
-				mongotool.AbortTransaction(session)
 				return err
 			}
 			if param == nil {
@@ -948,13 +934,8 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 		err := helmservice.MergeServicesInEnv(productName, envName, groupIndex, groupServices, handledServices, productResp.Production, user)
 		if err != nil {
 			log.Errorf("failed to UpdateHelmProductServices %s/%s, error: %v", productName, envName, err)
-			mongotool.AbortTransaction(session)
 			return err
 		}
-	}
-	err = mongotool.CommitTransaction(session)
-	if err != nil {
-		return err
 	}
 	return errList.ErrorOrNil()
 }
