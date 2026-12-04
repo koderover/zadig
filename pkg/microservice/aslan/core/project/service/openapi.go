@@ -484,7 +484,10 @@ func GetProjectGroupOpenAPI(groupID string, authorizedProjects []string, logger 
 		logger.Errorf("OpenAPI: failed to find project group %s, error: %s", groupID, err)
 		return nil, fmt.Errorf("failed to find project group %s, error: %w", groupID, err)
 	}
-	refreshProjectGroupDeployTypes(group.Projects)
+	if err := refreshProjectGroupDeployTypes(group.Projects); err != nil {
+		logger.Errorf("OpenAPI: failed to refresh project group %s deploy types, error: %s", groupID, err)
+		return nil, err
+	}
 
 	return convertProjectGroupToOpenAPI(group, authorizedProjects), nil
 }
