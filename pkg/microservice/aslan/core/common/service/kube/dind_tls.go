@@ -33,6 +33,7 @@ import (
 	"path"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
@@ -52,7 +54,85 @@ import (
 	"github.com/koderover/zadig/v2/pkg/types"
 )
 
-const dindTLSCertValidity = 100 * 365 * 24 * time.Hour
+const (
+	dindTLSCertValidity                 = 100 * 365 * 24 * time.Hour
+	dindLegacyContainerName             = "dind-tls"
+	dindDisableContainerdSnapshotterArg = "--feature=containerd-snapshotter=false"
+	dindGoMemLimitEnvName               = "GOMEMLIMIT"
+)
+
+func IsDindContainerName(name string) bool {
+	return name == types.DindContainerName || name == dindLegacyContainerName
+}
+
+// ShouldDisableDindContainerdSnapshotter returns true only when the DinD image tag has major version >= 29
+// (Docker 29+ enables containerd-snapshotter by default; older versions such as 20.10 do not support --feature).
+func ShouldDisableDindContainerdSnapshotter(image string) bool {
+	img := strings.TrimSpace(image)
+	lastSlash := strings.LastIndex(img, "/")
+	lastColon := strings.LastIndex(img, ":")
+	if lastColon <= lastSlash || lastColon+1 >= len(img) {
+		return false
+	}
+	tag := strings.TrimPrefix(img[lastColon+1:], "v")
+	dotIdx := strings.Index(tag, ".")
+	if dotIdx <= 0 {
+		return false
+	}
+	major, err := strconv.Atoi(tag[:dotIdx])
+	return err == nil && major >= 29
+}
+
+// CalculateDindGoMemLimit computes a soft Go heap limit (75% of memory limit)
+// formatted as MiB for Go runtime GOMEMLIMIT (e.g. "6144MiB", "1536MiB").
+func CalculateDindGoMemLimit(memoryLimit resource.Quantity) string {
+	bytes := memoryLimit.Value()
+	if bytes <= 0 {
+		return ""
+	}
+	mib := (bytes * 3 / 4) / (1024 * 1024)
+	if mib <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%dMiB", mib)
+}
+
+// EnsureDindGoMemLimitEnv injects GOMEMLIMIT when unset, and updates it when the existing
+// value matches the previous auto-calculated value (preserving user-configured overrides).
+func EnsureDindGoMemLimitEnv(envs []corev1.EnvVar, previousMemoryLimit *resource.Quantity, newMemoryLimit resource.Quantity) []corev1.EnvVar {
+	goMemLimit := CalculateDindGoMemLimit(newMemoryLimit)
+	if goMemLimit == "" {
+		return envs
+	}
+
+	prevAuto := ""
+	if previousMemoryLimit != nil {
+		prevAuto = CalculateDindGoMemLimit(*previousMemoryLimit)
+	}
+
+	resp := make([]corev1.EnvVar, 0, len(envs)+1)
+	found := false
+	for _, env := range envs {
+		if env.Name == dindGoMemLimitEnvName {
+			if !found {
+				if prevAuto != "" && env.ValueFrom == nil && env.Value == prevAuto {
+					env.Value = goMemLimit
+				}
+				resp = append(resp, env)
+				found = true
+			}
+			continue
+		}
+		resp = append(resp, env)
+	}
+	if !found {
+		resp = append(resp, corev1.EnvVar{
+			Name:  dindGoMemLimitEnvName,
+			Value: goMemLimit,
+		})
+	}
+	return resp
+}
 
 type DindTLSSecretTemplateData struct {
 	CAPemBase64         string
@@ -200,8 +280,8 @@ func ApplyDindTLSSettings(dindSts *appsv1.StatefulSet, certs *commonmodels.DindT
 	modified := false
 	container := &dindSts.Spec.Template.Spec.Containers[0]
 
-	if !reflect.DeepEqual(container.Args, buildDindTLSArgs(container.Args)) {
-		container.Args = buildDindTLSArgs(container.Args)
+	if !reflect.DeepEqual(container.Args, buildDindTLSArgs(container.Args, container.Image)) {
+		container.Args = buildDindTLSArgs(container.Args, container.Image)
 		modified = true
 	}
 
@@ -212,6 +292,9 @@ func ApplyDindTLSSettings(dindSts *appsv1.StatefulSet, certs *commonmodels.DindT
 	}
 
 	envs := removeDockerTLSCertDirEnv(container.Env)
+	if memLimit, ok := container.Resources.Limits[corev1.ResourceMemory]; ok {
+		envs = EnsureDindGoMemLimitEnv(envs, nil, memLimit)
+	}
 	if !reflect.DeepEqual(container.Env, envs) {
 		container.Env = envs
 		modified = true
@@ -277,7 +360,7 @@ func BuildDindService(namespace string) *corev1.Service {
 	}
 }
 
-func buildDindTLSArgs(currentArgs []string) []string {
+func buildDindTLSArgs(currentArgs []string, image string) []string {
 	args := []string{
 		"--host=unix:///var/run/docker.sock",
 		fmt.Sprintf("--host=tcp://0.0.0.0:%d", types.DindTLSPort),
@@ -287,11 +370,19 @@ func buildDindTLSArgs(currentArgs []string) []string {
 		fmt.Sprintf("--tlskey=%s", path.Join(types.DindTLSServerMountPath, types.DindTLSServerKeyKey)),
 	}
 
-	for _, arg := range currentArgs {
+	hasContainerdSnapshotterFeature := false
+	for i, arg := range currentArgs {
 		if isDindConnectionArg(arg) {
 			continue
 		}
+		if strings.HasPrefix(arg, "--feature=containerd-snapshotter=") ||
+			(arg == "--feature" && i+1 < len(currentArgs) && strings.HasPrefix(currentArgs[i+1], "containerd-snapshotter=")) {
+			hasContainerdSnapshotterFeature = true
+		}
 		args = append(args, arg)
+	}
+	if !hasContainerdSnapshotterFeature && ShouldDisableDindContainerdSnapshotter(image) {
+		args = append(args, dindDisableContainerdSnapshotterArg)
 	}
 
 	return args
