@@ -1189,6 +1189,10 @@ func OpenAPIUpdateCommonEnvCfg(projectName string, args *OpenAPIEnvCfgArgs, user
 	if err != nil {
 		return e.ErrUpdateResource.AddErr(fmt.Errorf("failed to find latest env resource: %w", err))
 	}
+	// A deleted record belongs to an earlier object with the same name; do not inherit its source.
+	if latest != nil && latest.DeletedAt != 0 {
+		latest = nil
+	}
 	configArgs.LatestEnvResource = latest
 
 	return UpdateCommonEnvCfg(configArgs, userName, latest != nil, logger)
