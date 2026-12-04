@@ -7,6 +7,7 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 
+	pkgconfig "github.com/koderover/zadig/v2/pkg/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	mongotool "github.com/koderover/zadig/v2/pkg/tool/mongo"
@@ -58,11 +59,14 @@ func (c *TerminalCommandColl) EnsureIndex(ctx context.Context) error {
 			Keys:    bson.D{{Key: "remote_addr", Value: 1}, {Key: "created_at", Value: -1}},
 			Options: options.Index().SetUnique(false),
 		},
-		{
-			// Commands are exact-match filters and may be too long for a regular index key.
+	}
+	// Commands are exact-match filters and may be too long for a regular index key.
+	// Amazon DocumentDB does not support hashed indexes, so skip it there.
+	if !pkgconfig.IsDocumentDB() {
+		indexes = append(indexes, mongo.IndexModel{
 			Keys:    bson.D{{Key: "command", Value: "hashed"}},
 			Options: options.Index().SetUnique(false),
-		},
+		})
 	}
 	_, err := c.Indexes().CreateMany(ctx, indexes, mongotool.CreateIndexOptions(ctx))
 	return err
