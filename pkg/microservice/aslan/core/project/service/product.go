@@ -149,7 +149,7 @@ func CreateProductTemplate(args *template.Product, log *zap.SugaredLogger) (err 
 
 	// add project to current project group
 	if args.GroupName != "" {
-		err = AddProject2CurrentGroup(args.GroupName, args.ProductName, args.ProjectName, args.UpdateBy, args.ProductFeature.DeployType)
+		err = AddProject2CurrentGroup(args.GroupName, args.ProductName, args.ProjectName, args.ProductFeature.GetDeployType(), args.UpdateBy)
 		if err != nil {
 			log.Errorf("failed to add project to current group, error: %v", err)
 			return e.ErrCreateProduct.AddErr(fmt.Errorf("create project successfully, but failed to add project to current group, please add the project %s to group %s manually, error: %v", args.ProductName, args.GroupName, err))
@@ -1356,7 +1356,7 @@ func CreateProjectGroup(args *ProjectGroupArgs, user string, logger *zap.Sugared
 			group.Projects = append(group.Projects, &commonmodels.ProjectDetail{
 				ProjectKey:        p.ProductName,
 				ProjectName:       p.ProjectName,
-				ProjectDeployType: p.ProductFeature.DeployType,
+				ProjectDeployType: p.ProductFeature.GetDeployType(),
 			})
 		} else {
 			return e.ErrCreateProjectGroup.AddErr(fmt.Errorf("project Key %s not in current project list", project))
@@ -1427,7 +1427,7 @@ func UpdateProjectGroup(args *ProjectGroupArgs, user string, logger *zap.Sugared
 			group.Projects = append(group.Projects, &commonmodels.ProjectDetail{
 				ProjectKey:        p.ProductName,
 				ProjectName:       p.ProjectName,
-				ProjectDeployType: p.ProductFeature.DeployType,
+				ProjectDeployType: p.ProductFeature.GetDeployType(),
 			})
 		} else {
 			return e.ErrUpdateProjectGroup.AddErr(fmt.Errorf("project Key %s not in current project list", project))
@@ -1480,6 +1480,7 @@ func GetProjectGroupRelation(name string, logger *zap.SugaredLogger) (resp *Proj
 	}
 
 	if group != nil {
+		refreshProjectGroupDeployTypes(group.Projects)
 		for _, project := range group.Projects {
 			resp.Projects = append(resp.Projects, &ProjectGroupRelation{
 				ProjectKey:  project.ProjectKey,
@@ -1515,6 +1516,33 @@ func GetProjectGroupRelation(name string, logger *zap.SugaredLogger) (resp *Proj
 		return resp.Projects[i].ProjectKey < resp.Projects[j].ProjectKey
 	})
 	return resp, nil
+}
+
+// refreshProjectGroupDeployTypes recomputes deploy types from project templates,
+// because values stored in older project groups may be inaccurate.
+func refreshProjectGroupDeployTypes(projects []*commonmodels.ProjectDetail) {
+	keys := make([]string, 0, len(projects))
+	for _, project := range projects {
+		keys = append(keys, project.ProjectKey)
+	}
+	if len(keys) == 0 {
+		return
+	}
+
+	briefs, err := templaterepo.NewProductColl().ListProjectBriefs(keys)
+	if err != nil {
+		log.Warnf("failed to list projects to refresh project group deploy types, error: %v", err)
+		return
+	}
+	deployTypes := make(map[string]string, len(briefs))
+	for _, brief := range briefs {
+		deployTypes[brief.Name] = brief.ProductFeature.GetDeployType()
+	}
+	for _, project := range projects {
+		if deployType, ok := deployTypes[project.ProjectKey]; ok {
+			project.ProjectDeployType = deployType
+		}
+	}
 }
 
 func AddProject2CurrentGroup(groupName, projectKey, projectDisplayName, deployType, user string) error {

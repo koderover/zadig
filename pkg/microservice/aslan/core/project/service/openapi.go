@@ -433,7 +433,7 @@ func GetProjectDetailOpenAPI(projectName string, logger *zap.SugaredLogger) (*Op
 		ProjectKey:  project.ProductName,
 		IsPublic:    project.Public,
 		Desc:        project.Description,
-		DeployType:  project.ProductFeature.DeployType,
+		DeployType:  project.ProductFeature.GetDeployType(),
 		CreateTime:  project.CreateTime,
 		CreatedBy:   project.UpdateBy,
 	}, nil
@@ -484,6 +484,7 @@ func GetProjectGroupOpenAPI(groupID string, authorizedProjects []string, logger 
 		logger.Errorf("OpenAPI: failed to find project group %s, error: %s", groupID, err)
 		return nil, fmt.Errorf("failed to find project group %s, error: %w", groupID, err)
 	}
+	refreshProjectGroupDeployTypes(group.Projects)
 
 	return convertProjectGroupToOpenAPI(group, authorizedProjects), nil
 }
