@@ -44,7 +44,7 @@ type Route struct {
 	Labels      map[string]string      `json:"labels,omitempty"`
 	Timeout     *UpstreamTimeout       `json:"timeout,omitempty"`
 	EnableWebsocket bool               `json:"enable_websocket,omitempty"`
-	Status      int                    `json:"status,omitempty"` // 1: enable, 0: disable
+	Status      *int                   `json:"status,omitempty"` // 1: enable, 0: disable
 }
 
 // RouteResponse represents a single route response from APISIX Admin API
