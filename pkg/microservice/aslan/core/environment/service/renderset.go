@@ -146,7 +146,7 @@ func GetGlobalVariables(productName, envName string, production bool, log *zap.S
 		return nil, 0, fmt.Errorf("failed to find template product %s, err: %w", productName, err)
 	}
 	projectGlobalVarMap := make(map[string]*commontypes.ServiceVariableKV)
-	for _, kv := range project.GlobalVariables {
+	for _, kv := range project.GetGlobalVariables(production) {
 		projectGlobalVarMap[kv.Key] = kv
 	}
 

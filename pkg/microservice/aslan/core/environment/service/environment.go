@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -3701,11 +3702,6 @@ func GetGlobalVariableCandidate(productName, envName string, log *zap.SugaredLog
 	if err != nil {
 		return nil, fmt.Errorf("failed to find template product %s, err: %w", productName, err)
 	}
-	globalVariablesDefineMap := map[string]*commontypes.ServiceVariableKV{}
-	for _, kv := range templateProduct.GlobalVariables {
-		globalVariablesDefineMap[kv.Key] = kv
-	}
-
 	productInfo, err := commonrepo.NewProductColl().Find(&commonrepo.ProductFindOptions{
 		Name:    productName,
 		EnvName: envName,
@@ -3716,6 +3712,11 @@ func GetGlobalVariableCandidate(productName, envName string, log *zap.SugaredLog
 	if err != nil {
 		log.Errorf("failed to query product info, productName %s envName %s err %s", productName, envName, err)
 		return nil, fmt.Errorf("failed to query product info, productName %s envName %s", productName, envName)
+	}
+
+	globalVariablesDefineMap := map[string]*commontypes.ServiceVariableKV{}
+	for _, kv := range templateProduct.GetGlobalVariables(productInfo.Production) {
+		globalVariablesDefineMap[kv.Key] = kv
 	}
 
 	for _, kv := range productInfo.GlobalVariables {
@@ -3893,6 +3894,11 @@ func UpdateProductGlobalVariables(productName, envName, userName, requestID stri
 }
 
 func UpdateProductGlobalVariablesWithRender(templateProduct *templatemodels.Product, product *commonmodels.Product, productRenderset *models.RenderSet, userName, requestID string, args []*commontypes.GlobalVariableKV, log *zap.SugaredLogger) error {
+	projectGlobalVariables := templateProduct.GetGlobalVariables(product.Production)
+	// enum options always come from the project definition, never from the request or stale env data
+	productOptionsSynced := syncGlobalVariableOptions(product.GlobalVariables, projectGlobalVariables)
+	syncGlobalVariableOptions(args, projectGlobalVariables)
+
 	productYaml, err := commontypes.GlobalVariableKVToYaml(product.GlobalVariables)
 	if err != nil {
 		return fmt.Errorf("failed to convert proudct's global variables to yaml, err: %s", err)
@@ -3907,6 +3913,9 @@ func UpdateProductGlobalVariablesWithRender(templateProduct *templatemodels.Prod
 	}
 
 	if equal {
+		if productOptionsSynced {
+			return commonrepo.NewProductColl().UpdateProductVariables(product)
+		}
 		return nil
 	}
 
@@ -3923,10 +3932,6 @@ func UpdateProductGlobalVariablesWithRender(templateProduct *templatemodels.Prod
 		productSet.Insert(kv.Key)
 	}
 
-	projectGlobalVariables := templateProduct.GlobalVariables
-	if product.Production {
-		projectGlobalVariables = templateProduct.ProductionGlobalVariables
-	}
 	projectGlobalVariableSet := sets.NewString()
 	for _, v := range projectGlobalVariables {
 		projectGlobalVariableSet.Insert(v.Key)
@@ -4017,6 +4022,27 @@ func UpdateProductGlobalVariablesWithRender(templateProduct *templatemodels.Prod
 	}
 
 	return updateK8sProductVariable(product, userName, requestID, log)
+}
+
+// syncGlobalVariableOptions overwrites enum options with the project definition, returns true if any changed.
+func syncGlobalVariableOptions(kvs []*commontypes.GlobalVariableKV, defines []*commontypes.ServiceVariableKV) bool {
+	defineMap := make(map[string]*commontypes.ServiceVariableKV, len(defines))
+	for _, kv := range defines {
+		defineMap[kv.Key] = kv
+	}
+
+	changed := false
+	for _, kv := range kvs {
+		define, ok := defineMap[kv.Key]
+		if !ok || define.Type != commontypes.ServiceVariableKVTypeEnum || kv.Type != commontypes.ServiceVariableKVTypeEnum {
+			continue
+		}
+		if !slices.Equal(kv.Options, define.Options) {
+			kv.Options = slices.Clone(define.Options)
+			changed = true
+		}
+	}
+	return changed
 }
 
 type EnvConfigsArgs struct {

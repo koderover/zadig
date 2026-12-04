@@ -302,7 +302,7 @@ func prepareK8sProductCreation(templateProduct *templatemodels.Product, productO
 	productObj.ServiceDeployStrategy = serviceDeployStrategy
 
 	// validate the global variables
-	if !commontypes.ValidateGlobalVariables(templateProduct.GlobalVariables, arg.GlobalVariables) {
+	if !commontypes.ValidateGlobalVariables(templateProduct.GetGlobalVariables(arg.Production), arg.GlobalVariables) {
 		return fmt.Errorf("global variables not match the definition")
 	}
 
