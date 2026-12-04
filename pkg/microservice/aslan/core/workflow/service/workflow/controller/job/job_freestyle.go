@@ -150,8 +150,10 @@ func (j FreestyleJobController) validateRuntimeCluster() error {
 	if j.jobSpec.Runtime != nil && j.jobSpec.Runtime.Infrastructure == setting.JobVMInfrastructure {
 		return nil
 	}
+	// cron, webhook and release plan triggers carry no runtime cluster;
+	// an empty cluster falls back to the local cluster when the job runs.
 	if adv.ClusterID == "" {
-		return fmt.Errorf("job %s: cluster is required", j.name)
+		return nil
 	}
 
 	cluster, err := commonrepo.NewK8SClusterColl().Get(adv.ClusterID)
