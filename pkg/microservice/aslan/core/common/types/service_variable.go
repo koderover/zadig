@@ -483,13 +483,13 @@ func RenderVariableKVToYaml(kvs []*RenderVariableKV, forceCheck bool) (string, e
 	return ServiceVariableKVToYaml(serviceVariableKVs, forceCheck)
 }
 
-func GlobalVariableKVToYaml(kvs []*GlobalVariableKV) (string, error) {
+func GlobalVariableKVToYaml(kvs []*GlobalVariableKV, forceCheck bool) (string, error) {
 	serviceVariableKVs := make([]*ServiceVariableKV, 0)
 	for _, kv := range kvs {
 		serviceVariableKVs = append(serviceVariableKVs, &kv.ServiceVariableKV)
 	}
 
-	return ServiceVariableKVToYaml(serviceVariableKVs, true)
+	return ServiceVariableKVToYaml(serviceVariableKVs, forceCheck)
 }
 
 // validate global variables base on global variables define

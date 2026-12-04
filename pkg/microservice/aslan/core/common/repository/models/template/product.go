@@ -297,6 +297,14 @@ func (p *Product) AllServiceInfoMap(production bool) map[string]*ServiceInfo {
 	return p.AllTestServiceInfoMap()
 }
 
+// GetGlobalVariables returns the global variable definitions for test or production environments.
+func (p *Product) GetGlobalVariables(production bool) []*commontypes.ServiceVariableKV {
+	if production {
+		return p.ProductionGlobalVariables
+	}
+	return p.GlobalVariables
+}
+
 func (p *Product) IsHelmProduct() bool {
 	return p.ProductFeature != nil && p.ProductFeature.IsHelmProduct()
 }
