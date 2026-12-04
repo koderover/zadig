@@ -1177,5 +1177,19 @@ func OpenAPIUpdateCommonEnvCfg(projectName string, args *OpenAPIEnvCfgArgs, user
 		RestartAssociatedSvc: true,
 		CommonEnvCfgType:     args.CommonEnvCfgType,
 	}
-	return UpdateCommonEnvCfg(configArgs, userName, false, logger)
+
+	// OpenAPI requests carry no git source, so keep the source and auto sync settings of the latest record, same as the UI.
+	latest, err := commonrepo.NewEnvResourceColl().Find(&commonrepo.QueryEnvResourceOption{
+		ProductName:    projectName,
+		EnvName:        args.EnvName,
+		Name:           args.Name,
+		Type:           string(args.CommonEnvCfgType),
+		IgnoreNotFound: true,
+	})
+	if err != nil {
+		return e.ErrUpdateResource.AddErr(fmt.Errorf("failed to find latest env resource: %w", err))
+	}
+	configArgs.LatestEnvResource = latest
+
+	return UpdateCommonEnvCfg(configArgs, userName, latest != nil, logger)
 }
