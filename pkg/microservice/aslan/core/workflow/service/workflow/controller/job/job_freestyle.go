@@ -28,6 +28,7 @@ import (
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	commonutil "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/util"
 	codehostrepo "github.com/koderover/zadig/v2/pkg/microservice/systemconfig/core/codehost/repository/mongodb"
+	"github.com/koderover/zadig/v2/pkg/setting"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 	"github.com/koderover/zadig/v2/pkg/types"
@@ -113,7 +114,65 @@ func (j FreestyleJobController) Validate(isExecution bool) error {
 		return err
 	}
 
+	if isExecution {
+		if err := j.validateRuntimeCluster(); err != nil {
+			return err
+		}
+	}
+
 	return nil
+}
+
+// applyRuntimeCluster keeps the user selected cluster and strategy when the
+// job is configured to choose its cluster at runtime.
+func applyRuntimeCluster(target, input *commonmodels.FreestyleJobAdvancedSettings) {
+	if target == nil || target.JobAdvancedSettings == nil || input == nil || input.JobAdvancedSettings == nil {
+		return
+	}
+	if target.ClusterSource != string(config.SourceRuntime) || input.ClusterID == "" {
+		return
+	}
+
+	// copy before modifying so the workflow setting shared by other callers is not changed
+	adv := *target.JobAdvancedSettings
+	adv.ClusterID = input.ClusterID
+	adv.StrategyID = input.StrategyID
+	target.JobAdvancedSettings = &adv
+}
+
+// validateRuntimeCluster checks that the runtime selected cluster can run workflows
+// of the project and the strategy belongs to the cluster.
+func (j FreestyleJobController) validateRuntimeCluster() error {
+	adv := j.jobSpec.AdvancedSetting
+	if adv == nil || adv.JobAdvancedSettings == nil || adv.ClusterSource != string(config.SourceRuntime) {
+		return nil
+	}
+	if j.jobSpec.Runtime != nil && j.jobSpec.Runtime.Infrastructure == setting.JobVMInfrastructure {
+		return nil
+	}
+	// cron, webhook and release plan triggers carry no runtime cluster;
+	// an empty cluster falls back to the local cluster when the job runs.
+	if adv.ClusterID == "" {
+		return nil
+	}
+
+	cluster, err := commonrepo.NewK8SClusterColl().Get(adv.ClusterID)
+	if err != nil {
+		return fmt.Errorf("job %s: failed to find cluster %s, error: %v", j.name, adv.ClusterID, err)
+	}
+	if !cluster.CanScheduleWorkflow(j.workflow.Project) {
+		return fmt.Errorf("job %s: cluster %s is not allowed to run workflows of project %s", j.name, cluster.Name, j.workflow.Project)
+	}
+
+	if adv.StrategyID == "" {
+		return nil
+	}
+	for _, strategy := range cluster.AdvancedConfig.ScheduleStrategy {
+		if strategy.StrategyID == adv.StrategyID {
+			return nil
+		}
+	}
+	return fmt.Errorf("job %s: strategy %s not found in cluster %s", j.name, adv.StrategyID, cluster.Name)
 }
 
 // validateVariableGroups trims group names and checks execution input.
@@ -153,8 +212,12 @@ func (j FreestyleJobController) Update(useUserInput bool, ticket *commonmodels.A
 	j.errorPolicy = currJob.ErrorPolicy
 	j.executePolicy = currJob.ExecutePolicy
 
+	userAdvancedSetting := j.jobSpec.AdvancedSetting
 	j.jobSpec.Runtime = currJobSpec.Runtime
 	j.jobSpec.AdvancedSetting = currJobSpec.AdvancedSetting
+	if useUserInput {
+		applyRuntimeCluster(j.jobSpec.AdvancedSetting, userAdvancedSetting)
+	}
 	j.jobSpec.Script = currJobSpec.Script
 	j.jobSpec.ScriptType = currJobSpec.ScriptType
 	j.jobSpec.JobName = currJobSpec.JobName
