@@ -97,10 +97,17 @@ func CalculateDindGoMemLimit(memoryLimit resource.Quantity) string {
 	return fmt.Sprintf("%dMiB", mib)
 }
 
-func EnsureDindGoMemLimitEnv(envs []corev1.EnvVar, memoryLimit resource.Quantity) []corev1.EnvVar {
-	goMemLimit := CalculateDindGoMemLimit(memoryLimit)
+// EnsureDindGoMemLimitEnv injects GOMEMLIMIT when unset, and updates it when the existing
+// value matches the previous auto-calculated value (preserving user-configured overrides).
+func EnsureDindGoMemLimitEnv(envs []corev1.EnvVar, previousMemoryLimit *resource.Quantity, newMemoryLimit resource.Quantity) []corev1.EnvVar {
+	goMemLimit := CalculateDindGoMemLimit(newMemoryLimit)
 	if goMemLimit == "" {
 		return envs
+	}
+
+	prevAuto := ""
+	if previousMemoryLimit != nil {
+		prevAuto = CalculateDindGoMemLimit(*previousMemoryLimit)
 	}
 
 	resp := make([]corev1.EnvVar, 0, len(envs)+1)
@@ -108,8 +115,9 @@ func EnsureDindGoMemLimitEnv(envs []corev1.EnvVar, memoryLimit resource.Quantity
 	for _, env := range envs {
 		if env.Name == dindGoMemLimitEnvName {
 			if !found {
-				env.Value = goMemLimit
-				env.ValueFrom = nil
+				if prevAuto != "" && env.ValueFrom == nil && env.Value == prevAuto {
+					env.Value = goMemLimit
+				}
 				resp = append(resp, env)
 				found = true
 			}
@@ -285,7 +293,7 @@ func ApplyDindTLSSettings(dindSts *appsv1.StatefulSet, certs *commonmodels.DindT
 
 	envs := removeDockerTLSCertDirEnv(container.Env)
 	if memLimit, ok := container.Resources.Limits[corev1.ResourceMemory]; ok {
-		envs = EnsureDindGoMemLimitEnv(envs, memLimit)
+		envs = EnsureDindGoMemLimitEnv(envs, nil, memLimit)
 	}
 	if !reflect.DeepEqual(container.Env, envs) {
 		container.Env = envs

@@ -1440,11 +1440,15 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 				continue
 			}
 
+			var prevMem *resource.Quantity
+			if oldMem, ok := container.Resources.Limits[corev1.ResourceMemory]; ok {
+				prevMem = &oldMem
+			}
 			container.Resources.Limits = corev1.ResourceList{
 				corev1.ResourceCPU:    cpuQuantity,
 				corev1.ResourceMemory: memQuantity,
 			}
-			container.Env = kube.EnsureDindGoMemLimitEnv(container.Env, memQuantity)
+			container.Env = kube.EnsureDindGoMemLimitEnv(container.Env, prevMem, memQuantity)
 			dindSts.Spec.Template.Spec.Containers[i] = container
 		}
 	}

@@ -675,7 +675,7 @@ func InitializeExternalCluster(clusterID string) error {
 							Name:  types.DindContainerName,
 							Image: config.DindImage(),
 							Args:  buildDindTLSArgs(nil, config.DindImage()),
-							Env:   EnsureDindGoMemLimitEnv(nil, dindLimitsMemQty),
+							Env:   EnsureDindGoMemLimitEnv(nil, nil, dindLimitsMemQty),
 							Ports: []corev1.ContainerPort{
 								{
 									Protocol:      "TCP",
