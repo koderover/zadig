@@ -495,7 +495,7 @@ func (hClient *HelmClient) ensureUpgrade(maxHistoryCount int, releaseName string
 func (hClient *HelmClient) getChart(chartName string, chartPathOptions *action.ChartPathOptions) (*chart.Chart, string, error) {
 	var helmChart *chart.Chart
 	var chartPath string
-	err := withChartReadLock(chartName, func() error {
+	err := WithChartReadLock(chartName, func() error {
 		var err error
 		chartPath, err = chartPathOptions.LocateChart(chartName, hClient.HelmClient.Settings)
 		if err != nil {
@@ -512,7 +512,7 @@ func (hClient *HelmClient) getChart(chartName string, chartPathOptions *action.C
 
 func (hClient *HelmClient) TemplateChart(spec *hc.ChartSpec, options *hc.HelmTemplateOptions) ([]byte, error) {
 	var manifest []byte
-	err := withChartReadLock(spec.ChartName, func() error {
+	err := WithChartReadLock(spec.ChartName, func() error {
 		var err error
 		manifest, err = hClient.HelmClient.TemplateChart(spec, options)
 		return err
@@ -626,7 +626,7 @@ func (hClient *HelmClient) upgradeChart(ctx context.Context, spec *hc.ChartSpec)
 // ponytail: callers use default value options; add reuse/reset handling if enabled.
 func (hClient *HelmClient) loadChartForCRDUpgrade(chartPath, releaseName string, values map[string]interface{}) (*chart.Chart, error) {
 	var helmChart *chart.Chart
-	err := withChartReadLock(chartPath, func() error {
+	err := WithChartReadLock(chartPath, func() error {
 		var err error
 		helmChart, err = loader.Load(chartPath)
 		return err
