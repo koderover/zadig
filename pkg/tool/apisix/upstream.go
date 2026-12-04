@@ -60,9 +60,9 @@ type UpstreamTimeout struct {
 
 // KeepalivePool defines keepalive pool settings
 type KeepalivePool struct {
-	Size        int `json:"size,omitempty"`
-	IdleTimeout int `json:"idle_timeout,omitempty"`
-	Requests    int `json:"requests,omitempty"`
+	Size        int  `json:"size,omitempty"`
+	IdleTimeout *int `json:"idle_timeout,omitempty"`
+	Requests    int  `json:"requests,omitempty"`
 }
 
 // UpstreamTLS defines TLS settings for upstream
