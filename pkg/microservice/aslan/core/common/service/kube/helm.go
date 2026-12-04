@@ -33,6 +33,7 @@ import (
 	helmclient "github.com/mittwald/go-helm-client"
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
+	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/releaseutil"
@@ -250,12 +251,17 @@ func PreLoadHelmServiceChart(service *commonmodels.Service, production bool, cha
 		chartFullPath = filepath.Join(base, chartInstantiateDeploy.ChartName)
 	}
 	// Read the chart to ensure the archived files are readable and valid.
-	ch, err := loader.Load(chartFullPath)
+	var ch *chart.Chart
+	err := helmtool.WithChartReadLock(chartFullPath, func() error {
+		var loadErr error
+		ch, loadErr = loader.Load(chartFullPath)
+		return loadErr
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to load chart for service %s/%s revision %d: %w", service.ProductName, service.ServiceName, service.Revision, err)
 	}
-	// Require the actual chart version to match the selected service template.
-	if ch.Metadata.Version != service.HelmChart.Version {
+	// Require the actual chart version to match the selected service template when a version is specified.
+	if service.HelmChart != nil && service.HelmChart.Version != "" && ch.Metadata.Version != service.HelmChart.Version {
 		return "", fmt.Errorf("chart version mismatch for service %s/%s revision %d: expected %s, got %s", service.ProductName, service.ServiceName, service.Revision, service.HelmChart.Version, ch.Metadata.Version)
 	}
 	chartPath, err := fs.RelativeToCurrentPath(chartFullPath)
