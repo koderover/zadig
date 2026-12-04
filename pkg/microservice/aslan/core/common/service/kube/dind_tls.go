@@ -33,6 +33,7 @@ import (
 	"path"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
@@ -53,13 +55,75 @@ import (
 )
 
 const (
-	dindTLSCertValidity                = 100 * 365 * 24 * time.Hour
-	dindLegacyContainerName            = "dind-tls"
+	dindTLSCertValidity                 = 100 * 365 * 24 * time.Hour
+	dindLegacyContainerName             = "dind-tls"
 	dindDisableContainerdSnapshotterArg = "--feature=containerd-snapshotter=false"
+	dindGoMemLimitEnvName               = "GOMEMLIMIT"
 )
 
 func IsDindContainerName(name string) bool {
 	return name == types.DindContainerName || name == dindLegacyContainerName
+}
+
+// ShouldDisableDindContainerdSnapshotter returns true only when the DinD image tag has major version >= 29
+// (Docker 29+ enables containerd-snapshotter by default; older versions such as 20.10 do not support --feature).
+func ShouldDisableDindContainerdSnapshotter(image string) bool {
+	img := strings.TrimSpace(image)
+	lastSlash := strings.LastIndex(img, "/")
+	lastColon := strings.LastIndex(img, ":")
+	if lastColon <= lastSlash || lastColon+1 >= len(img) {
+		return false
+	}
+	tag := strings.TrimPrefix(img[lastColon+1:], "v")
+	dotIdx := strings.Index(tag, ".")
+	if dotIdx <= 0 {
+		return false
+	}
+	major, err := strconv.Atoi(tag[:dotIdx])
+	return err == nil && major >= 29
+}
+
+// CalculateDindGoMemLimit computes a soft Go heap limit (75% of memory limit)
+// formatted as MiB for Go runtime GOMEMLIMIT (e.g. "6144MiB", "1536MiB").
+func CalculateDindGoMemLimit(memoryLimit resource.Quantity) string {
+	bytes := memoryLimit.Value()
+	if bytes <= 0 {
+		return ""
+	}
+	mib := (bytes * 3 / 4) / (1024 * 1024)
+	if mib <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%dMiB", mib)
+}
+
+func EnsureDindGoMemLimitEnv(envs []corev1.EnvVar, memoryLimit resource.Quantity) []corev1.EnvVar {
+	goMemLimit := CalculateDindGoMemLimit(memoryLimit)
+	if goMemLimit == "" {
+		return envs
+	}
+
+	resp := make([]corev1.EnvVar, 0, len(envs)+1)
+	found := false
+	for _, env := range envs {
+		if env.Name == dindGoMemLimitEnvName {
+			if !found {
+				env.Value = goMemLimit
+				env.ValueFrom = nil
+				resp = append(resp, env)
+				found = true
+			}
+			continue
+		}
+		resp = append(resp, env)
+	}
+	if !found {
+		resp = append(resp, corev1.EnvVar{
+			Name:  dindGoMemLimitEnvName,
+			Value: goMemLimit,
+		})
+	}
+	return resp
 }
 
 type DindTLSSecretTemplateData struct {
@@ -208,8 +272,8 @@ func ApplyDindTLSSettings(dindSts *appsv1.StatefulSet, certs *commonmodels.DindT
 	modified := false
 	container := &dindSts.Spec.Template.Spec.Containers[0]
 
-	if !reflect.DeepEqual(container.Args, buildDindTLSArgs(container.Args)) {
-		container.Args = buildDindTLSArgs(container.Args)
+	if !reflect.DeepEqual(container.Args, buildDindTLSArgs(container.Args, container.Image)) {
+		container.Args = buildDindTLSArgs(container.Args, container.Image)
 		modified = true
 	}
 
@@ -220,6 +284,9 @@ func ApplyDindTLSSettings(dindSts *appsv1.StatefulSet, certs *commonmodels.DindT
 	}
 
 	envs := removeDockerTLSCertDirEnv(container.Env)
+	if memLimit, ok := container.Resources.Limits[corev1.ResourceMemory]; ok {
+		envs = EnsureDindGoMemLimitEnv(envs, memLimit)
+	}
 	if !reflect.DeepEqual(container.Env, envs) {
 		container.Env = envs
 		modified = true
@@ -285,7 +352,7 @@ func BuildDindService(namespace string) *corev1.Service {
 	}
 }
 
-func buildDindTLSArgs(currentArgs []string) []string {
+func buildDindTLSArgs(currentArgs []string, image string) []string {
 	args := []string{
 		"--host=unix:///var/run/docker.sock",
 		fmt.Sprintf("--host=tcp://0.0.0.0:%d", types.DindTLSPort),
@@ -306,7 +373,7 @@ func buildDindTLSArgs(currentArgs []string) []string {
 		}
 		args = append(args, arg)
 	}
-	if !hasContainerdSnapshotterFeature {
+	if !hasContainerdSnapshotterFeature && ShouldDisableDindContainerdSnapshotter(image) {
 		args = append(args, dindDisableContainerdSnapshotterArg)
 	}
 

@@ -19,8 +19,6 @@ package step
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -149,20 +147,7 @@ func (s *DockerBuildStep) runDockerBuild() error {
 	log.Infof("Running Docker Build.")
 	startTimeDockerBuild := time.Now()
 	envs := s.envs
-	builderName := ""
-	if s.spec.EnableBuildkit {
-		builderName = newBuildxBuilderName()
-		defer func() {
-			rmCmd := dockerRemoveBuildxCmd(builderName)
-			rmCmd.Dir = s.workspace
-			rmCmd.Env = envs
-			if output, rmErr := rmCmd.CombinedOutput(); rmErr != nil {
-				log.Warnf("failed to remove docker buildx builder %s: %v, output: %s", builderName, rmErr, strings.TrimSpace(string(output)))
-			}
-		}()
-	}
-
-	for _, c := range s.dockerCommands(builderName) {
+	for _, c := range s.dockerCommands() {
 		cmdOutReader, err := c.StdoutPipe()
 		if err != nil {
 			return err
@@ -201,7 +186,7 @@ func (s *DockerBuildStep) runDockerBuild() error {
 	return nil
 }
 
-func (s *DockerBuildStep) dockerCommands(builderName string) []*exec.Cmd {
+func (s *DockerBuildStep) dockerCommands() []*exec.Cmd {
 	cmds := make([]*exec.Cmd, 0)
 	if s.spec.WorkDir == "" {
 		s.spec.WorkDir = "."
@@ -215,11 +200,10 @@ func (s *DockerBuildStep) dockerCommands(builderName string) []*exec.Cmd {
 		s.spec.IgnoreCache,
 		s.spec.EnableBuildkit,
 		s.spec.Platform,
-		builderName,
 	)
 
 	if s.spec.EnableBuildkit {
-		initBuildxCmd := dockerInitBuildxCmd(builderName, s.spec.Platform, s.spec.BuildKitImage)
+		initBuildxCmd := dockerInitBuildxCmd(s.spec.Platform, s.spec.BuildKitImage)
 		cmds = append(
 			cmds,
 			initBuildxCmd,
@@ -237,36 +221,20 @@ func (s *DockerBuildStep) dockerCommands(builderName string) []*exec.Cmd {
 	return cmds
 }
 
-func newBuildxBuilderName() string {
-	buf := make([]byte, 6)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Sprintf("zadig-buildx-%d", time.Now().UnixNano())
-	}
-	return fmt.Sprintf("zadig-buildx-%s", hex.EncodeToString(buf))
-}
+const defaultBuildxBuilderName = "zadig-multiarch"
 
-func dockerInitBuildxCmd(builderName, platform, buildKitImage string) *exec.Cmd {
+func dockerInitBuildxCmd(platform string, buildKitImage string) *exec.Cmd {
 	args := []string{"-c"}
-	dockerInitBuildxCommand := fmt.Sprintf("docker buildx create --name %s --node=%s --use --platform %s --driver-opt=image=%s", builderName, builderName, platform, buildKitImage)
+	dockerInitBuildxCommand := fmt.Sprintf("docker buildx inspect %s >/dev/null 2>&1 || docker buildx create --name %s --node=multiarch --use --platform %s --driver-opt=image=%s", defaultBuildxBuilderName, defaultBuildxBuilderName, platform, buildKitImage)
 	args = append(args, dockerInitBuildxCommand)
 	return exec.Command("sh", args...)
 }
 
-func dockerRemoveBuildxCmd(builderName string) *exec.Cmd {
-	args := []string{"-c"}
-	dockerRemoveBuildxCommand := fmt.Sprintf("docker buildx rm -f %s", builderName)
-	args = append(args, dockerRemoveBuildxCommand)
-	return exec.Command("sh", args...)
-}
-
-func dockerBuildCmd(dockerfile, fullImage, ctx, buildArgs string, ignoreCache, enableBuildkit bool, platform, builderName string) *exec.Cmd {
+func dockerBuildCmd(dockerfile, fullImage, ctx, buildArgs string, ignoreCache, enableBuildkit bool, platform string) *exec.Cmd {
 	args := []string{"-c"}
 	dockerCommand := "docker build --rm=true"
 	if enableBuildkit {
-		dockerCommand = "docker buildx build --rm=true --push --platform " + platform
-		if builderName != "" {
-			dockerCommand += " --builder " + builderName
-		}
+		dockerCommand = fmt.Sprintf("docker buildx build --builder %s --rm=true --push --platform %s", defaultBuildxBuilderName, platform)
 	}
 	if ignoreCache {
 		dockerCommand += " --no-cache"

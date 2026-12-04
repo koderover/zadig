@@ -396,44 +396,55 @@ func (s *Service) GetYaml(id, agentImage, aslanURL, hubURI string, useDeployment
 		return nil, fmt.Errorf("failed to get server URL: %w", err)
 	}
 
+	dindImage := config.DindImage()
+	dindDisableContainerdSnapshotter := ShouldDisableDindContainerdSnapshotter(dindImage)
+	dindGoMemLimit := ""
+	if memQty, parseErr := resource.ParseQuantity(dindLimitsMemory); parseErr == nil {
+		dindGoMemLimit = CalculateDindGoMemLimit(memQty)
+	}
+
 	if cluster.Namespace == "" {
 		err = YamlTemplate.Execute(buffer, TemplateSchema{
-			HubAgentImage:        agentImage,
-			ClientToken:          token,
-			AslanAgentToken:      cluster.AgentToken,
-			HubServerBaseAddr:    hubBase.String(),
-			AslanBaseAddr:        serverURL,
-			UseDeployment:        useDeployment,
-			DindReplicas:         dindReplicas,
-			DindLimitsCPU:        dindLimitsCPU,
-			DindLimitsMemory:     dindLimitsMemory,
-			DindImage:            config.DindImage(),
-			DindEnablePV:         dindEnablePV,
-			DindStorageClassName: dindSCName,
-			DindStorageSizeInGiB: dindStorageSizeInGiB,
-			DindStorageDriver:    dindStorageDriver,
-			DindTLS:              dindTLS,
-			ScheduleWorkflow:     scheduleWorkflow,
-			IRSAAnnotations:      WorkflowServiceAccountAnnotations(cluster.Provider, cluster.AdvancedConfig.EnableIRSA, cluster.AdvancedConfig.IRSARoleARM),
-			NodeSelector:         cluster.AdvancedConfig.AgentNodeSelector,
-			Toleration:           cluster.AdvancedConfig.AgentToleration,
-			Affinity:             cluster.AdvancedConfig.AgentAffinity,
-			DisableHostNetwork:   cluster.AdvancedConfig.AgentDisableHostNetwork,
-			ImagePullPolicy:      configbase.ImagePullPolicy(),
+			HubAgentImage:                    agentImage,
+			ClientToken:                      token,
+			AslanAgentToken:                  cluster.AgentToken,
+			HubServerBaseAddr:                hubBase.String(),
+			AslanBaseAddr:                    serverURL,
+			UseDeployment:                    useDeployment,
+			DindReplicas:                     dindReplicas,
+			DindLimitsCPU:                    dindLimitsCPU,
+			DindLimitsMemory:                 dindLimitsMemory,
+			DindGoMemLimit:                   dindGoMemLimit,
+			DindDisableContainerdSnapshotter: dindDisableContainerdSnapshotter,
+			DindImage:                        dindImage,
+			DindEnablePV:                     dindEnablePV,
+			DindStorageClassName:             dindSCName,
+			DindStorageSizeInGiB:             dindStorageSizeInGiB,
+			DindStorageDriver:                dindStorageDriver,
+			DindTLS:                          dindTLS,
+			ScheduleWorkflow:                 scheduleWorkflow,
+			IRSAAnnotations:                  WorkflowServiceAccountAnnotations(cluster.Provider, cluster.AdvancedConfig.EnableIRSA, cluster.AdvancedConfig.IRSARoleARM),
+			NodeSelector:                     cluster.AdvancedConfig.AgentNodeSelector,
+			Toleration:                       cluster.AdvancedConfig.AgentToleration,
+			Affinity:                         cluster.AdvancedConfig.AgentAffinity,
+			DisableHostNetwork:               cluster.AdvancedConfig.AgentDisableHostNetwork,
+			ImagePullPolicy:                  configbase.ImagePullPolicy(),
 		})
 	} else {
 		err = YamlTemplateForNamespace.Execute(buffer, TemplateSchema{
-			HubAgentImage:        agentImage,
-			ClientToken:          token,
-			AslanAgentToken:      cluster.AgentToken,
-			HubServerBaseAddr:    hubBase.String(),
-			AslanBaseAddr:        serverURL,
-			UseDeployment:        useDeployment,
-			Namespace:            cluster.Namespace,
-			DindReplicas:         dindReplicas,
-			DindLimitsCPU:        dindLimitsCPU,
-			DindLimitsMemory:     dindLimitsMemory,
-			DindImage:            config.DindImage(),
+			HubAgentImage:                    agentImage,
+			ClientToken:                      token,
+			AslanAgentToken:                  cluster.AgentToken,
+			HubServerBaseAddr:                hubBase.String(),
+			AslanBaseAddr:                    serverURL,
+			UseDeployment:                    useDeployment,
+			Namespace:                        cluster.Namespace,
+			DindReplicas:                     dindReplicas,
+			DindLimitsCPU:                    dindLimitsCPU,
+			DindLimitsMemory:                 dindLimitsMemory,
+			DindGoMemLimit:                   dindGoMemLimit,
+			DindDisableContainerdSnapshotter: dindDisableContainerdSnapshotter,
+			DindImage:                        dindImage,
 			DindEnablePV:         dindEnablePV,
 			DindStorageClassName: dindSCName,
 			DindStorageSizeInGiB: dindStorageSizeInGiB,
@@ -663,7 +674,8 @@ func InitializeExternalCluster(clusterID string) error {
 						corev1.Container{
 							Name:  types.DindContainerName,
 							Image: config.DindImage(),
-							Args:  buildDindTLSArgs(nil),
+							Args:  buildDindTLSArgs(nil, config.DindImage()),
+							Env:   EnsureDindGoMemLimitEnv(nil, dindLimitsMemQty),
 							Ports: []corev1.ContainerPort{
 								{
 									Protocol:      "TCP",
@@ -777,10 +789,12 @@ type TemplateSchema struct {
 	Namespace            string
 	UseDeployment        bool
 	AslanBaseAddr        string
-	DindReplicas         int
-	DindLimitsCPU        string
-	DindLimitsMemory     string
-	DindImage            string
+	DindReplicas                     int
+	DindLimitsCPU                    string
+	DindLimitsMemory                 string
+	DindGoMemLimit                   string
+	DindDisableContainerdSnapshotter bool
+	DindImage                        string
 	DindEnablePV         bool
 	DindStorageClassName string
 	DindStorageSizeInGiB int
@@ -1190,10 +1204,17 @@ spec:
             - --tlscacert=/etc/zadig/dind/tls/ca.pem
             - --tlscert=/etc/zadig/dind/tls/server-cert.pem
             - --tlskey=/etc/zadig/dind/tls/server-key.pem
+          {{ if .DindDisableContainerdSnapshotter }}
             - --feature=containerd-snapshotter=false
+          {{ end }}
           {{ if .DindStorageDriver }}
             - --storage-driver={{.DindStorageDriver}}
           {{ end }}
+          {{- if .DindGoMemLimit }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{.DindGoMemLimit}}
+          {{- end }}
           securityContext:
             privileged: true
           ports:
@@ -1380,10 +1401,17 @@ spec:
             - --tlscacert=/etc/zadig/dind/tls/ca.pem
             - --tlscert=/etc/zadig/dind/tls/server-cert.pem
             - --tlskey=/etc/zadig/dind/tls/server-key.pem
+          {{ if .DindDisableContainerdSnapshotter }}
             - --feature=containerd-snapshotter=false
+          {{ end }}
           {{ if .DindStorageDriver }}
             - --storage-driver={{.DindStorageDriver}}
           {{ end }}
+          {{- if .DindGoMemLimit }}
+          env:
+            - name: GOMEMLIMIT
+              value: {{.DindGoMemLimit}}
+          {{- end }}
           securityContext:
             privileged: true
           ports:

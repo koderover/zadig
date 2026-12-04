@@ -1444,6 +1444,7 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 				corev1.ResourceCPU:    cpuQuantity,
 				corev1.ResourceMemory: memQuantity,
 			}
+			container.Env = kube.EnsureDindGoMemLimitEnv(container.Env, memQuantity)
 			dindSts.Spec.Template.Spec.Containers[i] = container
 		}
 	}
@@ -1499,15 +1500,19 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 					continue
 				}
 
-				volumeMounts := make([]corev1.VolumeMount, 0, len(container.VolumeMounts)+1)
+				var exists bool
 				for _, volumeMount := range container.VolumeMounts {
 					if volumeMount.MountPath == types.DindMountPath {
-						continue
+						exists = true
+						break
 					}
-					volumeMounts = append(volumeMounts, volumeMount)
 				}
 
-				container.VolumeMounts = append(volumeMounts, corev1.VolumeMount{
+				if exists {
+					break
+				}
+
+				container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 					Name:      types.DindMountName,
 					MountPath: types.DindMountPath,
 				})
@@ -1516,9 +1521,10 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 
 			volumes := make([]corev1.Volume, 0, len(dindSts.Spec.Template.Spec.Volumes))
 			for _, volume := range dindSts.Spec.Template.Spec.Volumes {
-				if volume.Name != types.DindMountName {
-					volumes = append(volumes, volume)
+				if volume.Name == types.DindMountName && volume.EmptyDir != nil {
+					continue
 				}
+				volumes = append(volumes, volume)
 			}
 			dindSts.Spec.Template.Spec.Volumes = volumes
 
