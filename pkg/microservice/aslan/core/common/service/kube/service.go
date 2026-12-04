@@ -607,6 +607,26 @@ func InitializeExternalCluster(clusterID string) error {
 
 	privileged := true
 
+	dindReplicas := DefaultDindReplicas
+	dindLimitsCPU := strconv.Itoa(DefaultDindLimitsCPU) + setting.CpuUintM
+	dindLimitsMemory := strconv.Itoa(DefaultDindLimitsMemory) + setting.MemoryUintMi
+	if cluster.DindCfg != nil {
+		if cluster.DindCfg.Replicas > 0 {
+			dindReplicas = cluster.DindCfg.Replicas
+		}
+		if cluster.DindCfg.Resources != nil && cluster.DindCfg.Resources.Limits != nil {
+			if cluster.DindCfg.Resources.Limits.CPU > 0 {
+				dindLimitsCPU = strconv.Itoa(cluster.DindCfg.Resources.Limits.CPU) + setting.CpuUintM
+			}
+			if cluster.DindCfg.Resources.Limits.Memory > 0 {
+				dindLimitsMemory = strconv.Itoa(cluster.DindCfg.Resources.Limits.Memory) + setting.MemoryUintMi
+			}
+		}
+	}
+	dindReplicasInt32 := int32(dindReplicas)
+	dindLimitsCPUQty := resource.MustParse(dindLimitsCPU)
+	dindLimitsMemQty := resource.MustParse(dindLimitsMemory)
+
 	// Dind Stateful Set
 	dindSts := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
@@ -614,6 +634,7 @@ func InitializeExternalCluster(clusterID string) error {
 			Labels: dindLabelMap,
 		},
 		Spec: appsv1.StatefulSetSpec{
+			Replicas:    &dindReplicasInt32,
 			ServiceName: "dind",
 			Selector: &metav1.LabelSelector{
 				MatchLabels: dindLabelMap,
@@ -640,7 +661,7 @@ func InitializeExternalCluster(clusterID string) error {
 					},
 					Containers: []corev1.Container{
 						corev1.Container{
-							Name:  "dind-tls",
+							Name:  types.DindContainerName,
 							Image: config.DindImage(),
 							Args:  buildDindTLSArgs(nil),
 							Ports: []corev1.ContainerPort{
@@ -652,8 +673,8 @@ func InitializeExternalCluster(clusterID string) error {
 							VolumeMounts: ensureDindTLSVolumeMount(nil),
 							Resources: corev1.ResourceRequirements{
 								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse(strconv.Itoa(2)),
-									corev1.ResourceMemory: resource.MustParse(strconv.Itoa(2) + setting.MemoryUintGi),
+									corev1.ResourceCPU:    dindLimitsCPUQty,
+									corev1.ResourceMemory: dindLimitsMemQty,
 								},
 								Requests: corev1.ResourceList{
 									corev1.ResourceCPU:    resource.MustParse(strconv.Itoa(100) + setting.CpuUintM),
@@ -1169,6 +1190,7 @@ spec:
             - --tlscacert=/etc/zadig/dind/tls/ca.pem
             - --tlscert=/etc/zadig/dind/tls/server-cert.pem
             - --tlskey=/etc/zadig/dind/tls/server-key.pem
+            - --feature=containerd-snapshotter=false
           {{ if .DindStorageDriver }}
             - --storage-driver={{.DindStorageDriver}}
           {{ end }}
@@ -1358,6 +1380,7 @@ spec:
             - --tlscacert=/etc/zadig/dind/tls/ca.pem
             - --tlscert=/etc/zadig/dind/tls/server-cert.pem
             - --tlskey=/etc/zadig/dind/tls/server-key.pem
+            - --feature=containerd-snapshotter=false
           {{ if .DindStorageDriver }}
             - --storage-driver={{.DindStorageDriver}}
           {{ end }}

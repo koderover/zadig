@@ -52,7 +52,15 @@ import (
 	"github.com/koderover/zadig/v2/pkg/types"
 )
 
-const dindTLSCertValidity = 100 * 365 * 24 * time.Hour
+const (
+	dindTLSCertValidity                = 100 * 365 * 24 * time.Hour
+	dindLegacyContainerName            = "dind-tls"
+	dindDisableContainerdSnapshotterArg = "--feature=containerd-snapshotter=false"
+)
+
+func IsDindContainerName(name string) bool {
+	return name == types.DindContainerName || name == dindLegacyContainerName
+}
 
 type DindTLSSecretTemplateData struct {
 	CAPemBase64         string
@@ -287,11 +295,19 @@ func buildDindTLSArgs(currentArgs []string) []string {
 		fmt.Sprintf("--tlskey=%s", path.Join(types.DindTLSServerMountPath, types.DindTLSServerKeyKey)),
 	}
 
-	for _, arg := range currentArgs {
+	hasContainerdSnapshotterFeature := false
+	for i, arg := range currentArgs {
 		if isDindConnectionArg(arg) {
 			continue
 		}
+		if strings.HasPrefix(arg, "--feature=containerd-snapshotter=") ||
+			(arg == "--feature" && i+1 < len(currentArgs) && strings.HasPrefix(currentArgs[i+1], "containerd-snapshotter=")) {
+			hasContainerdSnapshotterFeature = true
+		}
 		args = append(args, arg)
+	}
+	if !hasContainerdSnapshotterFeature {
+		args = append(args, dindDisableContainerdSnapshotterArg)
 	}
 
 	return args
