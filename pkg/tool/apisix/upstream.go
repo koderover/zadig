@@ -32,7 +32,7 @@ type Upstream struct {
 	HashOn        string                 `json:"hash_on,omitempty"`        // vars, header, cookie, consumer, vars_combinations
 	Key           string                 `json:"key,omitempty"`            // hash key
 	Checks        map[string]interface{} `json:"checks,omitempty"`         // health check configuration
-	Retries       int                    `json:"retries,omitempty"`
+	Retries       *int                   `json:"retries,omitempty"`
 	RetryTimeout  int                    `json:"retry_timeout,omitempty"`
 	Timeout       *UpstreamTimeout       `json:"timeout,omitempty"`
 	Scheme        string                 `json:"scheme,omitempty"` // http, https, grpc, grpcs
