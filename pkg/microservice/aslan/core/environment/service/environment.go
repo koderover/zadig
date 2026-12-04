@@ -3899,11 +3899,13 @@ func UpdateProductGlobalVariablesWithRender(templateProduct *templatemodels.Prod
 	productOptionsSynced := syncGlobalVariableOptions(product.GlobalVariables, projectGlobalVariables)
 	syncGlobalVariableOptions(args, projectGlobalVariables)
 
-	productYaml, err := commontypes.GlobalVariableKVToYaml(product.GlobalVariables)
+	// stored values may not match the synced options (e.g. saved with wrong options before),
+	// they are only used for comparison, so skip the enum check to let users save a valid value
+	productYaml, err := commontypes.GlobalVariableKVToYaml(product.GlobalVariables, false)
 	if err != nil {
 		return fmt.Errorf("failed to convert proudct's global variables to yaml, err: %s", err)
 	}
-	argsYaml, err := commontypes.GlobalVariableKVToYaml(args)
+	argsYaml, err := commontypes.GlobalVariableKVToYaml(args, true)
 	if err != nil {
 		return fmt.Errorf("failed to convert args' global variables to yaml, err: %s", err)
 	}
