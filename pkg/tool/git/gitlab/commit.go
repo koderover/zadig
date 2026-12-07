@@ -30,16 +30,15 @@ func (c *Client) GetLatestRepositoryCommit(owner, repo string, path, branch stri
 			Page:    1,
 		},
 	}
-	commits, err := wrap(c.Commits.ListCommits(generateProjectName(owner, repo), opts))
+	commits, _, err := c.Commits.ListCommits(generateProjectName(owner, repo), opts)
 	if err != nil {
 		return nil, err
 	}
-	cs, ok := commits.([]*gitlab.Commit)
-	if !ok || len(cs) == 0 {
+	if len(commits) == 0 {
 		return nil, nil
 	}
 
-	return cs[0], nil
+	return commits[0], nil
 }
 
 func (c *Client) GetSingleCommitOfProject(owner, repo, commitSha string) (*gitlab.Commit, error) {
