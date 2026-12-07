@@ -60,9 +60,9 @@ func (b BuildInput) ComponentTargets() []BuildTarget {
 
 type EnvironmentInput struct {
 	Name       string            `json:"name,omitempty"`
-	ClusterID  string            `json:"cluster_id,omitempty" jsonschema:"description=使用集群目录返回的 id 字段，显示名称用于查询目录"`
+	ClusterID  string            `json:"cluster_id,omitempty" jsonschema:"description=集群 ID、完整名称或本地集群，后端按权限解析"`
 	Namespace  string            `json:"namespace,omitempty" jsonschema:"description=项目初始化时省略即使用系统建议的 namespace，仅在用户指定其他名称或默认名称不合法时填写"`
-	RegistryID string            `json:"registry_id,omitempty"`
+	RegistryID string            `json:"registry_id,omitempty" jsonschema:"description=镜像仓库 ID 或系统默认，后端按权限解析"`
 	Services   []string          `json:"services,omitempty" jsonschema:"description=要部署的服务名；只创建环境不部署服务时传空列表，不自动选择全部服务"`
 	Variables  map[string]string `json:"variables,omitempty"`
 }

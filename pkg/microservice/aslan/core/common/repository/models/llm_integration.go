@@ -17,6 +17,9 @@ limitations under the License.
 package models
 
 import (
+	"fmt"
+	"slices"
+
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
 	"github.com/koderover/zadig/v2/pkg/tool/llm"
@@ -34,8 +37,39 @@ type LLMIntegration struct {
 	IsDefault    bool               `bson:"is_default"     json:"is_default"`
 	UpdatedBy    string             `bson:"updated_by"     json:"updated_by"`
 	UpdateTime   int64              `bson:"update_time"    json:"update_time"`
+
+	ReasoningEffortOptions []string `bson:"reasoning_effort_options" json:"reasoning_effort_options"`
+	llm.ModelParameters    `bson:",inline"`
 }
 
 func (llm LLMIntegration) TableName() string {
 	return "llm_integration"
+}
+
+func (m LLMIntegration) SupportsAIAssistant() bool {
+	return (m.Protocol == "" || m.Protocol == llm.ProtocolOpenAI) &&
+		m.ProviderName != llm.ProviderAzure && m.ProviderName != llm.ProviderAzureAD
+}
+
+// AvailableReasoningEffortOptions represents an unconfigured selection as an empty array.
+func (m LLMIntegration) AvailableReasoningEffortOptions() []string {
+	if m.ReasoningEffortOptions == nil {
+		return []string{}
+	}
+	return m.ReasoningEffortOptions
+}
+
+func (m LLMIntegration) ValidateReasoningEffortOptions() error {
+	supported := llm.ReasoningEfforts(m.Protocol)
+	seen := make(map[string]bool, len(m.ReasoningEffortOptions))
+	for _, effort := range m.ReasoningEffortOptions {
+		if !slices.Contains(supported, effort) || seen[effort] {
+			return fmt.Errorf("reasoning_effort_options 包含无效或重复的值 %q", effort)
+		}
+		seen[effort] = true
+	}
+	if len(m.ReasoningEffortOptions) > 0 && m.ReasoningEffort != "" && !slices.Contains(m.ReasoningEffortOptions, m.ReasoningEffort) {
+		return fmt.Errorf("reasoning_effort 必须在 reasoning_effort_options 列表中")
+	}
+	return nil
 }

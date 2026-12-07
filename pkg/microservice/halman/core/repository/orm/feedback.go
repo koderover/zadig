@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/common"
@@ -39,8 +38,11 @@ func (s *Store) Feedback(ctx context.Context, user string, r *models.Run, versio
 		return common.ErrNotFound
 	}
 
-	if actual != version || !available {
-		return fmt.Errorf("%w: 只能评价已经生成的指定回答版本", common.ErrRequestConflict)
+	if actual != version {
+		return common.ErrFeedbackVersion
+	}
+	if !available {
+		return common.ErrFeedbackUnavailable
 	}
 
 	var previous bool
@@ -58,7 +60,7 @@ func (s *Store) Feedback(ctx context.Context, user string, r *models.Run, versio
 			return nil
 		}
 
-		return fmt.Errorf("%w: 该回答版本已评价", common.ErrRequestConflict)
+		return common.ErrFeedbackAlreadyRated
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
