@@ -97,6 +97,12 @@ func (c *ReleasePlanVersionColl) Delete(ctx context.Context, planID string, vers
 	return err
 }
 
+// DeleteByPlanID deletes all version records of a release plan.
+func (c *ReleasePlanVersionColl) DeleteByPlanID(ctx context.Context, planID string) error {
+	_, err := c.DeleteMany(ctx, bson.M{"plan_id": planID})
+	return err
+}
+
 func (c *ReleasePlanVersionColl) Get(planID string, version int64) (*models.ReleasePlanVersion, error) {
 	resp := new(models.ReleasePlanVersion)
 	err := c.FindOne(context.Background(), bson.M{

@@ -385,7 +385,15 @@ func DeleteReleasePlan(c *gin.Context, username, id string) error {
 		}
 	}
 
-	return mongodb.NewReleasePlanColl().DeleteByID(context.Background(), id)
+	if err := mongodb.NewReleasePlanColl().DeleteByID(context.Background(), id); err != nil {
+		return err
+	}
+
+	// Version records are useless once the plan is gone, so a cleanup failure does not fail the deletion.
+	if err := mongodb.NewReleasePlanVersionColl().DeleteByPlanID(context.Background(), id); err != nil {
+		log.Errorf("failed to delete versions of release plan %s, error: %v", id, err)
+	}
+	return nil
 }
 
 type UpdateReleasePlanVerb string
