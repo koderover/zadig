@@ -262,7 +262,7 @@ func SearchBizDirByService(serviceName string, labels []string) ([]*SearchBizDir
 				Project: &commonmodels.ProjectDetail{
 					ProjectKey:        templateProjectMap[service.ProductName].ProductName,
 					ProjectName:       templateProjectMap[service.ProductName].ProjectName,
-					ProjectDeployType: templateProjectMap[service.ProductName].ProductFeature.DeployType,
+					ProjectDeployType: templateProjectMap[service.ProductName].ProductFeature.GetDeployType(),
 				},
 				Services: []string{service.ServiceName},
 			}
