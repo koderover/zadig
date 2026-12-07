@@ -89,15 +89,15 @@ func (c *Client) ListEnvResources(productName, envName string, log *zap.SugaredL
 	return resp, err
 }
 
-func (c *Client) GetEnvService(productName, envName string, log *zap.SugaredLogger) (*service.ProductResp, error) {
+func (c *Client) GetEnvService(productName, envName string, production bool, log *zap.SugaredLogger) (*service.ProductResp, error) {
 	var (
 		err    error
 		envObj = new(service.ProductResp)
 	)
-	url := fmt.Sprintf("%s/environment/environments/%s?projectName=%s", c.APIBase, envName, productName)
+	url := fmt.Sprintf("%s/environment/environments/%s?projectName=%s&production=%t", c.APIBase, envName, productName, production)
 	request, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		log.Errorf("GetService new http request error: %v", err)
+		log.Errorf("GetEnvService new http request error: %v", err)
 		return nil, err
 	}
 
@@ -107,10 +107,13 @@ func (c *Client) GetEnvService(productName, envName string, log *zap.SugaredLogg
 		var body []byte
 		body, err = ioutil.ReadAll(ret.Body)
 		if err == nil {
+			if ret.StatusCode != http.StatusOK {
+				return nil, fmt.Errorf("failed to get env service %s/%s (production=%t): status=%d body=%s", productName, envName, production, ret.StatusCode, strings.TrimSpace(string(body)))
+			}
 			if err = json.Unmarshal(body, &envObj); err == nil {
 				return envObj, nil
 			} else {
-				log.Errorf("GetService response body unmarshal error: %v", err)
+				log.Errorf("GetEnvService response body unmarshal error: %v", err)
 			}
 		}
 	}
