@@ -221,9 +221,11 @@ func (s *DockerBuildStep) dockerCommands() []*exec.Cmd {
 	return cmds
 }
 
+const defaultBuildxBuilderName = "zadig-multiarch"
+
 func dockerInitBuildxCmd(platform string, buildKitImage string) *exec.Cmd {
 	args := []string{"-c"}
-	dockerInitBuildxCommand := fmt.Sprintf("docker buildx create --node=multiarch --use --platform %s --driver-opt=image=%s", platform, buildKitImage)
+	dockerInitBuildxCommand := fmt.Sprintf("docker buildx inspect %s >/dev/null 2>&1 || docker buildx create --name %s --node=multiarch --use --platform %s --driver-opt=image=%s", defaultBuildxBuilderName, defaultBuildxBuilderName, platform, buildKitImage)
 	args = append(args, dockerInitBuildxCommand)
 	return exec.Command("sh", args...)
 }
@@ -232,7 +234,7 @@ func dockerBuildCmd(dockerfile, fullImage, ctx, buildArgs string, ignoreCache, e
 	args := []string{"-c"}
 	dockerCommand := "docker build --rm=true"
 	if enableBuildkit {
-		dockerCommand = "docker buildx build --rm=true --push --platform " + platform
+		dockerCommand = fmt.Sprintf("docker buildx build --builder %s --rm=true --push --platform %s", defaultBuildxBuilderName, platform)
 	}
 	if ignoreCache {
 		dockerCommand += " --no-cache"

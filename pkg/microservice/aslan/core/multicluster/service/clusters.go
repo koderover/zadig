@@ -1436,14 +1436,19 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 		}
 
 		for i, container := range dindSts.Spec.Template.Spec.Containers {
-			if container.Name != types.DindContainerName {
+			if !kube.IsDindContainerName(container.Name) {
 				continue
 			}
 
+			var prevMem *resource.Quantity
+			if oldMem, ok := container.Resources.Limits[corev1.ResourceMemory]; ok {
+				prevMem = &oldMem
+			}
 			container.Resources.Limits = corev1.ResourceList{
 				corev1.ResourceCPU:    cpuQuantity,
 				corev1.ResourceMemory: memQuantity,
 			}
+			container.Env = kube.EnsureDindGoMemLimitEnv(container.Env, prevMem, memQuantity)
 			dindSts.Spec.Template.Spec.Containers[i] = container
 		}
 	}
@@ -1452,7 +1457,7 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 		switch cluster.DindCfg.Storage.Type {
 		case commonmodels.DindStorageRootfs:
 			for i, container := range dindSts.Spec.Template.Spec.Containers {
-				if container.Name != types.DindContainerName {
+				if !kube.IsDindContainerName(container.Name) {
 					continue
 				}
 
@@ -1495,7 +1500,7 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 			dindSts.Spec.VolumeClaimTemplates = volumeClaimTemplates
 		default:
 			for i, container := range dindSts.Spec.Template.Spec.Containers {
-				if container.Name != types.DindContainerName {
+				if !kube.IsDindContainerName(container.Name) {
 					continue
 				}
 
@@ -1517,6 +1522,15 @@ func applyDindUpgrade(kclient client.Client, ctx context.Context, dindSts, origi
 				})
 				dindSts.Spec.Template.Spec.Containers[i] = container
 			}
+
+			volumes := make([]corev1.Volume, 0, len(dindSts.Spec.Template.Spec.Volumes))
+			for _, volume := range dindSts.Spec.Template.Spec.Volumes {
+				if volume.Name == types.DindMountName && volume.EmptyDir != nil {
+					continue
+				}
+				volumes = append(volumes, volume)
+			}
+			dindSts.Spec.Template.Spec.Volumes = volumes
 
 			newVolumeClaimTemplates := make([]corev1.PersistentVolumeClaim, 0)
 			for _, volumeClaimTemplate := range dindSts.Spec.VolumeClaimTemplates {
