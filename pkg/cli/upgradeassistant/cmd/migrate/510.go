@@ -491,13 +491,18 @@ type hostProjectResolver510 struct {
 	byLabel  map[string][]string
 	agents   []string
 	projects map[string]map[string]struct{}
+	// hosts used by each build and test, looked up by name from workflows of any project
+	buildHosts map[string][]string
+	testHosts  map[string][]string
 }
 
 func newHostProjectResolver510(hosts []*commonmodels.PrivateKey) *hostProjectResolver510 {
 	r := &hostProjectResolver510{
-		ids:      make(map[string]struct{}, len(hosts)),
-		byLabel:  make(map[string][]string),
-		projects: make(map[string]map[string]struct{}),
+		ids:        make(map[string]struct{}, len(hosts)),
+		byLabel:    make(map[string][]string),
+		projects:   make(map[string]map[string]struct{}),
+		buildHosts: make(map[string][]string),
+		testHosts:  make(map[string][]string),
 	}
 	for _, host := range hosts {
 		id := host.ID.Hex()
@@ -528,13 +533,27 @@ func (r *hostProjectResolver510) addHosts(project string, ids []string) {
 }
 
 func (r *hostProjectResolver510) addLabels(project string, labels []string) {
+	r.addHosts(project, r.labelHosts(labels))
+}
+
+func (r *hostProjectResolver510) labelHosts(labels []string) []string {
+	var ids []string
 	for _, label := range labels {
 		if label == setting.VMLabelAnyOne {
-			r.addHosts(project, r.agents)
+			ids = append(ids, r.agents...)
 			continue
 		}
-		r.addHosts(project, r.byLabel[label])
+		ids = append(ids, r.byLabel[label]...)
 	}
+	return ids
+}
+
+// vmLabelHosts returns the hosts selected by the labels when the infrastructure is VM.
+func (r *hostProjectResolver510) vmLabelHosts(doc bson.Raw, infraField, labelsField string) []string {
+	if lookupString510(doc, infraField) != setting.JobVMInfrastructure {
+		return nil
+	}
+	return r.labelHosts(lookupStrings510(doc, labelsField))
 }
 
 func (r *hostProjectResolver510) collect(ctx context.Context) error {
@@ -579,19 +598,20 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 
 	// Builds run on agent hosts by label and deploy to hosts by ID or label.
 	err = r.scan(ctx, commonrepo.NewBuildColl().Collection, bson.M{}, bson.M{
-		"product_name": 1, "template_id": 1, "sshs": 1, "infrastructure": 1, "vm_labels": 1,
+		"name": 1, "product_name": 1, "template_id": 1, "sshs": 1, "infrastructure": 1, "vm_labels": 1,
 		"deploy_infrastructure": 1, "deploy_vm_labels": 1,
 	}, func(doc bson.Raw) {
-		project := lookupString510(doc, "product_name")
 		source := doc
 		if templateID := lookupString510(doc, "template_id"); templateID != "" {
 			if source = buildTemplates[templateID]; source == nil {
 				return
 			}
 		}
-		r.addHosts(project, lookupStrings510(source, "sshs"))
-		r.addVMLabels(project, source, "infrastructure", "vm_labels")
-		r.addVMLabels(project, doc, "deploy_infrastructure", "deploy_vm_labels")
+		hosts := append(lookupStrings510(source, "sshs"), r.vmLabelHosts(source, "infrastructure", "vm_labels")...)
+		hosts = append(hosts, r.vmLabelHosts(doc, "deploy_infrastructure", "deploy_vm_labels")...)
+		r.addHosts(lookupString510(doc, "product_name"), hosts)
+		name := lookupString510(doc, "name")
+		r.buildHosts[name] = append(r.buildHosts[name], hosts...)
 	})
 	if err != nil {
 		return err
@@ -599,9 +619,12 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 
 	// Tests and scans run on agent hosts by label.
 	err = r.scan(ctx, commonrepo.NewTestingColl().Collection, bson.M{}, bson.M{
-		"product_name": 1, "infrastructure": 1, "vm_labels": 1,
+		"name": 1, "product_name": 1, "infrastructure": 1, "vm_labels": 1,
 	}, func(doc bson.Raw) {
-		r.addVMLabels(lookupString510(doc, "product_name"), doc, "infrastructure", "vm_labels")
+		hosts := r.vmLabelHosts(doc, "infrastructure", "vm_labels")
+		r.addHosts(lookupString510(doc, "product_name"), hosts)
+		name := lookupString510(doc, "name")
+		r.testHosts[name] = append(r.testHosts[name], hosts...)
 	})
 	if err != nil {
 		return err
@@ -621,12 +644,89 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 		return err
 	}
 
+	// Host deploy jobs deploy to hosts by ID and run on agent hosts by label.
+	err = r.scan(ctx, commonrepo.NewDeployColl().Collection, bson.M{}, bson.M{
+		"project_name": 1, "sshs": 1, "infrastructure": 1, "vm_labels": 1,
+	}, func(doc bson.Raw) {
+		project := lookupString510(doc, "project_name")
+		r.addHosts(project, lookupStrings510(doc, "sshs"))
+		r.addVMLabels(project, doc, "infrastructure", "vm_labels")
+	})
+	if err != nil {
+		return err
+	}
+
 	// Workflow jobs keep their runtime settings at varying depths under stages.
+	// Build and test jobs look up builds and tests by name across projects, while the
+	// job runs under the workflow project, so that project also needs their hosts.
 	return r.scan(ctx, commonrepo.NewWorkflowV4Coll().Collection, bson.M{}, bson.M{
 		"project": 1, "stages": 1,
 	}, func(doc bson.Raw) {
-		r.walkVMLabels(lookupString510(doc, "project"), doc)
+		project := lookupString510(doc, "project")
+		r.walkVMLabels(project, doc)
+		r.addJobReferences(project, doc)
 	})
+}
+
+var jobReferences510 = map[string]struct {
+	fields  []string
+	nameKey string
+}{
+	string(aslanconfig.JobZadigBuild): {
+		fields:  []string{"default_service_and_builds", "service_and_builds", "service_and_builds_options"},
+		nameKey: "build_name",
+	},
+	string(aslanconfig.JobZadigTesting): {
+		fields:  []string{"test_modules", "test_module_options", "service_and_tests", "service_test_options"},
+		nameKey: "name",
+	},
+}
+
+func (r *hostProjectResolver510) addJobReferences(project string, workflow bson.Raw) {
+	for _, stage := range lookupDocs510(workflow, "stages") {
+		for _, job := range lookupDocs510(stage, "jobs") {
+			jobType := lookupString510(job, "type")
+			ref, ok := jobReferences510[jobType]
+			if !ok {
+				continue
+			}
+			hostsByName := r.buildHosts
+			if jobType == string(aslanconfig.JobZadigTesting) {
+				hostsByName = r.testHosts
+			}
+			spec, ok := job.Lookup("spec").DocumentOK()
+			if !ok {
+				continue
+			}
+			for _, field := range ref.fields {
+				for _, item := range lookupDocs510(spec, field) {
+					r.addHosts(project, hostsByName[lookupString510(item, ref.nameKey)])
+				}
+			}
+		}
+	}
+}
+
+func lookupDocs510(doc bson.Raw, key string) []bson.Raw {
+	value, err := doc.LookupErr(key)
+	if err != nil {
+		return nil
+	}
+	array, ok := value.ArrayOK()
+	if !ok {
+		return nil
+	}
+	values, err := array.Values()
+	if err != nil {
+		return nil
+	}
+	docs := make([]bson.Raw, 0, len(values))
+	for _, item := range values {
+		if d, ok := item.DocumentOK(); ok {
+			docs = append(docs, d)
+		}
+	}
+	return docs
 }
 
 func (r *hostProjectResolver510) addVMLabels(project string, doc bson.Raw, infraField, labelsField string) {
