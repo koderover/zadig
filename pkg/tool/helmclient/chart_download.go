@@ -147,7 +147,8 @@ func WithChartDirectoryLock(dir string, use func(context.Context) error) error {
 	return cache.WithRedisLock("helm_chart_download:"+dir, use)
 }
 
-func withChartReadLock(chartPath string, read func() error) error {
+// WithChartReadLock protects chart reads against concurrent cache refreshes when the directory is managed by DownloadChart.
+func WithChartReadLock(chartPath string, read func() error) error {
 	dir := filepath.Dir(chartPath)
 	if filepath.Base(filepath.Clean(dir)) != "latest" {
 		sourceFile := filepath.Join(dir, ".zadig-chart-"+filepath.Base(chartPath)+".source")

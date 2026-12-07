@@ -309,7 +309,7 @@ func TestChartCacheAndReaders(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		readDone := make(chan error, 1)
 		go func() {
-			readDone <- withChartReadLock(chartPath, func() error {
+			readDone <- WithChartReadLock(chartPath, func() error {
 				close(entered)
 				<-release
 				ch, err := loader.Load(chartPath)
@@ -444,7 +444,7 @@ func TestChartCacheAndReaders(t *testing.T) {
 		loaded := make(chan error, 1)
 		err = WithChartDirectoryLock(dest, func(ctx context.Context) error {
 			go func() {
-				loaded <- withChartReadLock(chartPath, func() error { return nil })
+				loaded <- WithChartReadLock(chartPath, func() error { return nil })
 			}()
 			select {
 			case err := <-loaded:
