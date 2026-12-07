@@ -115,7 +115,7 @@ func aiReviewPRMetricsPipeline(match, group bson.M, kind string) mongo.Pipeline 
 		projection[field] = 1
 	}
 	if kind == "comparison" {
-		for _, field := range []string{"duration_ms", "additions", "deletions", "changed_lines"} {
+		for _, field := range []string{"additions", "deletions", "changed_lines"} {
 			projection[field] = 1
 		}
 		lines := bson.M{"$cond": bson.A{
@@ -123,8 +123,9 @@ func aiReviewPRMetricsPipeline(match, group bson.M, kind string) mongo.Pipeline 
 			bson.M{"$cond": bson.A{bson.M{"$and": bson.A{bson.M{"$gte": bson.A{"$additions", 0}}, bson.M{"$gte": bson.A{"$deletions", 0}}}}, bson.M{"$add": bson.A{bson.M{"$toDouble": "$additions"}, bson.M{"$toDouble": "$deletions"}}}, -1}},
 			bson.M{"$ifNull": bson.A{"$changed_lines", -1}},
 		}}
-		valid := bson.M{"$and": bson.A{bson.M{"$gt": bson.A{"$duration_ms", 0}}, bson.M{"$gte": bson.A{lines, 0}}}}
-		perPR["human_minutes"] = bson.M{"$sum": bson.M{"$cond": bson.A{valid, bson.M{"$add": bson.A{10, bson.M{"$multiply": bson.A{lines, 0.05}}}}, 0}}}
+		// $max 按字段顺序比较文档，取审查时间最晚的有效修改行数；$max 会忽略 null。
+		latest := bson.D{{Key: "reviewed_at", Value: "$reviewed_at"}, {Key: "lines", Value: lines}}
+		perPR["latest_lines"] = bson.M{"$max": bson.M{"$cond": bson.A{bson.M{"$gte": bson.A{lines, 0}}, latest, nil}}}
 	}
 	pipeline := mongo.Pipeline{
 		{{Key: "$match", Value: match}},
@@ -176,11 +177,7 @@ func aiReviewSummaryMetricsPipeline(group bson.M, kind string) mongo.Pipeline {
 		rollup[field] = bson.M{"$sum": "$feedback." + field}
 	}
 	if kind == "comparison" {
-		valid := bson.M{"$and": bson.A{"$feedback_known", bson.M{"$gt": bson.A{"$human_minutes", 0}}}}
-		rollup["human_minutes"] = bson.M{"$sum": bson.M{"$cond": bson.A{valid, "$human_minutes", 0}}}
-		for _, field := range []string{"up", "down"} {
-			rollup["saved_"+field] = bson.M{"$sum": bson.M{"$cond": bson.A{valid, "$feedback." + field, 0}}}
-		}
+		rollup["line_total"] = bson.M{"$sum": "$latest_lines.lines"}
 	}
 	ratio := bson.M{"$divide": bson.A{"$up", bson.M{"$max": bson.A{1, "$down"}}}}
 	roundedRatio := bson.M{"$divide": bson.A{bson.M{"$floor": bson.M{"$add": bson.A{bson.M{"$multiply": bson.A{ratio, 10}}, 0.5}}}, 10}}

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/go-resty/resty/v2"
 
 	aslanconfig "github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
+	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/models"
 	statorm "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/orm"
 	"github.com/koderover/zadig/v2/pkg/shared/client/user"
@@ -46,32 +48,26 @@ func reportRange(from, to string, now time.Time) (time.Time, time.Time, error) {
 	return start, end, nil
 }
 
-func estimatedSavedMinutes(items []models.AIAssistantUsageReportRow) float64 {
+// assistantSavings 按人工基准估算四个场景节省的分钟数，并返回对应场景全部运行（含失败）的 AI 运行时长。
+func assistantSavings(items []models.AIAssistantUsageReportRow, baseline *commonmodels.AIInsightBaseline) (float64, int64) {
 	var minutes float64
+	var elapsedMS int64
 	for _, item := range items {
-		baseline := 0.0
-		switch item.Key {
-		case "workflow_diagnosis", "service_diagnosis":
-			baseline = 30
-		case "project_onboarding", "service_onboarding":
-			baseline = 40
-		case "environment_inspection", "efficiency_diagnosis":
-			baseline = 15
+		saved, ok := baseline.ScenarioSavedMinutes(item.Key)
+		if !ok {
+			continue
 		}
-
-		saved := baseline*float64(item.Completed) - float64(item.CompletedElapsedMS)/60000
-		if saved > 0 {
-			minutes += saved
-		}
+		minutes += saved * float64(item.Completed)
+		elapsedMS += item.ElapsedMS
 	}
 
-	return minutes
+	return minutes, elapsedMS
 }
 
 type aiAssistantStatsData struct {
-	period       models.AIAssistantStatsPeriod
-	rows         []models.AIAssistantUsageReportRow
-	savedMinutes float64
+	period     models.AIAssistantStatsPeriod
+	rows       []models.AIAssistantUsageReportRow
+	categories []models.AIAssistantUsageReportRow
 }
 
 func queryAIAssistantStats(ctx context.Context, kind, fromDate, toDate string) (*aiAssistantStatsData, error) {
@@ -92,11 +88,11 @@ func queryAIAssistantStats(ctx context.Context, kind, fromDate, toDate string) (
 		rows:   rows,
 	}
 	if kind == "overview" {
-		skills, err := store.Report(ctx, "skill_details", from, to)
+		categories, err := store.Report(ctx, "skill_categories", from, to)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrAIAssistantStatsUnavailable, err)
 		}
-		result.savedMinutes = estimatedSavedMinutes(skills)
+		result.categories = categories
 	}
 	return result, nil
 }
@@ -119,19 +115,26 @@ func statsUserClient(ctx context.Context) *user.Client {
 	return client
 }
 
-func assistantOverviewData(report *aiAssistantStatsData) models.AIAssistantStatsOverviewData {
+func assistantOverviewData(report *aiAssistantStatsData, baseline *commonmodels.AIInsightBaseline) models.AIAssistantStatsOverviewData {
+	savedMinutes, elapsedMS := assistantSavings(report.categories, baseline)
 	result := models.AIAssistantStatsOverviewData{
 		AIAssistantStatsPeriod: report.period,
 		Estimation:             true,
-		EstimatedSavedMinutes:  report.savedMinutes,
+		EstimatedSavedMinutes:  savedMinutes,
 		Metrics:                models.AIAssistantStatsMetrics{ModelUsage: []models.AIAssistantStatsModelUsage{}},
 	}
 	if len(report.rows) > 0 {
 		result.Metrics = report.rows[0].AIAssistantStatsMetrics
 	}
 	if result.Metrics.AdoptionRate != nil {
-		days := result.EstimatedSavedMinutes * *result.Metrics.AdoptionRate / 60 / 8
+		days := savedMinutes * *result.Metrics.AdoptionRate / 60 / 8
+		cost := math.Round(days*baseline.DayCost*100) / 100
 		result.EstimatedSavedPersonDays = &days
+		result.EstimatedSavedCost = &cost
+	}
+	if elapsedMS > 0 {
+		leverage := math.Round(savedMinutes/60/(float64(elapsedMS)/3600000)*10) / 10
+		result.Leverage = &leverage
 	}
 	return result
 }
@@ -143,7 +146,11 @@ func GetAIAssistantStatsOverview(ctx context.Context, from, to string) (*models.
 	if err != nil {
 		return nil, err
 	}
-	result := &models.AIAssistantStatsOverviewResponse{AIAssistantStatsOverviewData: assistantOverviewData(report)}
+	baseline, err := LoadAIInsightBaseline(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: 读取人工基准配置失败: %v", ErrAIAssistantStatsUnavailable, err)
+	}
+	result := &models.AIAssistantStatsOverviewResponse{AIAssistantStatsOverviewData: assistantOverviewData(report, baseline)}
 	previousFrom, previousTo := previousStatsRange(report.period)
 	// 上期超出完整保留范围时返回 null，不能把已清理的数据当成零使用量。
 	if _, _, err := reportRange(previousFrom, previousTo, time.Now().In(time.Local)); err == nil {
@@ -151,7 +158,7 @@ func GetAIAssistantStatsOverview(ctx context.Context, from, to string) (*models.
 		if err != nil {
 			return nil, err
 		}
-		data := assistantOverviewData(previous)
+		data := assistantOverviewData(previous, baseline)
 		result.Previous = &data
 	}
 	count, err := statsUserClient(ctx).CountUsers()

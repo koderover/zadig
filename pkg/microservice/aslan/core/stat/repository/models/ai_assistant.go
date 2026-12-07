@@ -40,9 +40,11 @@ type AIAssistantStatsPeriod struct {
 type AIAssistantStatsOverviewData struct {
 	AIAssistantStatsPeriod
 	Metrics                  AIAssistantStatsMetrics `json:"metrics"`
-	Estimation               bool                    `json:"estimation"` // 节省人力为估算值。
-	EstimatedSavedMinutes    float64                 `json:"estimated_saved_minutes"`
-	EstimatedSavedPersonDays *float64                `json:"estimated_saved_person_days" extensions:"x-nullable"` // 无反馈时为空。
+	Estimation               bool                    `json:"estimation"`                                          // 节省人力为估算值。
+	EstimatedSavedMinutes    float64                 `json:"estimated_saved_minutes"`                             // 按人工基准估算的四个场景节省分钟，未乘采纳率。
+	EstimatedSavedPersonDays *float64                `json:"estimated_saved_person_days" extensions:"x-nullable"` // 节省分钟 × 采纳率 ÷ 60 ÷ 8；无反馈时为空。
+	EstimatedSavedCost       *float64                `json:"estimated_saved_cost" extensions:"x-nullable"`        // 节省人天 × 企业平均人天成本，单位元，保留两位小数；无反馈时为空。
+	Leverage                 *float64                `json:"leverage" extensions:"x-nullable"`                    // AI 运行 1 小时释放的人工小时数，保留一位小数；分母为四个场景全部运行（含失败）的时长，无运行时长时为空。
 }
 
 type AIAssistantStatsTrendItem struct {

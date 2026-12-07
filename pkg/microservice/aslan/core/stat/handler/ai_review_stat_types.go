@@ -91,7 +91,7 @@ type AIReviewStatsDistributions struct {
 }
 
 type AIReviewStatsComparison struct {
-	SavedPersonHours *float64 `json:"saved_person_hours" extensions:"x-nullable"` // 节省工时环比，（本期-上期）/上期；上期为零时为 null
+	SavedPersonHours *float64 `json:"saved_person_hours" extensions:"x-nullable"` // 节省工时环比，也是节省人力成本环比，（本期-上期）/上期；任一期为 null 或上期为零时为 null
 	PRCount          *float64 `json:"pr_count" extensions:"x-nullable"`           // 审查 PR 数量环比，计算为（本期-上期）/上期；上期为零时为 null
 	ResolutionRate   *float64 `json:"resolution_rate" extensions:"x-nullable"`    // 处理率环比，单位为百分点，计算为（本期-上期）×100；无法计算时为 null
 	UpDownRatio      *float64 `json:"up_down_ratio" extensions:"x-nullable"`      // 赞踩比环比，计算为本期减上期；无法计算时为 null
@@ -120,7 +120,9 @@ type AIReviewStatsScope struct {
 
 type AIReviewStatsOverviewMetrics struct {
 	AIReviewStatsMetrics
-	SavedPersonHours float64 `json:"saved_person_hours"` // 估算节省工时，单位小时，仅统计输入完整且反馈已确认的记录，固定 reviewer 系数 1.5，保留两位小数
+	SavedPersonHours *float64 `json:"saved_person_hours" extensions:"x-nullable"` // 估算节省工时，单位小时，保留两位小数；按人工基准计算 Σ 每个 PR 最近一次有效修改行数 × 每行耗时差 × 采纳率 ÷ 60，采纳率为 null 时为 null
+	SavedCost        *float64 `json:"saved_cost" extensions:"x-nullable"`         // 节省人力成本，单位元，保留两位小数；节省工时 ÷ 8 × 企业平均人天成本，采纳率为 null 时为 null
+	Leverage         *float64 `json:"leverage" extensions:"x-nullable"`           // AI 效能杠杆，AI 运行 1 小时释放的人工小时数，保留一位小数，不乘采纳率；AI 审查耗时为 0 时为 null
 }
 
 type AIReviewStatsOverviewResponse struct {
