@@ -41,7 +41,10 @@ type OpenAPIRouter struct{}
 func (*OpenAPIRouter) Inject(router *gin.RouterGroup) {
 	collaborations := router.Group("")
 	{
+		collaborations.GET("", OpenAPIListCollaborationModes)
+		collaborations.GET("/:name", OpenAPIGetCollaborationMode)
 		collaborations.POST("", OpenAPICreateCollaborationMode)
+		collaborations.PUT("/:name", OpenAPIUpdateCollaborationMode)
 		collaborations.DELETE("/:name", OpenAPIDeleteCollaborationMode)
 	}
 }

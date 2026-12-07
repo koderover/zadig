@@ -25,6 +25,26 @@ import (
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
 )
 
+// TouchCollaborationVisitTime refreshes the collaboration visit time of OpenAPI callers. OpenAPI
+// requests use projectKey instead of projectName, so they skip GetCollaborationNew, which refreshes
+// the visit time for web requests. Failures are logged only and never block the request.
+func TouchCollaborationVisitTime() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		projectKey := c.Query("projectKey")
+		if projectKey == "" || !strings.HasPrefix(c.Request.URL.Path, "/openapi/") {
+			c.Next()
+			return
+		}
+		ctx := internalhandler.NewContext(c)
+		if ctx.UserID != "" {
+			if err := service.TouchCollaborationVisitTime(projectKey, ctx.UserID); err != nil {
+				ctx.Logger.Warnf("failed to refresh collaboration visit time of user %s in project %s, err: %s", ctx.UserID, projectKey, err)
+			}
+		}
+		c.Next()
+	}
+}
+
 func GetCollaborationNew() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := internalhandler.NewContext(c)
