@@ -439,17 +439,19 @@ func migrateClusterWorkflowProjects510() error {
 	return nil
 }
 
+const hostProjectsBatchSize510 = 500
+
 // migrateHostProjects510 fills the project scope of legacy system hosts with the projects
 // that reference them by host ID or label. Hosts no project references keep the pre-5.1.0
 // behavior and are stored as available to all projects.
 func migrateHostProjects510() error {
 	ctx := context.Background()
-	hostColl := commonrepo.NewPrivateKeyColl()
+	hostColl := commonrepo.NewPrivateKeyColl().Collection
 	hostFilter := bson.M{
 		"project_name": bson.M{"$in": bson.A{nil, ""}},
 		"projects":     nil,
 	}
-	cursor, err := hostColl.Collection.Find(ctx, hostFilter)
+	cursor, err := hostColl.Find(ctx, hostFilter)
 	if err != nil {
 		return fmt.Errorf("failed to list system hosts: %w", err)
 	}
@@ -465,11 +467,24 @@ func migrateHostProjects510() error {
 	if err := resolver.collect(ctx); err != nil {
 		return err
 	}
+	hostProjects := resolver.resolve()
 
+	// The projects: nil condition keeps scopes users set meanwhile, so reruns stay safe.
+	writes := make([]mongo.WriteModel, 0, hostProjectsBatchSize510)
+	flush := func() error {
+		if len(writes) == 0 {
+			return nil
+		}
+		if _, err := hostColl.BulkWrite(ctx, writes, options.BulkWrite().SetOrdered(true)); err != nil {
+			return fmt.Errorf("failed to migrate host project scopes: %w", err)
+		}
+		writes = writes[:0]
+		return nil
+	}
 	scoped := 0
 	for _, host := range hosts {
 		projects := []string{setting.AllProjects}
-		if projectSet := resolver.projects[host.ID.Hex()]; len(projectSet) > 0 {
+		if projectSet := hostProjects[host.ID.Hex()]; len(projectSet) > 0 {
 			projects = make([]string, 0, len(projectSet))
 			for project := range projectSet {
 				projects = append(projects, project)
@@ -477,32 +492,87 @@ func migrateHostProjects510() error {
 			sort.Strings(projects)
 			scoped++
 		}
-		filter := bson.M{"_id": host.ID, "projects": nil}
-		if _, err := hostColl.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"projects": projects}}); err != nil {
-			return fmt.Errorf("failed to migrate project scope of host %s: %w", host.Name, err)
+		writes = append(writes, mongo.NewUpdateOneModel().
+			SetFilter(bson.M{"_id": host.ID, "projects": nil}).
+			SetUpdate(bson.M{"$set": bson.M{"projects": projects}}))
+		if len(writes) == hostProjectsBatchSize510 {
+			if err := flush(); err != nil {
+				return err
+			}
 		}
+	}
+	if err := flush(); err != nil {
+		return err
 	}
 	log.Infof("migration 5.1.0: migrated project scope for %d system hosts, %d scoped to referencing projects", len(hosts), scoped)
 	return nil
 }
 
-type hostProjectResolver510 struct {
+// hostSelector510 records how hosts are chosen, so labels are expanded once per project
+// at the end instead of on every reference.
+type hostSelector510 struct {
 	ids      map[string]struct{}
-	byLabel  map[string][]string
-	agents   []string
-	projects map[string]map[string]struct{}
-	// hosts used by each build and test, looked up by name from workflows of any project
-	buildHosts map[string][]string
-	testHosts  map[string][]string
+	labels   map[string]struct{}
+	anyAgent bool
+}
+
+func newHostSelector510() *hostSelector510 {
+	return &hostSelector510{ids: make(map[string]struct{}), labels: make(map[string]struct{})}
+}
+
+func (s *hostSelector510) empty() bool {
+	return len(s.ids) == 0 && len(s.labels) == 0 && !s.anyAgent
+}
+
+func (s *hostSelector510) addLabels(labels []string) {
+	for _, label := range labels {
+		if label == setting.VMLabelAnyOne {
+			s.anyAgent = true
+			continue
+		}
+		s.labels[label] = struct{}{}
+	}
+}
+
+// addVMLabels adds the labels only when the infrastructure is VM, as stale labels are
+// kept after switching away.
+func (s *hostSelector510) addVMLabels(doc bson.Raw, infraField, labelsField string) {
+	if lookupString510(doc, infraField) == setting.JobVMInfrastructure {
+		s.addLabels(lookupStrings510(doc, labelsField))
+	}
+}
+
+func (s *hostSelector510) merge(other *hostSelector510) {
+	if other == nil {
+		return
+	}
+	for id := range other.ids {
+		s.ids[id] = struct{}{}
+	}
+	for label := range other.labels {
+		s.labels[label] = struct{}{}
+	}
+	s.anyAgent = s.anyAgent || other.anyAgent
+}
+
+type hostProjectResolver510 struct {
+	ids     map[string]struct{}
+	byLabel map[string][]string
+	agents  []string
+	// selectors of each project, resolved to hosts at the end
+	projects map[string]*hostSelector510
+	// selectors of each build and test, looked up by name from workflows of any project
+	builds map[string]*hostSelector510
+	tests  map[string]*hostSelector510
 }
 
 func newHostProjectResolver510(hosts []*commonmodels.PrivateKey) *hostProjectResolver510 {
 	r := &hostProjectResolver510{
-		ids:        make(map[string]struct{}, len(hosts)),
-		byLabel:    make(map[string][]string),
-		projects:   make(map[string]map[string]struct{}),
-		buildHosts: make(map[string][]string),
-		testHosts:  make(map[string][]string),
+		ids:      make(map[string]struct{}, len(hosts)),
+		byLabel:  make(map[string][]string),
+		projects: make(map[string]*hostSelector510),
+		builds:   make(map[string]*hostSelector510),
+		tests:    make(map[string]*hostSelector510),
 	}
 	for _, host := range hosts {
 		id := host.ID.Hex()
@@ -517,43 +587,61 @@ func newHostProjectResolver510(hosts []*commonmodels.PrivateKey) *hostProjectRes
 	return r
 }
 
-func (r *hostProjectResolver510) addHosts(project string, ids []string) {
-	if project == "" {
+// addIDs keeps only legacy system hosts, which are the ones being migrated.
+func (r *hostProjectResolver510) addIDs(s *hostSelector510, ids []string) {
+	for _, id := range ids {
+		if _, ok := r.ids[id]; ok {
+			s.ids[id] = struct{}{}
+		}
+	}
+}
+
+func (r *hostProjectResolver510) project(name string) *hostSelector510 {
+	if name == "" {
+		// Unowned configs cannot run, so their selections are dropped.
+		return newHostSelector510()
+	}
+	s := r.projects[name]
+	if s == nil {
+		s = newHostSelector510()
+		r.projects[name] = s
+	}
+	return s
+}
+
+func (r *hostProjectResolver510) remember(byName map[string]*hostSelector510, name string, s *hostSelector510) {
+	if name == "" || s.empty() {
 		return
 	}
-	for _, id := range ids {
-		if _, ok := r.ids[id]; !ok {
-			continue
-		}
-		if r.projects[id] == nil {
-			r.projects[id] = make(map[string]struct{})
-		}
-		r.projects[id][project] = struct{}{}
+	if byName[name] == nil {
+		byName[name] = newHostSelector510()
 	}
+	byName[name].merge(s)
 }
 
-func (r *hostProjectResolver510) addLabels(project string, labels []string) {
-	r.addHosts(project, r.labelHosts(labels))
-}
-
-func (r *hostProjectResolver510) labelHosts(labels []string) []string {
-	var ids []string
-	for _, label := range labels {
-		if label == setting.VMLabelAnyOne {
-			ids = append(ids, r.agents...)
-			continue
+// resolve expands each project's selections once and returns the projects of each host.
+func (r *hostProjectResolver510) resolve() map[string]map[string]struct{} {
+	result := make(map[string]map[string]struct{})
+	add := func(project string, ids []string) {
+		for _, id := range ids {
+			if result[id] == nil {
+				result[id] = make(map[string]struct{})
+			}
+			result[id][project] = struct{}{}
 		}
-		ids = append(ids, r.byLabel[label]...)
 	}
-	return ids
-}
-
-// vmLabelHosts returns the hosts selected by the labels when the infrastructure is VM.
-func (r *hostProjectResolver510) vmLabelHosts(doc bson.Raw, infraField, labelsField string) []string {
-	if lookupString510(doc, infraField) != setting.JobVMInfrastructure {
-		return nil
+	for project, s := range r.projects {
+		for id := range s.ids {
+			add(project, []string{id})
+		}
+		for label := range s.labels {
+			add(project, r.byLabel[label])
+		}
+		if s.anyAgent {
+			add(project, r.agents)
+		}
 	}
-	return r.labelHosts(lookupStrings510(doc, labelsField))
+	return result
 }
 
 func (r *hostProjectResolver510) collect(ctx context.Context) error {
@@ -565,7 +653,6 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 		filter := bson.M{"env_configs.0": bson.M{"$exists": true}}
 		projection := bson.M{"product_name": 1, "env_configs": 1}
 		err := r.scan(ctx, coll, filter, projection, func(doc bson.Raw) {
-			project := lookupString510(doc, "product_name")
 			var service struct {
 				EnvConfigs []*commonmodels.EnvConfig `bson:"env_configs"`
 			}
@@ -573,12 +660,13 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 				log.Warnf("migration 5.1.0: skip service %s in %s: %s", doc.Lookup("_id").String(), coll.Name(), err)
 				return
 			}
+			s := r.project(lookupString510(doc, "product_name"))
 			for _, envConfig := range service.EnvConfigs {
 				if envConfig == nil {
 					continue
 				}
-				r.addHosts(project, envConfig.HostIDs)
-				r.addLabels(project, envConfig.Labels)
+				r.addIDs(s, envConfig.HostIDs)
+				s.addLabels(envConfig.Labels)
 			}
 		})
 		if err != nil {
@@ -607,11 +695,12 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 				return
 			}
 		}
-		hosts := append(lookupStrings510(source, "sshs"), r.vmLabelHosts(source, "infrastructure", "vm_labels")...)
-		hosts = append(hosts, r.vmLabelHosts(doc, "deploy_infrastructure", "deploy_vm_labels")...)
-		r.addHosts(lookupString510(doc, "product_name"), hosts)
-		name := lookupString510(doc, "name")
-		r.buildHosts[name] = append(r.buildHosts[name], hosts...)
+		s := newHostSelector510()
+		r.addIDs(s, lookupStrings510(source, "sshs"))
+		s.addVMLabels(source, "infrastructure", "vm_labels")
+		s.addVMLabels(doc, "deploy_infrastructure", "deploy_vm_labels")
+		r.project(lookupString510(doc, "product_name")).merge(s)
+		r.remember(r.builds, lookupString510(doc, "name"), s)
 	})
 	if err != nil {
 		return err
@@ -621,10 +710,10 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 	err = r.scan(ctx, commonrepo.NewTestingColl().Collection, bson.M{}, bson.M{
 		"name": 1, "product_name": 1, "infrastructure": 1, "vm_labels": 1,
 	}, func(doc bson.Raw) {
-		hosts := r.vmLabelHosts(doc, "infrastructure", "vm_labels")
-		r.addHosts(lookupString510(doc, "product_name"), hosts)
-		name := lookupString510(doc, "name")
-		r.testHosts[name] = append(r.testHosts[name], hosts...)
+		s := newHostSelector510()
+		s.addVMLabels(doc, "infrastructure", "vm_labels")
+		r.project(lookupString510(doc, "product_name")).merge(s)
+		r.remember(r.tests, lookupString510(doc, "name"), s)
 	})
 	if err != nil {
 		return err
@@ -638,7 +727,7 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 				return
 			}
 		}
-		r.addVMLabels(lookupString510(doc, "project_name"), source, "infrastructure", "vm_labels")
+		r.project(lookupString510(doc, "project_name")).addVMLabels(source, "infrastructure", "vm_labels")
 	})
 	if err != nil {
 		return err
@@ -648,9 +737,9 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 	err = r.scan(ctx, commonrepo.NewDeployColl().Collection, bson.M{}, bson.M{
 		"project_name": 1, "sshs": 1, "infrastructure": 1, "vm_labels": 1,
 	}, func(doc bson.Raw) {
-		project := lookupString510(doc, "project_name")
-		r.addHosts(project, lookupStrings510(doc, "sshs"))
-		r.addVMLabels(project, doc, "infrastructure", "vm_labels")
+		s := r.project(lookupString510(doc, "project_name"))
+		r.addIDs(s, lookupStrings510(doc, "sshs"))
+		s.addVMLabels(doc, "infrastructure", "vm_labels")
 	})
 	if err != nil {
 		return err
@@ -662,9 +751,9 @@ func (r *hostProjectResolver510) collect(ctx context.Context) error {
 	return r.scan(ctx, commonrepo.NewWorkflowV4Coll().Collection, bson.M{}, bson.M{
 		"project": 1, "stages": 1,
 	}, func(doc bson.Raw) {
-		project := lookupString510(doc, "project")
-		r.walkVMLabels(project, doc)
-		r.addJobReferences(project, doc)
+		s := r.project(lookupString510(doc, "project"))
+		walkVMLabels510(s, doc)
+		r.addJobReferences(s, doc)
 	})
 }
 
@@ -682,7 +771,7 @@ var jobReferences510 = map[string]struct {
 	},
 }
 
-func (r *hostProjectResolver510) addJobReferences(project string, workflow bson.Raw) {
+func (r *hostProjectResolver510) addJobReferences(s *hostSelector510, workflow bson.Raw) {
 	for _, stage := range lookupDocs510(workflow, "stages") {
 		for _, job := range lookupDocs510(stage, "jobs") {
 			jobType := lookupString510(job, "type")
@@ -690,9 +779,9 @@ func (r *hostProjectResolver510) addJobReferences(project string, workflow bson.
 			if !ok {
 				continue
 			}
-			hostsByName := r.buildHosts
+			byName := r.builds
 			if jobType == string(aslanconfig.JobZadigTesting) {
-				hostsByName = r.testHosts
+				byName = r.tests
 			}
 			spec, ok := job.Lookup("spec").DocumentOK()
 			if !ok {
@@ -700,38 +789,10 @@ func (r *hostProjectResolver510) addJobReferences(project string, workflow bson.
 			}
 			for _, field := range ref.fields {
 				for _, item := range lookupDocs510(spec, field) {
-					r.addHosts(project, hostsByName[lookupString510(item, ref.nameKey)])
+					s.merge(byName[lookupString510(item, ref.nameKey)])
 				}
 			}
 		}
-	}
-}
-
-func lookupDocs510(doc bson.Raw, key string) []bson.Raw {
-	value, err := doc.LookupErr(key)
-	if err != nil {
-		return nil
-	}
-	array, ok := value.ArrayOK()
-	if !ok {
-		return nil
-	}
-	values, err := array.Values()
-	if err != nil {
-		return nil
-	}
-	docs := make([]bson.Raw, 0, len(values))
-	for _, item := range values {
-		if d, ok := item.DocumentOK(); ok {
-			docs = append(docs, d)
-		}
-	}
-	return docs
-}
-
-func (r *hostProjectResolver510) addVMLabels(project string, doc bson.Raw, infraField, labelsField string) {
-	if lookupString510(doc, infraField) == setting.JobVMInfrastructure {
-		r.addLabels(project, lookupStrings510(doc, labelsField))
 	}
 }
 
@@ -761,32 +822,53 @@ func (r *hostProjectResolver510) scan(ctx context.Context, coll *mongo.Collectio
 	return nil
 }
 
-// walkVMLabels collects vm_labels at any depth, counting them only when the sibling
-// infrastructure field selects VM, as stale labels are kept after switching away.
-func (r *hostProjectResolver510) walkVMLabels(project string, doc bson.Raw) {
+// walkVMLabels510 collects vm_labels at any depth whose sibling infrastructure is VM.
+func walkVMLabels510(s *hostSelector510, doc bson.Raw) {
 	elements, err := doc.Elements()
 	if err != nil {
 		return
 	}
-	r.addVMLabels(project, doc, "infrastructure", "vm_labels")
+	s.addVMLabels(doc, "infrastructure", "vm_labels")
 	for _, element := range elements {
-		r.walkVMLabelsValue(project, element.Value())
+		walkVMLabelsValue510(s, element.Value())
 	}
 }
 
-func (r *hostProjectResolver510) walkVMLabelsValue(project string, value bson.RawValue) {
+func walkVMLabelsValue510(s *hostSelector510, value bson.RawValue) {
 	switch value.Type {
 	case bsontype.EmbeddedDocument:
-		r.walkVMLabels(project, value.Document())
+		walkVMLabels510(s, value.Document())
 	case bsontype.Array:
 		values, err := value.Array().Values()
 		if err != nil {
 			return
 		}
 		for _, item := range values {
-			r.walkVMLabelsValue(project, item)
+			walkVMLabelsValue510(s, item)
 		}
 	}
+}
+
+func lookupDocs510(doc bson.Raw, key string) []bson.Raw {
+	value, err := doc.LookupErr(key)
+	if err != nil {
+		return nil
+	}
+	array, ok := value.ArrayOK()
+	if !ok {
+		return nil
+	}
+	values, err := array.Values()
+	if err != nil {
+		return nil
+	}
+	docs := make([]bson.Raw, 0, len(values))
+	for _, item := range values {
+		if d, ok := item.DocumentOK(); ok {
+			docs = append(docs, d)
+		}
+	}
+	return docs
 }
 
 func lookupString510(doc bson.Raw, key string) string {
