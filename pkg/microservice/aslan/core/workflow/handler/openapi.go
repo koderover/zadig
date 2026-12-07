@@ -69,6 +69,27 @@ func OpenAPIGetCustomWorkflowTaskPreset(c *gin.Context) {
 	ctx.Resp, ctx.RespErr = workflowservice.OpenAPIGetCustomWorkflowTaskPreset(c.Query("encryptedKey"), projectKey, workflowKey, ctx.UserID, ctx.UserName, ctx.Logger)
 }
 
+func OpenAPIGetNacosJobConfig(c *gin.Context) {
+	ctx, err := internalhandler.NewContextWithAuthorization(c)
+	defer func() { internalhandler.JSONResponse(c, ctx) }()
+	if err != nil {
+		ctx.RespErr = err
+		ctx.UnAuthorized = true
+		return
+	}
+
+	projectKey, workflowKey, jobName := c.Query("projectKey"), c.Param("name"), c.Param("jobName")
+	group, dataID := c.Query("group"), c.Query("dataId")
+	if projectKey == "" || group == "" || dataID == "" {
+		ctx.RespErr = e.ErrInvalidParam.AddDesc("projectKey, group and dataId are required")
+		return
+	}
+	if !authorizeWorkflowRun(ctx, projectKey, workflowKey) {
+		return
+	}
+	ctx.Resp, ctx.RespErr = workflowservice.OpenAPIGetNacosJobConfig(projectKey, workflowKey, jobName, c.Query("namespaceId"), group, dataID, ctx.Logger)
+}
+
 func authorizeWorkflowRun(ctx *internalhandler.Context, projectKey, workflowKey string) bool {
 	if ctx.Resources.IsSystemAdmin {
 		return true
