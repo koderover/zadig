@@ -124,21 +124,28 @@ func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry boo
 		chartSpec.Timeout = time.Second * time.Duration(param.Timeout)
 	}
 
-	helmClient, err = helmClient.Clone()
+	// TemplateChart uses ClientOnly mode and replaces ActionConfig's KubeClient/Releases with fake/memory.
+	// Isolate template calls on a dedicated clone so the upgrade client retains a real cluster ActionConfig.
+	templateClient, err := helmClient.Clone()
 	if err != nil {
-		return fmt.Errorf("failed to clone helm client: %s", err)
+		return fmt.Errorf("failed to clone helm client for template: %s", err)
 	}
 
-	stuckDeployments, stuckStatefulSets, err := getStuckWorkload(helmClient, chartSpec)
+	stuckDeployments, stuckStatefulSets, err := getStuckWorkload(templateClient, chartSpec)
 	if err != nil {
 		return fmt.Errorf("failed to get stuck workloads: %s", err)
 	}
 
 	// If the target environment is a shared environment and a sub env, we need to clear the deployed K8s Service.
 	ctx := context.TODO()
-	err = EnsureDeletePreCreatedServices(ctx, param.ProductName, param.Namespace, chartSpec, helmClient)
+	err = EnsureDeletePreCreatedServices(ctx, param.ProductName, param.Namespace, chartSpec, templateClient)
 	if err != nil {
 		return fmt.Errorf("failed to ensure deleting pre-created K8s Services for product %q in namespace %q: %s", param.ProductName, param.Namespace, err)
+	}
+
+	helmClient, err = helmClient.Clone()
+	if err != nil {
+		return fmt.Errorf("failed to clone helm client: %s", err)
 	}
 
 	var release *release.Release
