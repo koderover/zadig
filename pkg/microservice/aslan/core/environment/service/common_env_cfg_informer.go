@@ -40,6 +40,72 @@ import (
 var ClusterInformersMap sync.Map
 var ClusterStopChanMap sync.Map
 
+const namespaceLabelCacheTTL = 30 * time.Second
+
+type namespaceLabelCacheEntry struct {
+	isZadigCreated bool
+	expiresAt      time.Time
+}
+
+var namespaceLabelCache sync.Map
+
+func shouldHandleWorkloadUpdate(oldMeta, newMeta metav1.Object) bool {
+	if newMeta.GetResourceVersion() == oldMeta.GetResourceVersion() {
+		return false
+	}
+	// Spec changes increment Generation; skip pure status updates when the service label is unchanged.
+	if newMeta.GetGeneration() > 0 &&
+		newMeta.GetGeneration() == oldMeta.GetGeneration() &&
+		newMeta.GetLabels()[setting.ServiceLabel] == oldMeta.GetLabels()[setting.ServiceLabel] {
+		return false
+	}
+	return true
+}
+
+func matchK8sProductService(product *models.Product, workloadName, svcName string) bool {
+	if product == nil {
+		return false
+	}
+	for _, psvc := range product.GetServiceMap() {
+		if psvc.Type == setting.K8SDeployType && (psvc.ServiceName == workloadName || psvc.ServiceName == svcName) {
+			return true
+		}
+	}
+	return false
+}
+
+func isZadigCreatedNamespace(clusterID, namespace string) bool {
+	if clusterID == "" {
+		clusterID = setting.LocalClusterID
+	}
+	cacheKey := clusterID + "/" + namespace
+	now := time.Now()
+	if cached, ok := namespaceLabelCache.Load(cacheKey); ok {
+		entry := cached.(namespaceLabelCacheEntry)
+		if now.Before(entry.expiresAt) {
+			return entry.isZadigCreated
+		}
+	}
+
+	clientset, err := clientmanager.NewKubeClientManager().GetKubernetesClientSet(clusterID)
+	if err != nil {
+		log.Errorf("failed to create kubernetes clientset for clusterID: %s, the error is: %s", clusterID, err)
+		return false
+	}
+	ns, err := clientset.CoreV1().Namespaces().Get(context.Background(), namespace, metav1.GetOptions{})
+	if err != nil {
+		return false
+	}
+	nsLabels := ns.GetLabels()
+	val, ok := nsLabels[setting.EnvCreatedBy]
+	isZadig := ok && val == setting.EnvCreator
+	namespaceLabelCache.Store(cacheKey, namespaceLabelCacheEntry{
+		isZadigCreated: isZadig,
+		expiresAt:      now.Add(namespaceLabelCacheTTL),
+	})
+	return isZadig
+}
+
 func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (informers.SharedInformerFactory, error) {
 	if clusterID == "" {
 		clusterID = setting.LocalClusterID
@@ -57,7 +123,7 @@ func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (inf
 		UpdateFunc: func(oldObj interface{}, newObj interface{}) {
 			newDeploy := newObj.(*appsv1.Deployment)
 			oldDeploy := oldObj.(*appsv1.Deployment)
-			if newDeploy.ResourceVersion == oldDeploy.ResourceVersion {
+			if !shouldHandleWorkloadUpdate(oldDeploy, newDeploy) {
 				return
 			}
 			go onDeploymentAddAndUpdate(newObj)
@@ -71,9 +137,9 @@ func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (inf
 			go onStatefulSetAddAndUpdate(obj)
 		},
 		UpdateFunc: func(oldObj interface{}, newObj interface{}) {
-			newDeploy := newObj.(*appsv1.StatefulSet)
-			oldDeploy := oldObj.(*appsv1.StatefulSet)
-			if newDeploy.ResourceVersion == oldDeploy.ResourceVersion {
+			newSts := newObj.(*appsv1.StatefulSet)
+			oldSts := oldObj.(*appsv1.StatefulSet)
+			if !shouldHandleWorkloadUpdate(oldSts, newSts) {
 				return
 			}
 			go onStatefulSetAddAndUpdate(newObj)
@@ -89,7 +155,7 @@ func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (inf
 		UpdateFunc: func(oldObj interface{}, newObj interface{}) {
 			newDaemonSet := newObj.(*appsv1.DaemonSet)
 			oldDaemonSet := oldObj.(*appsv1.DaemonSet)
-			if newDaemonSet.ResourceVersion == oldDaemonSet.ResourceVersion {
+			if !shouldHandleWorkloadUpdate(oldDaemonSet, newDaemonSet) {
 				return
 			}
 			go onDaemonSetAddAndUpdate(newObj)
@@ -368,26 +434,13 @@ func GetProductAndFilterNs(namespace, workloadName, svcName string) (*models.Pro
 	}
 
 	for _, product := range products {
-		if !product.IsExisted {
-			clientset, err := clientmanager.NewKubeClientManager().GetKubernetesClientSet(product.ClusterID)
-			if err != nil {
-				log.Errorf("failed to create kubernetes clientset for clusterID: %s, the error is: %s", product.ClusterID, err)
-				return nil, false
-			}
-			ns, err := clientset.CoreV1().Namespaces().Get(context.Background(), namespace, metav1.GetOptions{})
-			if err != nil {
-				return nil, false
-			}
-			labels := ns.GetLabels()
-			if val, ok := labels[setting.EnvCreatedBy]; !ok || val != setting.EnvCreator {
-				return nil, false
-			}
+		if !matchK8sProductService(product, workloadName, svcName) {
+			continue
 		}
-		for _, psvc := range product.GetServiceMap() {
-			if psvc.Type == setting.K8SDeployType && (psvc.ServiceName == workloadName || psvc.ServiceName == svcName) {
-				return product, true
-			}
+		if !product.IsExisted && !isZadigCreatedNamespace(product.ClusterID, namespace) {
+			continue
 		}
+		return product, true
 	}
 	return nil, false
 }
