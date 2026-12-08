@@ -288,7 +288,7 @@ func CheckReleasePlanUpdate(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.CheckReleasePlanUpdate(c.Param("id"), version)
+	ctx.Resp, ctx.RespErr = service.CheckReleasePlanUpdate(c.Param("id"), version, verb, c.Query("section_key"))
 }
 
 func GetReleasePlanVersionDiff(c *gin.Context) {

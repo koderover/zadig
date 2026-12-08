@@ -385,7 +385,15 @@ func DeleteReleasePlan(c *gin.Context, username, id string) error {
 		}
 	}
 
-	return mongodb.NewReleasePlanColl().DeleteByID(context.Background(), id)
+	if err := mongodb.NewReleasePlanColl().DeleteByID(context.Background(), id); err != nil {
+		return err
+	}
+
+	// Version records are useless once the plan is gone, so a cleanup failure does not fail the deletion.
+	if err := mongodb.NewReleasePlanVersionColl().DeleteByPlanID(context.Background(), id); err != nil {
+		log.Errorf("failed to delete versions of release plan %s, error: %v", id, err)
+	}
+	return nil
 }
 
 type UpdateReleasePlanVerb string
@@ -409,27 +417,6 @@ const (
 type UpdateReleasePlanArgs struct {
 	Verb UpdateReleasePlanVerb `json:"verb"`
 	Spec interface{}           `json:"spec"`
-}
-
-type CheckReleasePlanUpdateResponse struct {
-	HasUpdate      bool   `json:"has_update"`
-	CurrentVersion int64  `json:"current_version"`
-	UpdatedBy      string `json:"updated_by"`
-	UpdateTime     int64  `json:"update_time"`
-}
-
-func CheckReleasePlanUpdate(planID string, version int64) (*CheckReleasePlanUpdateResponse, error) {
-	plan, err := mongodb.NewReleasePlanColl().GetVersionByID(context.Background(), planID)
-	if err != nil {
-		return nil, errors.Wrap(err, "get release plan version")
-	}
-
-	return &CheckReleasePlanUpdateResponse{
-		HasUpdate:      plan.Version != version,
-		CurrentVersion: plan.Version,
-		UpdatedBy:      plan.UpdatedBy,
-		UpdateTime:     plan.UpdateTime,
-	}, nil
 }
 
 func UpdateReleasePlan(c *handler.Context, planID string, args *UpdateReleasePlanArgs) error {
@@ -543,6 +530,13 @@ func UpdateReleasePlan(c *handler.Context, planID string, args *UpdateReleasePla
 		CreatedAt:   time.Now().Unix(),
 	}
 	versionDoc := newReleasePlanVersionDocument(planID, plan.Version, previousVersion, baseSnapshot, currentSnapshot, c.UserName, c.Account, sectionKey, releasePlanVersionSectionName(sectionKey, sectionName), string(args.Verb))
+	if sectionKey == releasePlanCollabSectionMetadataCustomFields {
+		changedKeys, err := changedReleasePlanCustomFieldKeys(originalPlan.CustomFields, plan.CustomFields)
+		if err != nil {
+			return errors.Wrap(err, "resolve changed custom fields")
+		}
+		versionDoc.ChangedKeys = &changedKeys
+	}
 	if err := persistReleasePlanWithVersion(ctx, planID, plan, versionDoc); err != nil {
 		return err
 	}

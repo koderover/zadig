@@ -56,6 +56,12 @@ func (c *ReleasePlanVersionColl) EnsureIndex(ctx context.Context) error {
 		{
 			Keys: bson.D{{Key: "plan_id", Value: 1}, {Key: "created_at", Value: -1}},
 		},
+		{
+			Keys: bson.D{{Key: "plan_id", Value: 1}, {Key: "section_key", Value: 1}, {Key: "version", Value: 1}},
+		},
+		{
+			Keys: bson.D{{Key: "plan_id", Value: 1}, {Key: "verb", Value: 1}, {Key: "version", Value: 1}},
+		},
 	}
 
 	_, err := c.Indexes().CreateMany(ctx, mod, mongotool.CreateIndexOptions(ctx))
@@ -91,6 +97,12 @@ func (c *ReleasePlanVersionColl) Delete(ctx context.Context, planID string, vers
 	return err
 }
 
+// DeleteByPlanID deletes all version records of a release plan.
+func (c *ReleasePlanVersionColl) DeleteByPlanID(ctx context.Context, planID string) error {
+	_, err := c.DeleteMany(ctx, bson.M{"plan_id": planID})
+	return err
+}
+
 func (c *ReleasePlanVersionColl) Get(planID string, version int64) (*models.ReleasePlanVersion, error) {
 	resp := new(models.ReleasePlanVersion)
 	err := c.FindOne(context.Background(), bson.M{
@@ -110,4 +122,63 @@ func (c *ReleasePlanVersionColl) GetLatestBySectionsBefore(planID string, sectio
 		},
 	}, options.FindOne().SetSort(bson.D{{Key: "version", Value: -1}})).Decode(resp)
 	return resp, err
+}
+
+// GetLatestSummaryBySectionsAfter returns the latest version record with afterVersion < version <= upToVersion
+// whose section_key is one of sectionKeys. A nil entry in sectionKeys matches records without section_key.
+// When changedKey is not empty, only records without changed_keys or with changedKey in changed_keys match.
+// Snapshots are excluded from the result.
+func (c *ReleasePlanVersionColl) GetLatestSummaryBySectionsAfter(ctx context.Context, planID string, sectionKeys []interface{}, afterVersion, upToVersion int64, changedKey string) (*models.ReleasePlanVersion, error) {
+	query := bson.M{
+		"plan_id":     planID,
+		"section_key": bson.M{"$in": sectionKeys},
+		"version":     bson.M{"$gt": afterVersion, "$lte": upToVersion},
+	}
+	if changedKey != "" {
+		query["$or"] = bson.A{
+			bson.M{"changed_keys": bson.M{"$exists": false}},
+			bson.M{"changed_keys": changedKey},
+		}
+	}
+
+	return c.getLatestSummary(ctx, query)
+}
+
+// GetLatestSummaryByVerbsAfter returns the latest version record with afterVersion < version <= upToVersion
+// whose verb is one of verbs.
+// Snapshots are excluded from the result.
+func (c *ReleasePlanVersionColl) GetLatestSummaryByVerbsAfter(ctx context.Context, planID string, verbs []string, afterVersion, upToVersion int64) (*models.ReleasePlanVersion, error) {
+	return c.getLatestSummary(ctx, bson.M{
+		"plan_id": planID,
+		"verb":    bson.M{"$in": verbs},
+		"version": bson.M{"$gt": afterVersion, "$lte": upToVersion},
+	})
+}
+
+func (c *ReleasePlanVersionColl) getLatestSummary(ctx context.Context, query bson.M) (*models.ReleasePlanVersion, error) {
+	opts := options.FindOne().
+		SetSort(bson.D{{Key: "version", Value: -1}}).
+		SetProjection(bson.M{
+			"version":      1,
+			"operator":     1,
+			"created_at":   1,
+			"section_key":  1,
+			"section_name": 1,
+			"verb":         1,
+			"changed_keys": 1,
+		})
+	resp := new(models.ReleasePlanVersion)
+	err := c.FindOne(ctx, query, opts).Decode(resp)
+	if err == mongo.ErrNoDocuments {
+		return nil, nil
+	}
+	return resp, err
+}
+
+// CountByVersionRange counts version records with afterVersion < version <= upToVersion.
+func (c *ReleasePlanVersionColl) CountByVersionRange(ctx context.Context, planID string, afterVersion, upToVersion int64) (int64, error) {
+	return c.CountDocuments(ctx, bson.M{
+		"plan_id": planID,
+		"version": bson.M{"$gt": afterVersion, "$lte": upToVersion},
+	})
 }
