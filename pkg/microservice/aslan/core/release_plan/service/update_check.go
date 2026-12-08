@@ -38,6 +38,9 @@ type CheckReleasePlanUpdateResponse struct {
 	UpdateTime     int64  `json:"update_time"`
 	SectionKey     string `json:"section_key"`
 	SectionName    string `json:"section_name"`
+	// Verb is the operation of the latest related update, such as delete_approval.
+	// It is empty when the check falls back to the whole plan version.
+	Verb string `json:"verb"`
 }
 
 // releasePlanUpdateCheckTarget is the section a save will write.
@@ -142,6 +145,7 @@ func CheckReleasePlanUpdate(planID string, version int64, verb UpdateReleasePlan
 	resp.UpdateTime = latest.CreatedAt
 	resp.SectionKey = latest.SectionKey
 	resp.SectionName = latest.SectionName
+	resp.Verb = latest.Verb
 	return resp, nil
 }
 
