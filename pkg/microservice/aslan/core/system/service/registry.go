@@ -426,9 +426,12 @@ func ListReposTags(registryInfo *commonmodels.RegistryNamespace, names []string,
 			}
 			return images, nil
 		case images = <-resultChan:
-			// sort tags by created time
-			sort.Slice(images, func(i, j int) bool {
-				return images[i].Created > images[j].Created
+			// sort tags by created time, breaking ties by tag descending
+			sort.SliceStable(images, func(i, j int) bool {
+				if images[i].Created != images[j].Created {
+					return images[i].Created > images[j].Created
+				}
+				return images[i].Tag > images[j].Tag
 			})
 			return images, nil
 		case err := <-errChan:
