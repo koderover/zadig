@@ -329,6 +329,14 @@ func DisableKubeClientKeepAlive() bool {
 	return viper.GetBool(setting.ENVDisableKubeClientKeepAlive)
 }
 
+func KubeClientQPS() int {
+	return viper.GetInt(setting.ENVKubeClientQPS)
+}
+
+func KubeClientBurst() int {
+	return viper.GetInt(setting.ENVKubeClientBurst)
+}
+
 func KubeInformerIdleTimeoutMinutes() int {
 	return viper.GetInt(setting.ENVKubeInformerIdleTimeout)
 }

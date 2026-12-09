@@ -63,6 +63,8 @@ const (
 	defaultInformerIdleTimeout = 72 * time.Hour
 	informerReaperInterval     = 5 * time.Minute
 	informerSyncTimeout        = 10 * time.Second
+	defaultKubeClientQPS       = 50
+	defaultKubeClientBurst     = 300
 )
 
 type informerEntry struct {
@@ -131,7 +133,7 @@ func (cm *KubeClientManager) GetKubernetesClientSet(clusterID string) (*kubernet
 		if err != nil {
 			return nil, err
 		}
-		disableKeepAlive(cfg)
+		configureRestConfig(cfg)
 		cli, err := kubernetes.NewForConfig(cfg)
 		if err == nil {
 			cm.kubernetesClientSetMap.Store(clusterID, cli)
@@ -165,7 +167,7 @@ func (cm *KubeClientManager) GetKubernetesClientSet(clusterID string) (*kubernet
 		return nil, fmt.Errorf("failed to create kubeclient: unknown cluster type: %s", clusterInfo.Type)
 	}
 
-	disableKeepAlive(cfg)
+	configureRestConfig(cfg)
 	cli, err := kubernetes.NewForConfig(cfg)
 	if err == nil {
 		cm.kubernetesClientSetMap.Store(clusterID, cli)
@@ -187,7 +189,7 @@ func (cm *KubeClientManager) GetKruiseClient(clusterID string) (kruiseclientset.
 		if err != nil {
 			return nil, err
 		}
-		disableKeepAlive(cfg)
+		configureRestConfig(cfg)
 		cli, err := kruiseclientset.NewForConfig(cfg)
 		if err == nil {
 			cm.kruiseClientMap.Store(clusterID, cli)
@@ -220,7 +222,7 @@ func (cm *KubeClientManager) GetKruiseClient(clusterID string) (kruiseclientset.
 		return nil, fmt.Errorf("failed to create kruise client: unknown cluster type: %s", clusterInfo.Type)
 	}
 
-	disableKeepAlive(cfg)
+	configureRestConfig(cfg)
 	cli, err := kruiseclientset.NewForConfig(cfg)
 	if err == nil {
 		cm.kruiseClientMap.Store(clusterID, cli)
@@ -242,7 +244,7 @@ func (cm *KubeClientManager) GetKubernetesMetricsClient(clusterID string) (*metr
 		if err != nil {
 			return nil, err
 		}
-		disableKeepAlive(cfg)
+		configureRestConfig(cfg)
 		cli, err := metricsV1Beta1.NewForConfig(cfg)
 		if err == nil {
 			cm.metricsClientMap.Store(clusterID, cli)
@@ -276,7 +278,7 @@ func (cm *KubeClientManager) GetKubernetesMetricsClient(clusterID string) (*metr
 		return nil, fmt.Errorf("failed to create kubeclient: unknown cluster type: %s", clusterInfo.Type)
 	}
 
-	disableKeepAlive(cfg)
+	configureRestConfig(cfg)
 	cli, err := metricsV1Beta1.NewForConfig(cfg)
 	if err == nil {
 		cm.metricsClientMap.Store(clusterID, cli)
@@ -298,7 +300,7 @@ func (cm *KubeClientManager) GetIstioClientSet(clusterID string) (*istioClient.C
 		if err != nil {
 			return nil, err
 		}
-		disableKeepAlive(cfg)
+		configureRestConfig(cfg)
 		cli, err := istioClient.NewForConfig(cfg)
 		if err == nil {
 			cm.istioClientSetMap.Store(clusterID, cli)
@@ -332,7 +334,7 @@ func (cm *KubeClientManager) GetIstioClientSet(clusterID string) (*istioClient.C
 		return nil, fmt.Errorf("failed to create kubeclient: unknown cluster type: %s", clusterInfo.Type)
 	}
 
-	disableKeepAlive(cfg)
+	configureRestConfig(cfg)
 	cli, err := istioClient.NewForConfig(cfg)
 	if err == nil {
 		cm.istioClientSetMap.Store(clusterID, cli)
@@ -516,7 +518,7 @@ func (cm *KubeClientManager) GetSPDYExecutor(clusterID string, URL *url.URL) (re
 		return nil, err
 	}
 
-	disableKeepAlive(cfg)
+	configureRestConfig(cfg)
 	return remotecommand.NewSPDYExecutor(cfg, http.MethodPost, URL)
 }
 
@@ -529,7 +531,7 @@ func (cm *KubeClientManager) GetRestConfig(clusterID string) (*rest.Config, erro
 		if err != nil {
 			return nil, err
 		}
-		disableKeepAlive(cfg)
+		configureRestConfig(cfg)
 		return cfg, nil
 	}
 
@@ -555,7 +557,7 @@ func (cm *KubeClientManager) GetRestConfig(clusterID string) (*rest.Config, erro
 		return nil, fmt.Errorf("failed to create kubeclient: unknown cluster type: %s", clusterInfo.Type)
 	}
 
-	disableKeepAlive(cfg)
+	configureRestConfig(cfg)
 	return cfg, err
 }
 
@@ -600,7 +602,7 @@ func (cm *KubeClientManager) getControllerRuntimeCluster(clusterID string) (cont
 
 	if clusterID == setting.LocalClusterID {
 		cfg := ctrl.GetConfigOrDie()
-		disableKeepAlive(cfg)
+		configureRestConfig(cfg)
 		controllerClient, err := createControllerRuntimeCluster(cfg)
 		if err == nil {
 			go func() {
@@ -642,7 +644,7 @@ func (cm *KubeClientManager) getControllerRuntimeCluster(clusterID string) (cont
 		return nil, fmt.Errorf("failed to create kubeclient: unknown cluster type: %s", clusterInfo.Type)
 	}
 
-	disableKeepAlive(cfg)
+	configureRestConfig(cfg)
 	controllerClient, err := createControllerRuntimeCluster(cfg)
 	if err == nil {
 		go func() {
@@ -783,6 +785,24 @@ func informerIdleTimeout() time.Duration {
 		return defaultInformerIdleTimeout
 	}
 	return time.Duration(minutes) * time.Minute
+}
+
+func configureRestConfig(cfg *rest.Config) {
+	if cfg == nil {
+		return
+	}
+	qps := config.KubeClientQPS()
+	if qps <= 0 {
+		qps = defaultKubeClientQPS
+	}
+	burst := config.KubeClientBurst()
+	if burst <= 0 {
+		burst = defaultKubeClientBurst
+	}
+	cfg.QPS = float32(qps)
+	cfg.Burst = burst
+	cfg.RateLimiter = nil
+	disableKeepAlive(cfg)
 }
 
 // disableKeepAlive configures REST config to not keep connections alive

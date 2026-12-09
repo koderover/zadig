@@ -50,6 +50,8 @@ const (
 	ENVPodIP                      = "BE_POD_IP"
 	ENVNamespace                  = "BE_POD_NAMESPACE"
 	ENVDisableKubeClientKeepAlive = "DISABLE_KUBE_CLIENT_KEEP_ALIVE"
+	ENVKubeClientQPS              = "KUBE_CLIENT_QPS"
+	ENVKubeClientBurst            = "KUBE_CLIENT_BURST"
 	ENVKubeInformerIdleTimeout    = "KUBE_INFORMER_IDLE_TIMEOUT_MINUTES"
 
 	// Hubserver
