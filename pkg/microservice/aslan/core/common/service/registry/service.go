@@ -41,8 +41,8 @@ import (
 	"github.com/distribution/reference"
 	"github.com/docker/distribution"
 	// Register multi-platform and OCI manifest media types for registry content negotiation.
-	_ "github.com/docker/distribution/manifest/manifestlist"
-	_ "github.com/docker/distribution/manifest/ocischema"
+	"github.com/docker/distribution/manifest/manifestlist"
+	"github.com/docker/distribution/manifest/ocischema"
 	"github.com/docker/distribution/manifest/schema2"
 	"github.com/docker/distribution/registry/api/errcode"
 	v2 "github.com/docker/distribution/registry/api/v2"
@@ -186,7 +186,10 @@ func (s *v2RegistryService) createClient(ep Endpoint, logger *zap.SugaredLogger)
 	tlsConfig := &tls.Config{}
 
 	if s.EnableHTTPS && s.CustomCert != "" {
-		caCertPool := x509.NewCertPool()
+		caCertPool, err := x509.SystemCertPool()
+		if err != nil || caCertPool == nil {
+			caCertPool = x509.NewCertPool()
+		}
 		caCertPool.AppendCertsFromPEM([]byte(s.CustomCert))
 		tlsConfig.RootCAs = caCertPool
 	} else if !s.EnableHTTPS {
@@ -315,6 +318,12 @@ type containerInfo struct {
 	DockerVersion string        `json:"docker_version"`
 }
 
+const (
+	dockerContainerConfigMediaType = "application/vnd.docker.container.image.v1+json"
+	ociContainerConfigMediaType    = "application/vnd.oci.image.config.v1+json"
+	maxManifestListDepth           = 2
+)
+
 func (c *authClient) getImageInfo(repoName, tag string) (ci *containerInfo, err error) {
 	repo, err := c.getRepository(repoName)
 	if err != nil {
@@ -333,37 +342,110 @@ func (c *authClient) getImageInfo(repoName, tag string) (ci *containerInfo, err 
 		return
 	}
 
-	// 只支持schema2
-	v2, ok := m.(*schema2.DeserializedManifest)
-	if !ok {
-		err = errors.New("got non v2 manifest")
-		return
+	return c.extractContainerInfo(repo, manifestService, m, sha, 0)
+}
+
+func (c *authClient) extractContainerInfo(repo distribution.Repository, manifestService distribution.ManifestService, m distribution.Manifest, topDigest digest.Digest, depth int) (*containerInfo, error) {
+	switch typed := m.(type) {
+	case *schema2.DeserializedManifest:
+		return c.fetchContainerInfoFromConfig(repo, typed.Config, typed.Manifest.Layers, typed.References(), topDigest)
+	case *ocischema.DeserializedManifest:
+		return c.fetchContainerInfoFromConfig(repo, typed.Config, typed.Manifest.Layers, typed.References(), topDigest)
+	case *manifestlist.DeserializedManifestList:
+		if depth >= maxManifestListDepth {
+			return nil, errors.New("manifest list nesting depth exceeded")
+		}
+		candidates := orderManifestListCandidates(typed.Manifests)
+		if len(candidates) == 0 {
+			return nil, errors.New("empty manifest list")
+		}
+		var lastErr error
+		for _, desc := range candidates {
+			subManifest, err := manifestService.Get(c.ctx, desc.Digest)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			ci, err := c.extractContainerInfo(repo, manifestService, subManifest, topDigest, depth+1)
+			if err == nil {
+				return ci, nil
+			}
+			lastErr = err
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, errors.New("no valid manifest found in manifest list")
+	default:
+		return nil, fmt.Errorf("unsupported manifest type %T", m)
 	}
+}
 
-	for _, ref := range m.References() {
-		if ref.MediaType == "application/vnd.docker.container.image.v1+json" {
-			blobService := repo.Blobs(c.ctx)
-			var data []byte
-			data, err = blobService.Get(c.ctx, ref.Digest)
-			if err != nil {
-				return
+func (c *authClient) fetchContainerInfoFromConfig(repo distribution.Repository, configDesc distribution.Descriptor, layers []distribution.Descriptor, refs []distribution.Descriptor, topDigest digest.Digest) (*containerInfo, error) {
+	var configDigest digest.Digest
+	if configDesc.Digest != "" && (configDesc.MediaType == dockerContainerConfigMediaType || configDesc.MediaType == ociContainerConfigMediaType) {
+		configDigest = configDesc.Digest
+	} else {
+		for _, ref := range refs {
+			if ref.MediaType == dockerContainerConfigMediaType || ref.MediaType == ociContainerConfigMediaType {
+				configDigest = ref.Digest
+				break
 			}
-			err = json.Unmarshal(data, &ci)
-			if err != nil {
-				return
-			}
-
-			ci.Digest = sha
-
-			for _, layer := range v2.Manifest.Layers {
-				ci.Size += layer.Size
-			}
-			return
 		}
 	}
+	if configDigest == "" {
+		return nil, errors.New("no container info found")
+	}
 
-	err = errors.New("no container info found")
-	return
+	blobService := repo.Blobs(c.ctx)
+	data, err := blobService.Get(c.ctx, configDigest)
+	if err != nil {
+		return nil, err
+	}
+
+	var ci *containerInfo
+	if err = json.Unmarshal(data, &ci); err != nil {
+		return nil, err
+	}
+	if ci == nil {
+		return nil, errors.New("empty container info")
+	}
+
+	ci.Digest = topDigest
+	for _, layer := range layers {
+		ci.Size += layer.Size
+	}
+	return ci, nil
+}
+
+func orderManifestListCandidates(manifests []manifestlist.ManifestDescriptor) []manifestlist.ManifestDescriptor {
+	var preferred, standard, fallback []manifestlist.ManifestDescriptor
+	for _, desc := range manifests {
+		if desc.Digest == "" {
+			continue
+		}
+		if desc.Annotations["vnd.docker.reference.type"] == "attestation-manifest" {
+			continue
+		}
+		if desc.Platform.OS == "unknown" || desc.Platform.Architecture == "unknown" {
+			fallback = append(fallback, desc)
+			continue
+		}
+		if desc.Platform.OS == "linux" && desc.Platform.Architecture == "amd64" {
+			preferred = append(preferred, desc)
+			continue
+		}
+		if desc.Platform.OS != "" || desc.Platform.Architecture != "" {
+			standard = append(standard, desc)
+			continue
+		}
+		fallback = append(fallback, desc)
+	}
+	candidates := make([]manifestlist.ManifestDescriptor, 0, len(preferred)+len(standard)+len(fallback))
+	candidates = append(candidates, preferred...)
+	candidates = append(candidates, standard...)
+	candidates = append(candidates, fallback...)
+	return candidates
 }
 
 func (c *authClient) validateRegistry() (err error) {
