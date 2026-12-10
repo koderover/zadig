@@ -17,9 +17,9 @@ limitations under the License.
 package service
 
 import (
+	"context"
 	"encoding/xml"
 	"fmt"
-	"io/ioutil"
 	"math"
 	"os"
 	"path/filepath"
@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jinzhu/now"
+	"go.mongodb.org/mongo-driver/bson"
 	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
@@ -37,12 +38,106 @@ import (
 	s3service "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/s3"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/mongodb"
+	"github.com/koderover/zadig/v2/pkg/tool/cache"
 	s3tool "github.com/koderover/zadig/v2/pkg/tool/s3"
 	"github.com/koderover/zadig/v2/pkg/types/step"
 	"github.com/koderover/zadig/v2/pkg/util"
 )
 
+const initTestStatLockKey = "InitTestStatLock"
+
+var testStatTaskProjection = bson.M{
+	"_id":                    0,
+	"create_time":            1,
+	"is_debug":               1,
+	"stages.jobs.type":       1,
+	"stages.jobs.status":     1,
+	"stages.jobs.start_time": 1,
+	"stages.jobs.end_time":   1,
+	"stages.jobs.spec.steps": 1,
+}
+
+type testStatDayAccumulator struct {
+	totalSuccess     int
+	totalFailure     int
+	totalTimeout     int
+	totalDuration    int64
+	totalDeployCount int
+	totalTestCount   int
+	totalTestCase    int
+}
+
+type testReportFetcher func(objectKey string) (*commonmodels.TestReport, error)
+
+func (a *testStatDayAccumulator) addTask(taskP *commonmodels.WorkflowTask, fetchReport testReportFetcher, log *zap.SugaredLogger) {
+	if taskP == nil || taskP.IsDebug {
+		return
+	}
+	for _, stage := range taskP.Stages {
+		if stage == nil {
+			continue
+		}
+		for _, job := range stage.Jobs {
+			if job == nil {
+				continue
+			}
+			switch job.JobType {
+			case string(config.JobZadigTesting):
+				switch job.Status {
+				case config.StatusPassed:
+					a.totalSuccess++
+				case config.StatusFailed:
+					a.totalFailure++
+				case config.StatusTimeout:
+					a.totalTimeout++
+				default:
+					continue
+				}
+				a.totalDuration += job.EndTime - job.StartTime
+				a.totalTestCount++
+				jobTaskSpec := &commonmodels.JobTaskFreestyleSpec{}
+				if err := commonmodels.IToi(job.Spec, jobTaskSpec); err != nil {
+					continue
+				}
+				var stepTask *commonmodels.StepTask
+				for _, s := range jobTaskSpec.Steps {
+					if s == nil || s.Name != config.TestJobJunitReportStepName || s.StepType != config.StepJunitReport {
+						continue
+					}
+					stepTask = s
+				}
+				if stepTask == nil {
+					continue
+				}
+				stepSpec := &step.StepJunitReportSpec{}
+				if err := commonmodels.IToi(stepTask.Spec, stepSpec); err != nil {
+					log.Errorf("unmashal step spec error: %v", err)
+					continue
+				}
+				objectKey := filepath.Join(stepSpec.S3DestDir, stepSpec.FileName)
+				if fetchReport != nil {
+					testReport, err := fetchReport(objectKey)
+					if err != nil {
+						log.Error(err)
+					} else if testReport != nil && testReport.FunctionTestSuite != nil {
+						a.totalTestCase += testReport.FunctionTestSuite.Tests
+					}
+				}
+			case string(config.JobZadigDeploy):
+				a.totalDeployCount++
+			}
+		}
+	}
+}
+
 func InitTestStat(log *zap.SugaredLogger) error {
+	lock := cache.NewRedisLockWithExpiry(initTestStatLockKey, 30*time.Minute)
+	if err := lock.TryLock(); err != nil {
+		log.Infof("initTestStat is already running, skip duplicate trigger")
+		return nil
+	}
+	defer lock.Unlock()
+
 	count, err := mongodb.NewTestStatColl().FindCount()
 	if err != nil {
 		log.Errorf("testStat FindCount err:%v", err)
@@ -65,13 +160,9 @@ func InitTestStat(log *zap.SugaredLogger) error {
 			return fmt.Errorf("list workkflow deploy stat err: %v", err)
 		}
 		for _, testStat := range testStats {
-			err := mongodb.NewTestStatColl().Create(testStat)
-			if err != nil { //插入失败就更新
-				err = mongodb.NewTestStatColl().Update(testStat)
-				if err != nil {
-					log.Errorf("TestStat Update err:%v", err)
-					continue
-				}
+			if err := mongodb.NewTestStatColl().Update(testStat); err != nil {
+				log.Errorf("TestStat Update err:%v", err)
+				continue
 			}
 		}
 	}
@@ -79,129 +170,138 @@ func InitTestStat(log *zap.SugaredLogger) error {
 }
 
 func GetTestStatByProdutName(productName string, startTimestamp int64, log *zap.SugaredLogger) ([]*models.TestStat, error) {
-	testStats := []*models.TestStat{}
-	taskDateMap, err := getTaskDateMap(productName, startTimestamp)
+	ctx := context.Background()
+	v4Option := &commonmongodb.ListWorkflowTaskV4Option{
+		ProjectName:  productName,
+		CreateTime:   startTimestamp,
+		ExcludeDebug: true,
+		Projection:   testStatTaskProjection,
+		BatchSize:    statCursorBatchSize,
+	}
+	v4Cursor, err := commonmongodb.NewworkflowTaskv4Coll().ListByCursor(v4Option)
 	if err != nil {
-		return testStats, err
+		return nil, fmt.Errorf("workflow v4 list err:%v", err)
 	}
+	defer v4Cursor.Close(ctx)
 
-	taskDateKeys := make([]string, 0, len(taskDateMap))
-	for taskDateMapKey := range taskDateMap {
-		taskDateKeys = append(taskDateKeys, taskDateMapKey)
-	}
-	sort.Strings(taskDateKeys)
-	for _, taskDate := range taskDateKeys {
-		var (
-			totalSuccess     = 0
-			totalFailure     = 0
-			totalTimeout     = 0
-			totalDuration    int64
-			totalDeployCount = 0
-			totalTestCount   = 0
-			totalTestCase    = 0
-		)
-		//循环task任务获取需要的数据
-		for _, taskPreview := range taskDateMap[taskDate] {
-			switch taskP := taskPreview.(type) {
-			case *commonmodels.WorkflowTask:
-				stages := taskP.Stages
-				for _, stage := range stages {
-					for _, job := range stage.Jobs {
-						switch job.JobType {
-						case string(config.JobZadigTesting):
-							if job.Status == config.StatusPassed {
-								totalSuccess++
-							} else if job.Status == config.StatusFailed {
-								totalFailure++
-							} else if job.Status == config.StatusTimeout {
-								totalTimeout++
-							} else {
-								continue
-							}
-							totalDuration += job.EndTime - job.StartTime
-							totalTestCount++
-							jobTaskSpec := &commonmodels.JobTaskFreestyleSpec{}
-							if err := commonmodels.IToi(job.Spec, jobTaskSpec); err != nil {
-								continue
-							}
-							var stepTask *commonmodels.StepTask
-							for _, step := range jobTaskSpec.Steps {
-								if step.Name != config.TestJobJunitReportStepName {
-									continue
-								}
-								if step.StepType != config.StepJunitReport {
-									continue
-								}
-								stepTask = step
-							}
-							if stepTask == nil {
-								continue
-							}
-							stepSpec := &step.StepJunitReportSpec{}
-							if err := commonmodels.IToi(stepTask.Spec, stepSpec); err != nil {
-								log.Errorf("unmashal step spec error: %v", err)
-								continue
-							}
-							objectKey := filepath.Join(stepSpec.S3DestDir, stepSpec.FileName)
-							testReport, err := getTestReportFromDefaultS3(objectKey)
-							if err != nil {
-								log.Error(err)
-							} else {
-								if testReport != nil && testReport.FunctionTestSuite != nil {
-									totalTestCase += testReport.FunctionTestSuite.Tests
-								}
-							}
-						case string(config.JobZadigDeploy):
-							totalDeployCount++
-						}
-					}
-				}
+	var (
+		s3InitDone       bool
+		defaultS3Storage *s3service.S3
+		defaultS3Client  *s3tool.Client
+		defaultS3InitErr error
+	)
+	fetchReport := func(objectKey string) (*commonmodels.TestReport, error) {
+		if !s3InitDone {
+			s3InitDone = true
+			defaultS3Storage, defaultS3InitErr = s3service.FindDefaultS3()
+			if defaultS3InitErr == nil && defaultS3Storage != nil {
+				defaultS3Client, defaultS3InitErr = s3tool.NewClient(
+					defaultS3Storage.Endpoint,
+					defaultS3Storage.Ak,
+					defaultS3Storage.Sk,
+					defaultS3Storage.Region,
+					defaultS3Storage.Insecure,
+					defaultS3Storage.Provider,
+				)
 			}
 		}
+		if defaultS3InitErr != nil {
+			return nil, fmt.Errorf("failed to create s3 client for download, error: %s", defaultS3InitErr)
+		}
+		if defaultS3Storage == nil || defaultS3Client == nil {
+			return nil, fmt.Errorf("default s3 storage is not configured")
+		}
+		return getTestReportFromS3Client(defaultS3Client, defaultS3Storage.Bucket, objectKey)
+	}
 
-		testStat := new(models.TestStat)
-		testStat.ProductName = productName
-		testStat.TotalSuccess = totalSuccess
-		testStat.TotalFailure = totalFailure
-		testStat.TotalTimeout = totalTimeout
-		testStat.TotalDuration = totalDuration
-		testStat.TotalTestCount = totalTestCount
-		testStat.TotalDeployCount = totalDeployCount
-		testStat.TotalTestCase = totalTestCase
-		testStat.Date = taskDate
+	dayAccMap := make(map[string]*testStatDayAccumulator)
+	for v4Cursor.Next(ctx) {
+		var workflowTask commonmodels.WorkflowTask
+		if err := v4Cursor.Decode(&workflowTask); err != nil {
+			return nil, fmt.Errorf("decode workflow v4 task err:%v", err)
+		}
+		if workflowTask.IsDebug {
+			continue
+		}
+		date := time.Unix(workflowTask.CreateTime, 0).Format(config.Date)
+		acc, ok := dayAccMap[date]
+		if !ok {
+			acc = &testStatDayAccumulator{}
+			dayAccMap[date] = acc
+		}
+		acc.addTask(&workflowTask, fetchReport, log)
+	}
+	if err := v4Cursor.Err(); err != nil {
+		return nil, fmt.Errorf("iterate workflow v4 cursor err:%v", err)
+	}
+
+	nowTime := time.Now()
+	if len(dayAccMap) == 0 {
+		yesterday := nowTime.AddDate(0, 0, -1).In(time.Local).Format(config.Date)
+		dayAccMap[yesterday] = &testStatDayAccumulator{}
+	}
+
+	taskDateKeys := make([]string, 0, len(dayAccMap))
+	for taskDate := range dayAccMap {
+		taskDateKeys = append(taskDateKeys, taskDate)
+	}
+	sort.Strings(taskDateKeys)
+
+	testStats := make([]*models.TestStat, 0, len(taskDateKeys))
+	for _, taskDate := range taskDateKeys {
+		acc := dayAccMap[taskDate]
+		testStat := &models.TestStat{
+			ProductName:      productName,
+			TotalSuccess:     acc.totalSuccess,
+			TotalFailure:     acc.totalFailure,
+			TotalTimeout:     acc.totalTimeout,
+			TotalDuration:    acc.totalDuration,
+			TotalTestCount:   acc.totalTestCount,
+			TotalDeployCount: acc.totalDeployCount,
+			TotalTestCase:    acc.totalTestCase,
+			Date:             taskDate,
+			UpdateTime:       nowTime.Unix(),
+		}
 		tt, _ := time.ParseInLocation(config.Date, taskDate, time.Local)
 		testStat.CreateTime = tt.Unix()
-		testStat.UpdateTime = time.Now().Unix()
 		testStats = append(testStats, testStat)
 	}
 	return testStats, nil
 }
 
 func getTestReportFromDefaultS3(objectKey string) (*commonmodels.TestReport, error) {
+	defaultS3Storage, err := s3service.FindDefaultS3()
+	if err != nil {
+		return new(commonmodels.TestReport), fmt.Errorf("failed to find default s3, error: %s", err)
+	}
+	client, err := s3tool.NewClient(defaultS3Storage.Endpoint, defaultS3Storage.Ak, defaultS3Storage.Sk, defaultS3Storage.Region, defaultS3Storage.Insecure, defaultS3Storage.Provider)
+	if err != nil {
+		return new(commonmodels.TestReport), fmt.Errorf("failed to create s3 client for download, error: %s", err)
+	}
+	return getTestReportFromS3Client(client, defaultS3Storage.Bucket, objectKey)
+}
+
+func getTestReportFromS3Client(client *s3tool.Client, bucket, objectKey string) (*commonmodels.TestReport, error) {
 	testReport := new(commonmodels.TestReport)
-	defaultS3Storage, _ := s3service.FindDefaultS3()
 	filename, err := util.GenerateTmpFile()
+	if err != nil {
+		return testReport, fmt.Errorf("failed to genarate tmp file, err: %s", err)
+	}
 	defer func() {
 		_ = os.Remove(filename)
 	}()
 
-	if err != nil {
-		return testReport, fmt.Errorf("failed to genarate tmp file, err: %s", err)
-	}
-
-	client, err := s3tool.NewClient(defaultS3Storage.Endpoint, defaultS3Storage.Ak, defaultS3Storage.Sk, defaultS3Storage.Region, defaultS3Storage.Insecure, defaultS3Storage.Provider)
-	if err != nil {
-		return testReport, fmt.Errorf("failed to create s3 client for download, error: %s", err)
-	}
-	if err = client.Download(defaultS3Storage.Bucket, objectKey, filename); err != nil {
+	if err = client.Download(bucket, objectKey, filename); err != nil {
 		return testReport, fmt.Errorf("s3Service download err:%s", err)
 	}
 
-	b, err := ioutil.ReadFile(filename)
+	f, err := os.Open(filename)
 	if err != nil {
 		return testReport, fmt.Errorf("InitTestStat get local test result file error: %v", err)
 	}
-	if err := xml.Unmarshal(b, &testReport.FunctionTestSuite); err != nil {
+	defer f.Close()
+
+	if err := xml.NewDecoder(f).Decode(&testReport.FunctionTestSuite); err != nil {
 		return testReport, fmt.Errorf("unmarshal it report xml error: %v", err)
 	}
 	return testReport, nil

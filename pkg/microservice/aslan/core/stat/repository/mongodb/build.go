@@ -111,7 +111,7 @@ func (c *BuildStatColl) Update(args *models.BuildStat) error {
 
 	query := bson.M{"date": args.Date, "product_name": args.ProductName}
 	update := bson.M{"$set": args}
-	_, err := c.UpdateOne(context.TODO(), query, update)
+	_, err := c.UpdateOne(context.TODO(), query, update, options.Update().SetUpsert(true))
 	return err
 }
 

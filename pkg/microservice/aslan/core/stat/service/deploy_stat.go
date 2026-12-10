@@ -17,18 +17,30 @@ limitations under the License.
 package service
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"time"
 
+	"go.mongodb.org/mongo-driver/bson"
 	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	commonmongodb "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	templaterepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/template"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/mongodb"
 )
+
+var deployStatTaskProjection = bson.M{
+	"_id":                           0,
+	"create_time":                   1,
+	"is_debug":                      1,
+	"stages.jobs.type":              1,
+	"stages.jobs.status":            1,
+	"stages.jobs.spec.service_name": 1,
+}
 
 type serviceInfo struct {
 	ServiceName   string
@@ -40,6 +52,65 @@ type serviceTotalInfo struct {
 	ServiceName        string
 	DeployTotal        int
 	DeployTotalFailure int
+}
+
+type deployStatDayAccumulator struct {
+	totalTaskSuccess   int
+	totalTaskFailure   int
+	totalDeploySuccess int
+	totalDeployFailure int
+	serviceStats       map[string]*serviceTotalInfo
+}
+
+func (a *deployStatDayAccumulator) addTask(taskP *commonmodels.WorkflowTask) {
+	if taskP == nil || taskP.IsDebug {
+		return
+	}
+	if a.serviceStats == nil {
+		a.serviceStats = make(map[string]*serviceTotalInfo)
+	}
+	for _, stage := range taskP.Stages {
+		if stage == nil {
+			continue
+		}
+		for _, job := range stage.Jobs {
+			if job == nil {
+				continue
+			}
+			var serviceName string
+			switch job.JobType {
+			case string(config.JobZadigDeploy):
+				jobTaskSpec := &commonmodels.JobTaskDeploySpec{}
+				if err := commonmodels.IToi(job.Spec, jobTaskSpec); err != nil {
+					continue
+				}
+				serviceName = jobTaskSpec.ServiceName
+			case string(config.JobZadigHelmDeploy):
+				jobTaskSpec := &commonmodels.JobTaskHelmDeploySpec{}
+				if err := commonmodels.IToi(job.Spec, jobTaskSpec); err != nil {
+					continue
+				}
+				serviceName = jobTaskSpec.ServiceName
+			default:
+				continue
+			}
+
+			svcStat, ok := a.serviceStats[serviceName]
+			if !ok {
+				svcStat = &serviceTotalInfo{ServiceName: serviceName}
+				a.serviceStats[serviceName] = svcStat
+			}
+			switch job.Status {
+			case config.StatusPassed:
+				a.totalDeploySuccess++
+				svcStat.DeployTotal++
+			case config.StatusFailed:
+				a.totalDeployFailure++
+				svcStat.DeployTotal++
+				svcStat.DeployTotalFailure++
+			}
+		}
+	}
 }
 
 func InitDeployStat(log *zap.SugaredLogger) error {
@@ -65,13 +136,9 @@ func InitDeployStat(log *zap.SugaredLogger) error {
 			return fmt.Errorf("list workkflow deploy stat err: %v", err)
 		}
 		for _, deployStat := range deployStats {
-			err := mongodb.NewDeployStatColl().Create(deployStat)
-			if err != nil {
-				err = mongodb.NewDeployStatColl().Update(deployStat)
-				if err != nil {
-					log.Errorf("deployStat Update err:%v", err)
-					continue
-				}
+			if err := mongodb.NewDeployStatColl().Update(deployStat); err != nil {
+				log.Errorf("deployStat Update err:%v", err)
+				continue
 			}
 		}
 	}
@@ -79,111 +146,75 @@ func InitDeployStat(log *zap.SugaredLogger) error {
 }
 
 func GetDeployStatByProdutName(productName string, startTimestamp int64, log *zap.SugaredLogger) ([]*models.DeployStat, error) {
-	deployStats := []*models.DeployStat{}
-	taskDateMap, err := getTaskDateMap(productName, startTimestamp)
+	ctx := context.Background()
+	v4Option := &commonmongodb.ListWorkflowTaskV4Option{
+		ProjectName:  productName,
+		CreateTime:   startTimestamp,
+		ExcludeDebug: true,
+		Projection:   deployStatTaskProjection,
+		BatchSize:    statCursorBatchSize,
+	}
+	v4Cursor, err := commonmongodb.NewworkflowTaskv4Coll().ListByCursor(v4Option)
 	if err != nil {
-		return deployStats, err
+		return nil, fmt.Errorf("workflow v4 list err:%v", err)
+	}
+	defer v4Cursor.Close(ctx)
+
+	dayAccMap := make(map[string]*deployStatDayAccumulator)
+	for v4Cursor.Next(ctx) {
+		var workflowTask commonmodels.WorkflowTask
+		if err := v4Cursor.Decode(&workflowTask); err != nil {
+			return nil, fmt.Errorf("decode workflow v4 task err:%v", err)
+		}
+		if workflowTask.IsDebug {
+			continue
+		}
+		date := time.Unix(workflowTask.CreateTime, 0).Format(config.Date)
+		acc, ok := dayAccMap[date]
+		if !ok {
+			acc = &deployStatDayAccumulator{}
+			dayAccMap[date] = acc
+		}
+		acc.addTask(&workflowTask)
+	}
+	if err := v4Cursor.Err(); err != nil {
+		return nil, fmt.Errorf("iterate workflow v4 cursor err:%v", err)
 	}
 
-	taskDateKeys := make([]string, 0, len(taskDateMap))
-	for taskDateMapKey := range taskDateMap {
-		taskDateKeys = append(taskDateKeys, taskDateMapKey)
+	nowTime := time.Now()
+	if len(dayAccMap) == 0 {
+		yesterday := nowTime.AddDate(0, 0, -1).In(time.Local).Format(config.Date)
+		dayAccMap[yesterday] = &deployStatDayAccumulator{}
+	}
+
+	taskDateKeys := make([]string, 0, len(dayAccMap))
+	for taskDate := range dayAccMap {
+		taskDateKeys = append(taskDateKeys, taskDate)
 	}
 	sort.Strings(taskDateKeys)
 
+	deployStats := make([]*models.DeployStat, 0, len(taskDateKeys))
 	for _, taskDate := range taskDateKeys {
-		var (
-			totalTaskSuccess           = 0
-			totalTaskFailure           = 0
-			totalDeploySuccess         = 0
-			totalDeployFailure         = 0
-			deployServiceInfos         = make([]*serviceInfo, 0)
-			maxDeployFailureServiceMap = make(map[string][]*serviceInfo)
-			serviceInfoTotals          = make([]*serviceTotalInfo, 0)
-		)
-		//循环task任务获取需要的数据
-		for _, taskPreview := range taskDateMap[taskDate] {
-			switch taskP := taskPreview.(type) {
-			case *commonmodels.WorkflowTask:
-				stages := taskP.Stages
-				for _, stage := range stages {
-					for _, job := range stage.Jobs {
-						switch job.JobType {
-						case string(config.JobZadigDeploy):
-							jobTaskSpec := &commonmodels.JobTaskDeploySpec{}
-							if err := commonmodels.IToi(job.Spec, jobTaskSpec); err != nil {
-								continue
-							}
-							serviceInfo := new(serviceInfo)
-							serviceInfo.ServiceName = jobTaskSpec.ServiceName
-							if job.Status == config.StatusPassed {
-								totalDeploySuccess++
-								serviceInfo.DeploySuccess = 1
-							} else if job.Status == config.StatusFailed {
-								totalDeployFailure++
-								serviceInfo.DeployFailure = 1
-							} else {
-								continue
-							}
-							deployServiceInfos = append(deployServiceInfos, serviceInfo)
-						case string(config.JobZadigHelmDeploy):
-							jobTaskSpec := &commonmodels.JobTaskHelmDeploySpec{}
-							if err := commonmodels.IToi(job.Spec, jobTaskSpec); err != nil {
-								continue
-							}
-							serviceInfo := new(serviceInfo)
-							serviceInfo.ServiceName = jobTaskSpec.ServiceName
-							if job.Status == config.StatusPassed {
-								totalDeploySuccess++
-								serviceInfo.DeploySuccess = 1
-							} else if job.Status == config.StatusFailed {
-								totalDeployFailure++
-								serviceInfo.DeployFailure = 1
-							} else {
-								continue
-							}
-							deployServiceInfos = append(deployServiceInfos, serviceInfo)
-						}
-					}
-				}
+		acc := dayAccMap[taskDate]
+		serviceInfoTotals := make([]*serviceTotalInfo, 0, len(acc.serviceStats))
+		for _, info := range acc.serviceStats {
+			if info.DeployTotal == 0 && info.DeployTotalFailure == 0 {
+				continue
 			}
-		}
-		//以服务名称分组
-		for _, svcInfo := range deployServiceInfos {
-			if _, isExsit := maxDeployFailureServiceMap[svcInfo.ServiceName]; isExsit {
-				maxDeployFailureServiceMap[svcInfo.ServiceName] = append(maxDeployFailureServiceMap[svcInfo.ServiceName], svcInfo)
-			} else {
-				serviceInfos := make([]*serviceInfo, 0)
-				serviceInfos = append(serviceInfos, svcInfo)
-				maxDeployFailureServiceMap[svcInfo.ServiceName] = serviceInfos
-			}
-		}
-		//统计部署次数最高和失败最高的服务
-		for serviceName, serviceInfos := range maxDeployFailureServiceMap {
-			totalDeploy := 0
-			totalFailure := 0
-			for _, serviceInfo := range serviceInfos {
-				totalFailure += serviceInfo.DeployFailure
-				totalDeploy += totalFailure + serviceInfo.DeploySuccess
-			}
-			serviceTotalInfo := &serviceTotalInfo{
-				ServiceName:        serviceName,
-				DeployTotal:        totalDeploy,
-				DeployTotalFailure: totalFailure,
-			}
-			serviceInfoTotals = append(serviceInfoTotals, serviceTotalInfo)
+			serviceInfoTotals = append(serviceInfoTotals, info)
 		}
 
-		deployStat := new(models.DeployStat)
-		deployStat.ProductName = productName
-		deployStat.TotalTaskSuccess = totalTaskSuccess
-		deployStat.TotalTaskFailure = totalTaskFailure
-		deployStat.TotalDeploySuccess = totalDeploySuccess
-		deployStat.TotalDeployFailure = totalDeployFailure
-		deployStat.Date = taskDate
+		deployStat := &models.DeployStat{
+			ProductName:        productName,
+			TotalTaskSuccess:   acc.totalTaskSuccess,
+			TotalTaskFailure:   acc.totalTaskFailure,
+			TotalDeploySuccess: acc.totalDeploySuccess,
+			TotalDeployFailure: acc.totalDeployFailure,
+			Date:               taskDate,
+			UpdateTime:         nowTime.Unix(),
+		}
 		tt, _ := time.ParseInLocation(config.Date, taskDate, time.Local)
 		deployStat.CreateTime = tt.Unix()
-		deployStat.UpdateTime = time.Now().Unix()
 		if len(serviceInfoTotals) > 0 {
 			sort.SliceStable(serviceInfoTotals, func(i, j int) bool { return serviceInfoTotals[i].DeployTotal > serviceInfoTotals[j].DeployTotal })
 			deployStat.MaxDeployServiceNum = serviceInfoTotals[0].DeployTotal
@@ -195,12 +226,6 @@ func GetDeployStatByProdutName(productName string, startTimestamp int64, log *za
 			})
 			deployStat.MaxDeployFailureServiceNum = serviceInfoTotals[0].DeployTotalFailure
 			deployStat.MaxDeployFailureServiceName = serviceInfoTotals[0].ServiceName
-		} else {
-			deployStat.MaxDeployServiceNum = 0
-			deployStat.MaxDeployServiceFailureNum = 0
-			deployStat.MaxDeployServiceName = ""
-			deployStat.MaxDeployFailureServiceNum = 0
-			deployStat.MaxDeployFailureServiceName = ""
 		}
 		deployStats = append(deployStats, deployStat)
 	}

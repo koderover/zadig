@@ -152,6 +152,9 @@ type gitlabPushEventMatcherForWorkflowV4 struct {
 
 func (gpem *gitlabPushEventMatcherForWorkflowV4) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gpem.event
+	if isGitlabBranchDeletionPushEvent(ev) {
+		return false, nil
+	}
 	if !checkRepoNamespaceMatch(hookRepo, ev.Project.PathWithNamespace) {
 		return false, nil
 	}

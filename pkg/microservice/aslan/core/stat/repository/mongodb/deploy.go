@@ -142,7 +142,7 @@ func (c *DeployStatColl) Update(args *models.DeployStat) error {
 		"product_name": args.ProductName,
 	}
 	update := bson.M{"$set": args}
-	_, err := c.UpdateOne(context.TODO(), query, update)
+	_, err := c.UpdateOne(context.TODO(), query, update, options.Update().SetUpsert(true))
 	return err
 }
 

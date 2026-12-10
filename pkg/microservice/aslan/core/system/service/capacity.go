@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"time"
 
+	"go.mongodb.org/mongo-driver/bson"
+
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models/task"
@@ -29,10 +31,19 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/s3"
 	commonutil "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/util"
 	"github.com/koderover/zadig/v2/pkg/setting"
+	"github.com/koderover/zadig/v2/pkg/tool/cache"
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 	s3tool "github.com/koderover/zadig/v2/pkg/tool/s3"
 	"github.com/koderover/zadig/v2/pkg/util"
 )
+
+const systemCapacityGCLockKey = "SystemCapacityGCLock"
+
+var workflowTaskV4RetentionProjection = bson.M{
+	"_id":           1,
+	"workflow_name": 1,
+	"task_id":       1,
+}
 
 func UpdateSysCapStrategy(strategy *commonmodels.CapacityStrategy) error {
 	if err := validateStrategy(strategy); err != nil {
@@ -59,6 +70,13 @@ func GetCapacityStrategy(target commonmodels.CapacityTarget) (*commonmodels.Capa
 }
 
 func HandleSystemGC(dryRun bool) error {
+	lock := cache.NewRedisLockWithExpiry(systemCapacityGCLockKey, 60*time.Minute)
+	if err := lock.TryLock(); err != nil {
+		log.Infof("system capacity GC is already running, skip duplicate trigger")
+		return nil
+	}
+	defer lock.Unlock()
+
 	// Find the strategy
 	strategy, err := commonrepo.NewStrategyColl().GetByTarget(commonmodels.WorkflowTaskRetention)
 	if err != nil {
@@ -342,10 +360,23 @@ func handleWorkflowTaskRetentionCenter(strategy *commonmodels.CapacityStrategy, 
 	return errors.New("no valid strategy for workflow task retention")
 }
 
+func newDefaultS3Client() (*s3.S3, *s3tool.Client) {
+	s3Server, err := s3.FindDefaultS3()
+	if err != nil || s3Server == nil {
+		return nil, nil
+	}
+	s3client, err := s3tool.NewClient(s3Server.Endpoint, s3Server.Ak, s3Server.Sk, s3Server.Region, s3Server.Insecure, s3Server.Provider)
+	if err != nil {
+		log.Warnf("failed to create default s3 client for retention cleanup: %v", err)
+		return s3Server, nil
+	}
+	return s3Server, s3client
+}
+
 func handleWorkflowTaskRetention(dryRun bool, batch int, option *commonrepo.ListAllTaskOption) (int, error) {
-	s3Server, _ := s3.FindDefaultS3()
+	s3Server, s3client := newDefaultS3Client()
 	// Clean up in batches to prevent pressure of memory spike
-	var removeIds []string
+	totalCleaned := 0
 	for {
 		staleTasks, err := commonrepo.NewTaskColl().ListTasks(option)
 		if err != nil {
@@ -354,24 +385,16 @@ func handleWorkflowTaskRetention(dryRun bool, batch int, option *commonrepo.List
 		if len(staleTasks) == 0 {
 			break
 		}
-		ids := cleanStaleTasks(staleTasks, s3Server, dryRun)
-		if ids != nil {
-			removeIds = append(removeIds, ids...)
-		}
+		cleanStaleTasks(staleTasks, s3Server, s3client, dryRun)
+		totalCleaned += len(staleTasks)
 		if len(staleTasks) < batch { // last batch
 			break
 		}
 		option.Skip += batch
 	}
 
-	//if !dryRun {
-	//	if err := s.taskRepo.DeleteByIds(removeIds); err != nil {
-	//		return 0, err
-	//	}
-	//}
-
-	log.Infof("%d stale workflow tasks will be cleaned up, productName:%s, workflowName:%s, type:%s", len(removeIds), option.ProductName, option.PipelineName, option.Type)
-	return len(removeIds), nil
+	log.Infof("%d stale workflow tasks will be cleaned up, productName:%s, workflowName:%s, type:%s", totalCleaned, option.ProductName, option.PipelineName, option.Type)
+	return totalCleaned, nil
 }
 
 func archiveWorkflowTaskV4(workflowName string, remain, remainDays int) error {
@@ -390,9 +413,12 @@ func archiveWorkflowTaskV4(workflowName string, remain, remainDays int) error {
 }
 
 func handleWorkflowTaskV4Retention(dryRun bool, batch int, option *commonrepo.ListWorkflowTaskV4Option) (int, error) {
-	s3Server, _ := s3.FindDefaultS3()
+	s3Server, s3client := newDefaultS3Client()
+	if len(option.Projection) == 0 {
+		option.Projection = workflowTaskV4RetentionProjection
+	}
 	// Clean up in batches to prevent pressure of memory spike
-	var removeIds []string
+	totalCleaned := 0
 
 	for {
 		staleTasks, _, err := commonrepo.NewworkflowTaskv4Coll().List(option)
@@ -402,54 +428,38 @@ func handleWorkflowTaskV4Retention(dryRun bool, batch int, option *commonrepo.Li
 		if len(staleTasks) == 0 {
 			break
 		}
-		ids := cleanStaleTaskV4s(staleTasks, s3Server, dryRun)
-		if ids != nil {
-			removeIds = append(removeIds, ids...)
-		}
+		cleanStaleTaskV4s(staleTasks, s3Server, s3client, dryRun)
+		totalCleaned += len(staleTasks)
 		if len(staleTasks) < batch { // last batch
 			break
 		}
 		option.Skip += batch
 	}
 
-	log.Infof("%d stale workflow tasks will be cleaned up", len(removeIds))
-	return len(removeIds), nil
+	log.Infof("%d stale workflow tasks will be cleaned up", totalCleaned)
+	return totalCleaned, nil
 }
 
-//	func (s *Service) logInfo(format string, args ...interface{}) {
-//		s.logger.Infof("[%v]: %v", logTag, fmt.Sprintf(format, args...))
-//	}
-//
-// cleanStaleTasks will mark stale tasks as deleted, and remove their relevant S3 files.
-// returns:
-//
-//	[]bson.ObjectId, task ides to be marked as deleted
-func cleanStaleTasks(tasks []*task.Task, s3Server *s3.S3, dryRun bool) []string {
-	ids := make([]string, len(tasks))
+func cleanStaleTasks(tasks []*task.Task, s3Server *s3.S3, s3client *s3tool.Client, dryRun bool) {
+	if dryRun || s3Server == nil || s3client == nil || len(tasks) == 0 {
+		return
+	}
 	paths := make([]string, len(tasks))
 	for i, task := range tasks {
-		ids[i] = task.ID.Hex()
 		paths[i] = fmt.Sprintf("%s/%d/", task.PipelineName, task.TaskID)
 	}
-	s3client, err := s3tool.NewClient(s3Server.Endpoint, s3Server.Ak, s3Server.Sk, s3Server.Region, s3Server.Insecure, s3Server.Provider)
-	if err == nil {
-		go s3client.RemoveFiles(s3Server.Bucket, paths)
-	}
-	return ids
+	s3client.RemoveFiles(s3Server.Bucket, paths)
 }
 
-func cleanStaleTaskV4s(tasks []*commonmodels.WorkflowTask, s3Server *s3.S3, dryRun bool) []string {
-	ids := make([]string, len(tasks))
+func cleanStaleTaskV4s(tasks []*commonmodels.WorkflowTask, s3Server *s3.S3, s3client *s3tool.Client, dryRun bool) {
+	if dryRun || s3Server == nil || s3client == nil || len(tasks) == 0 {
+		return
+	}
 	paths := make([]string, len(tasks))
 	for i, task := range tasks {
-		ids[i] = task.ID.Hex()
 		paths[i] = fmt.Sprintf("%s/%d/", task.WorkflowName, task.TaskID)
 	}
-	s3client, err := s3tool.NewClient(s3Server.Endpoint, s3Server.Ak, s3Server.Sk, s3Server.Region, s3Server.Insecure, s3Server.Provider)
-	if err == nil {
-		go s3client.RemoveFiles(s3Server.Bucket, paths)
-	}
-	return ids
+	s3client.RemoveFiles(s3Server.Bucket, paths)
 }
 
 func validateStrategy(strategy *commonmodels.CapacityStrategy) error {

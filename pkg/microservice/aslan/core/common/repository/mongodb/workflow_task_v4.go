@@ -43,6 +43,9 @@ type ListWorkflowTaskV4Option struct {
 	Limit           int
 	Skip            int
 	IsSort          bool
+	ExcludeDebug    bool
+	Projection      bson.M
+	BatchSize       int32
 
 	LarkProjectKey      string
 	LarkWorkItemTypeKey string
@@ -178,11 +181,18 @@ func (c *WorkflowTaskv4Coll) List(opt *ListWorkflowTaskV4Option) ([]*models.Work
 		findOption.SetSkip(int64(opt.Skip))
 		findOption.SetLimit(int64(opt.Limit))
 	}
+	if len(opt.Projection) > 0 {
+		findOption.SetProjection(opt.Projection)
+	}
+	if opt.BatchSize > 0 {
+		findOption.SetBatchSize(opt.BatchSize)
+	}
 
 	cursor, err := c.Collection.Find(context.TODO(), query, findOption)
 	if err != nil {
 		return nil, 0, err
 	}
+	defer cursor.Close(context.TODO())
 	err = cursor.All(context.TODO(), &resp)
 	if err != nil {
 		return nil, 0, err
@@ -376,6 +386,9 @@ func (c *WorkflowTaskv4Coll) ListByCursor(opt *ListWorkflowTaskV4Option) (*mongo
 	}
 	query["is_archived"] = false
 	query["is_deleted"] = false
+	if opt.ExcludeDebug {
+		query["is_debug"] = bson.M{"$ne": true}
+	}
 	if opt.CreateTime > 0 {
 		comparison := "$gte"
 		if opt.BeforeCreatTime {
@@ -387,6 +400,12 @@ func (c *WorkflowTaskv4Coll) ListByCursor(opt *ListWorkflowTaskV4Option) (*mongo
 	opts := options.Find()
 	if opt.IsSort {
 		opts.SetSort(bson.D{{"create_time", -1}})
+	}
+	if len(opt.Projection) > 0 {
+		opts.SetProjection(opt.Projection)
+	}
+	if opt.BatchSize > 0 {
+		opts.SetBatchSize(opt.BatchSize)
 	}
 
 	return c.Collection.Find(context.TODO(), query, opts)

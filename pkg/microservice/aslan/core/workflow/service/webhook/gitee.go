@@ -75,6 +75,11 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 
 	switch event := event.(type) {
 	case *gitee.PushEvent:
+		if event.Deleted || (event.After != "" && strings.Trim(event.After, "0") == "") {
+			log.Infof("gitee webhook ignoring branch deletion push event: repo=%s ref=%s after=%s",
+				event.Repository.PathWithNamespace, event.Ref, event.After)
+			return nil
+		}
 		//add webhook user
 		if len(event.Commits) > 0 {
 			webhookUser := &commonmodels.WebHookUser{
