@@ -136,6 +136,11 @@ func ProcessGitlabHook(payload []byte, req *http.Request, requestID string, log 
 
 	switch event := event.(type) {
 	case *gitlab.PushEvent:
+		if isGitlabBranchDeletionPushEvent(event) {
+			log.Infof("gitlab webhook ignoring branch deletion push event: repo=%s ref=%s after=%s",
+				event.Project.PathWithNamespace, event.Ref, event.After)
+			return nil
+		}
 		pushEvent = event
 		pushEventStart := time.Now()
 		changeFiles := make([]string, 0)
@@ -146,22 +151,32 @@ func ProcessGitlabHook(payload []byte, req *http.Request, requestID string, log 
 		}
 		log.Infof("gitlab webhook collected %d changed files in %s", len(changeFiles), time.Since(pushEventStart))
 		pathWithNamespace := pushEvent.Project.PathWithNamespace
-		// trigger service template to re-sync from remote repo
-		serviceSyncStart := time.Now()
-		if err = updateServiceTemplateByPushEvent(pushEvent.Ref, changeFiles, pathWithNamespace, log); err != nil {
-			errorList = multierror.Append(errorList, err)
+		if len(changeFiles) > 0 {
+			// trigger service template to re-sync from remote repo
+			serviceSyncStart := time.Now()
+			if err = updateServiceTemplateByPushEvent(pushEvent.Ref, changeFiles, pathWithNamespace, log); err != nil {
+				errorList = multierror.Append(errorList, err)
+			}
+			log.Infof("gitlab webhook updateServiceTemplateByPushEvent cost %s", time.Since(serviceSyncStart))
+			valuesSyncStart := time.Now()
+			if err = updateServiceTemplateValuesByPushEvent(pushEvent.Ref, changeFiles, pathWithNamespace, log); err != nil {
+				errorList = multierror.Append(errorList, err)
+			}
+			log.Infof("gitlab webhook updateServiceTemplateValuesByPushEvent cost %s", time.Since(valuesSyncStart))
+		} else {
+			log.Infof("gitlab webhook skipping service template and values sync: no changed files for repo=%s ref=%s",
+				pathWithNamespace, pushEvent.Ref)
 		}
-		log.Infof("gitlab webhook updateServiceTemplateByPushEvent cost %s", time.Since(serviceSyncStart))
-		valuesSyncStart := time.Now()
-		if err = updateServiceTemplateValuesByPushEvent(pushEvent.Ref, changeFiles, pathWithNamespace, log); err != nil {
-			errorList = multierror.Append(errorList, err)
+		if len(changeFiles) > 0 || pushEvent.TotalCommitsCount > 0 {
+			yamlSyncStart := time.Now()
+			if err = updateYamlTemplateByGitlabPush(pushEvent.Ref, changeFiles, pathWithNamespace, log); err != nil {
+				errorList = multierror.Append(errorList, err)
+			}
+			log.Infof("gitlab webhook updateYamlTemplateByGitlabPush cost %s", time.Since(yamlSyncStart))
+		} else {
+			log.Infof("gitlab webhook skipping yaml template sync: no commits or changed files for repo=%s ref=%s",
+				pathWithNamespace, pushEvent.Ref)
 		}
-		log.Infof("gitlab webhook updateServiceTemplateValuesByPushEvent cost %s", time.Since(valuesSyncStart))
-		yamlSyncStart := time.Now()
-		if err = updateYamlTemplateByGitlabPush(pushEvent.Ref, changeFiles, pathWithNamespace, log); err != nil {
-			errorList = multierror.Append(errorList, err)
-		}
-		log.Infof("gitlab webhook updateYamlTemplateByGitlabPush cost %s", time.Since(yamlSyncStart))
 	case *gitlab.MergeEvent:
 		mergeEvent = event
 		if event.ObjectAttributes.Action == "close" || event.ObjectAttributes.Action == "merge" || event.ObjectAttributes.Action == "reopen" {
@@ -357,16 +372,20 @@ type RepositoryInfo struct {
 }
 
 func updateServiceTemplateByPushEvent(ref string, diffs []string, pathWithNamespace string, log *zap.SugaredLogger) error {
+	if len(diffs) == 0 {
+		return nil
+	}
 	log.Infof("EVENT: GITLAB WEBHOOK UPDATING SERVICE TEMPLATE")
 
+	_, repoName := splitNamespace(pathWithNamespace)
 	svcTmplsMap := map[bool][]*commonmodels.Service{}
-	serviceTmpls, err := GetGitlabTestingServiceTemplates()
+	serviceTmpls, err := getGitlabTestingServiceTemplatesByRepo(repoName)
 	if err != nil {
 		log.Errorf("Failed to get gitlab testing service templates, error: %v", err)
 		return err
 	}
 	svcTmplsMap[false] = serviceTmpls
-	productionServiceTmpls, err := GetGitlabProductionServiceTemplates()
+	productionServiceTmpls, err := getGitlabProductionServiceTemplatesByRepo(repoName)
 	if err != nil {
 		log.Errorf("Failed to get gitlab production service templates, error: %v", err)
 		return err
@@ -545,15 +564,25 @@ func SyncYamlTemplateFromGitlab(tmpl *commonmodels.YamlTemplate, log *zap.Sugare
 }
 
 func GetGitlabTestingServiceTemplates() ([]*commonmodels.Service, error) {
+	return getGitlabTestingServiceTemplatesByRepo("")
+}
+
+func getGitlabTestingServiceTemplatesByRepo(repoName string) ([]*commonmodels.Service, error) {
 	opt := &commonrepo.ServiceListOption{
-		Source: setting.SourceFromGitlab,
+		Source:   setting.SourceFromGitlab,
+		RepoName: repoName,
 	}
 	return commonrepo.NewServiceColl().ListMaxRevisions(opt)
 }
 
 func GetGitlabProductionServiceTemplates() ([]*commonmodels.Service, error) {
+	return getGitlabProductionServiceTemplatesByRepo("")
+}
+
+func getGitlabProductionServiceTemplatesByRepo(repoName string) ([]*commonmodels.Service, error) {
 	opt := &commonrepo.ServiceListOption{
-		Source: setting.SourceFromGitlab,
+		Source:   setting.SourceFromGitlab,
+		RepoName: repoName,
 	}
 	return commonrepo.NewProductionServiceColl().ListMaxRevisions(opt)
 }
@@ -649,6 +678,9 @@ func SyncServiceTemplateValuesFromGitlab(service *commonmodels.Service, log *zap
 }
 
 func updateServiceTemplateValuesByPushEvent(ref string, diffs []string, pathWithNamespace string, log *zap.SugaredLogger) error {
+	if len(diffs) == 0 {
+		return nil
+	}
 	log.Infof("EVENT: GITLAB WEBHOOK UPDATING SERVICE TEMPLATE VALUES")
 
 	svcTmplsMap := map[bool][]*commonmodels.Service{}
@@ -751,6 +783,13 @@ func shouldIgnoreGitlabMRWebhook(ev *gitlab.MergeEvent) bool {
 	ignored := ev.ObjectAttributes.OldRev == ""
 	log.Debugf("evaluate gitlab mr webhook ignore: iid=%d action=%s has_oldrev=%t ignored=%t", ev.ObjectAttributes.IID, ev.ObjectAttributes.Action, ev.ObjectAttributes.OldRev != "", ignored)
 	return ignored
+}
+
+func isGitlabBranchDeletionPushEvent(ev *gitlab.PushEvent) bool {
+	if ev == nil {
+		return false
+	}
+	return ev.After != "" && strings.Trim(ev.After, "0") == ""
 }
 
 func splitNamespace(path string) (string, string) {

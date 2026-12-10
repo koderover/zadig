@@ -308,6 +308,11 @@ func ProcessGithubWebHook(payload []byte, req *http.Request, requestID string, l
 			return nil
 		}
 	case *github.PushEvent:
+		if isGithubBranchDeletionPushEvent(et) {
+			log.Infof("github webhook ignoring branch deletion push event: repo=%s ref=%s after=%s",
+				et.GetRepo().GetFullName(), et.GetRef(), et.GetAfter())
+			return nil
+		}
 		// sync service template
 		if err = updateServiceTemplateByGithubPush(et, log); err != nil {
 			log.Errorf("updateServiceTemplateByGithubPush failed, error:%v", err)
@@ -364,7 +369,16 @@ func ProcessGithubWebHookForTest(payload []byte, req *http.Request, requestID st
 			log.Errorf("TriggerTestByGithubEvent error: %s", err)
 			return e.ErrGithubWebHook.AddErr(err)
 		}
-	case *github.PushEvent, *github.CreateEvent:
+	case *github.PushEvent:
+		if isGithubBranchDeletionPushEvent(et) {
+			log.Infof("github test webhook ignoring branch deletion push event: repo=%s ref=%s", et.GetRepo().GetFullName(), et.GetRef())
+			return nil
+		}
+		if err = TriggerTestByGithubEvent(et, string(payload), requestID, log); err != nil {
+			log.Errorf("TriggerTestByGithubEvent error: %s", err)
+			return e.ErrGithubWebHook.AddErr(err)
+		}
+	case *github.CreateEvent:
 		if err = TriggerTestByGithubEvent(et, string(payload), requestID, log); err != nil {
 			log.Errorf("TriggerTestByGithubEvent error: %s", err)
 			return e.ErrGithubWebHook.AddErr(err)
@@ -406,7 +420,16 @@ func ProcessGithubWebhookForScanning(payload []byte, req *http.Request, requestI
 			log.Errorf("TriggerScanningByGithubEvent error: %s", err)
 			return e.ErrGithubWebHook.AddErr(err)
 		}
-	case *github.PushEvent, *github.CreateEvent:
+	case *github.PushEvent:
+		if isGithubBranchDeletionPushEvent(et) {
+			log.Infof("github scanning webhook ignoring branch deletion push event: repo=%s ref=%s", et.GetRepo().GetFullName(), et.GetRef())
+			return nil
+		}
+		if err = TriggerScanningByGithubEvent(et, string(payload), requestID, log); err != nil {
+			log.Errorf("TriggerScanningByGithubEvent error: %s", err)
+			return e.ErrGithubWebHook.AddErr(err)
+		}
+	case *github.CreateEvent:
 		if err = TriggerScanningByGithubEvent(et, string(payload), requestID, log); err != nil {
 			log.Errorf("TriggerScanningByGithubEvent error: %s", err)
 			return e.ErrGithubWebHook.AddErr(err)
@@ -452,6 +475,10 @@ func ProcessGithubWebHookForWorkflowV4(payload []byte, req *http.Request, reques
 			return e.ErrGithubWebHook.AddErr(err)
 		}
 	case *github.PushEvent:
+		if isGithubBranchDeletionPushEvent(et) {
+			log.Infof("github workflowv4 webhook ignoring branch deletion push event: repo=%s ref=%s", et.GetRepo().GetFullName(), et.GetRef())
+			return nil
+		}
 		err = TriggerWorkflowV4ByGithubEvent(et, string(payload), baseURI, deliveryID, requestID, log)
 		if err != nil {
 			log.Infof("pushEventToPipelineTasks error: %v", err)
@@ -501,31 +528,46 @@ type AutoCancelOpt struct {
 	WorkflowName   string
 }
 
+func isGithubBranchDeletionPushEvent(ev *github.PushEvent) bool {
+	if ev == nil {
+		return false
+	}
+	after := ev.GetAfter()
+	return ev.GetDeleted() || (after != "" && strings.Trim(after, "0") == "")
+}
+
 func updateServiceTemplateByGithubPush(pushEvent *github.PushEvent, log *zap.SugaredLogger) error {
+	if isGithubBranchDeletionPushEvent(pushEvent) {
+		return nil
+	}
 	changeFiles := make([]string, 0)
 	for _, commit := range pushEvent.Commits {
 		changeFiles = append(changeFiles, commit.Added...)
 		changeFiles = append(changeFiles, commit.Removed...)
 		changeFiles = append(changeFiles, commit.Modified...)
 	}
+	if len(changeFiles) == 0 {
+		return nil
+	}
 
-	latestCommitID := *pushEvent.After
+	latestCommitID := pushEvent.GetAfter()
 	latestCommitMessage := ""
 	for _, commit := range pushEvent.Commits {
-		if *commit.ID == latestCommitID {
-			latestCommitMessage = *commit.Message
+		if commit.GetID() == latestCommitID {
+			latestCommitMessage = commit.GetMessage()
 			break
 		}
 	}
 
+	_, repoName := splitNamespace(pushEvent.GetRepo().GetFullName())
 	svcTmplsMap := map[bool][]*commonmodels.Service{}
-	serviceTmpls, err := GetGithubTestingServiceTemplates()
+	serviceTmpls, err := getGithubTestingServiceTemplatesByRepo(repoName)
 	if err != nil {
 		log.Errorf("Failed to get github testing service templates, error: %v", err)
 		return err
 	}
 	svcTmplsMap[false] = serviceTmpls
-	productionServiceTmpls, err := GetGithubProductionServiceTemplates()
+	productionServiceTmpls, err := getGithubProductionServiceTemplatesByRepo(repoName)
 	if err != nil {
 		log.Errorf("Failed to get github proudction service templates, error: %v", err)
 		return err
@@ -575,18 +617,24 @@ func updateServiceTemplateByGithubPush(pushEvent *github.PushEvent, log *zap.Sug
 }
 
 func updateServiceTemplateHelmValuesByGithubPush(pushEvent *github.PushEvent, log *zap.SugaredLogger) error {
+	if isGithubBranchDeletionPushEvent(pushEvent) {
+		return nil
+	}
 	changeFiles := make([]string, 0)
 	for _, commit := range pushEvent.Commits {
 		changeFiles = append(changeFiles, commit.Added...)
 		changeFiles = append(changeFiles, commit.Removed...)
 		changeFiles = append(changeFiles, commit.Modified...)
 	}
+	if len(changeFiles) == 0 {
+		return nil
+	}
 
-	latestCommitID := *pushEvent.After
+	latestCommitID := pushEvent.GetAfter()
 	latestCommitMessage := ""
 	for _, commit := range pushEvent.Commits {
-		if *commit.ID == latestCommitID {
-			latestCommitMessage = *commit.Message
+		if commit.GetID() == latestCommitID {
+			latestCommitMessage = commit.GetMessage()
 			break
 		}
 	}
@@ -675,15 +723,25 @@ func updateServiceTemplateHelmValuesByGithubPush(pushEvent *github.PushEvent, lo
 }
 
 func GetGithubTestingServiceTemplates() ([]*commonmodels.Service, error) {
+	return getGithubTestingServiceTemplatesByRepo("")
+}
+
+func getGithubTestingServiceTemplatesByRepo(repoName string) ([]*commonmodels.Service, error) {
 	opt := &commonrepo.ServiceListOption{
-		Source: setting.SourceFromGithub,
+		Source:   setting.SourceFromGithub,
+		RepoName: repoName,
 	}
 	return commonrepo.NewServiceColl().ListMaxRevisions(opt)
 }
 
 func GetGithubProductionServiceTemplates() ([]*commonmodels.Service, error) {
+	return getGithubProductionServiceTemplatesByRepo("")
+}
+
+func getGithubProductionServiceTemplatesByRepo(repoName string) ([]*commonmodels.Service, error) {
 	opt := &commonrepo.ServiceListOption{
-		Source: setting.SourceFromGithub,
+		Source:   setting.SourceFromGithub,
+		RepoName: repoName,
 	}
 	return commonrepo.NewProductionServiceColl().ListMaxRevisions(opt)
 }
