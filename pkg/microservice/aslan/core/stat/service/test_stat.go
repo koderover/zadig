@@ -160,13 +160,9 @@ func InitTestStat(log *zap.SugaredLogger) error {
 			return fmt.Errorf("list workkflow deploy stat err: %v", err)
 		}
 		for _, testStat := range testStats {
-			err := mongodb.NewTestStatColl().Create(testStat)
-			if err != nil { //插入失败就更新
-				err = mongodb.NewTestStatColl().Update(testStat)
-				if err != nil {
-					log.Errorf("TestStat Update err:%v", err)
-					continue
-				}
+			if err := mongodb.NewTestStatColl().Update(testStat); err != nil {
+				log.Errorf("TestStat Update err:%v", err)
+				continue
 			}
 		}
 	}

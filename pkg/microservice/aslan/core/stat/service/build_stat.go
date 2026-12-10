@@ -135,13 +135,9 @@ func GetAllPipelineTask(log *zap.SugaredLogger) error {
 			return fmt.Errorf("list workflow build stat err: %v", err)
 		}
 		for _, buildStat := range buildStats {
-			err := mongodb.NewBuildStatColl().Create(buildStat)
-			if err != nil { //插入失败就更新
-				err = mongodb.NewBuildStatColl().Update(buildStat)
-				if err != nil {
-					log.Errorf("BuildStat Update err:%v", err)
-					continue
-				}
+			if err := mongodb.NewBuildStatColl().Update(buildStat); err != nil {
+				log.Errorf("BuildStat Update err:%v", err)
+				continue
 			}
 		}
 	}

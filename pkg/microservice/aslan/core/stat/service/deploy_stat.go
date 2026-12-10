@@ -136,13 +136,9 @@ func InitDeployStat(log *zap.SugaredLogger) error {
 			return fmt.Errorf("list workkflow deploy stat err: %v", err)
 		}
 		for _, deployStat := range deployStats {
-			err := mongodb.NewDeployStatColl().Create(deployStat)
-			if err != nil {
-				err = mongodb.NewDeployStatColl().Update(deployStat)
-				if err != nil {
-					log.Errorf("deployStat Update err:%v", err)
-					continue
-				}
+			if err := mongodb.NewDeployStatColl().Update(deployStat); err != nil {
+				log.Errorf("deployStat Update err:%v", err)
+				continue
 			}
 		}
 	}

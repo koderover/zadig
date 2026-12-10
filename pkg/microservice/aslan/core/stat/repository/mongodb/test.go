@@ -113,6 +113,7 @@ func (c *TestStatColl) Update(args *models.TestStat) error {
 	}
 
 	query := bson.M{"date": args.Date, "product_name": args.ProductName}
-	_, err := c.UpdateOne(context.TODO(), query, args)
+	update := bson.M{"$set": args}
+	_, err := c.UpdateOne(context.TODO(), query, update, options.Update().SetUpsert(true))
 	return err
 }
