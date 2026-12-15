@@ -513,8 +513,20 @@ func (hClient *HelmClient) getChart(chartName string, chartPathOptions *action.C
 func (hClient *HelmClient) TemplateChart(spec *hc.ChartSpec, options *hc.HelmTemplateOptions) ([]byte, error) {
 	var manifest []byte
 	err := WithChartReadLock(spec.ChartName, func() error {
+		// TemplateChart runs helm install in ClientOnly mode, which mutates
+		// ActionConfig.KubeClient / Releases / Capabilities in place.
+		// Copy HelmClient with a lightweight ActionConfig so callers can reuse
+		// the original HelmClient without cloning K8s clients and discovery caches.
+		tmpClient := *hClient.HelmClient
+		actionCfg := &action.Configuration{}
+		if hClient.HelmClient.ActionConfig != nil {
+			actionCfg.RegistryClient = hClient.HelmClient.ActionConfig.RegistryClient
+			actionCfg.Log = hClient.HelmClient.ActionConfig.Log
+		}
+		tmpClient.ActionConfig = actionCfg
+
 		var err error
-		manifest, err = hClient.HelmClient.TemplateChart(spec, options)
+		manifest, err = tmpClient.TemplateChart(spec, options)
 		return err
 	})
 	return manifest, err
@@ -1131,6 +1143,7 @@ func (hClient *HelmClient) Clone() (*HelmClient, error) {
 		return nil, err
 	}
 	ret.kubeClient = hClient.kubeClient
+	ret.ClusterID = hClient.ClusterID
 	ret.KubeVersion = hClient.KubeVersion
 	return ret, nil
 }
