@@ -25,6 +25,7 @@ import (
 	"net/url"
 
 	"github.com/xanzy/go-gitlab"
+	"golang.org/x/time/rate"
 
 	"github.com/koderover/zadig/v2/pkg/tool/httpclient"
 )
@@ -72,6 +73,9 @@ func NewClientWithContext(ctx context.Context, id int, address, accessToken, pro
 	}
 
 	clientOptions := append([]gitlab.ClientOptionFunc{gitlab.WithBaseURL(address), gitlab.WithHTTPClient(client)}, extraOptions...)
+	// Skip go-gitlab's default configureLimiter() probe ("GET /api/v4/") on every new client.
+	// Appending after extraOptions lets callers override the limiter when needed.
+	clientOptions = append(clientOptions, gitlab.WithCustomLimiter(rate.NewLimiter(rate.Inf, 0)))
 	cli, err := gitlab.NewOAuthClient(token, clientOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gitlab client, err: %s", err)
@@ -88,7 +92,12 @@ func NewAccessTokenClient(address, accessToken, proxyAddr string, enableProxy bo
 		return nil, err
 	}
 
-	cli, err := gitlab.NewClient(accessToken, gitlab.WithBaseURL(address), gitlab.WithHTTPClient(client))
+	cli, err := gitlab.NewClient(
+		accessToken,
+		gitlab.WithBaseURL(address),
+		gitlab.WithHTTPClient(client),
+		gitlab.WithCustomLimiter(rate.NewLimiter(rate.Inf, 0)),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gitlab client, err: %s", err)
 	}
@@ -102,7 +111,12 @@ func NewOAuthTokenClient(address, token, proxyAddr string, enableProxy, skipTLS 
 	if err != nil {
 		return nil, err
 	}
-	cli, err := gitlab.NewOAuthClient(token, gitlab.WithBaseURL(address), gitlab.WithHTTPClient(client))
+	cli, err := gitlab.NewOAuthClient(
+		token,
+		gitlab.WithBaseURL(address),
+		gitlab.WithHTTPClient(client),
+		gitlab.WithCustomLimiter(rate.NewLimiter(rate.Inf, 0)),
+	)
 	if err != nil {
 		return nil, err
 	}

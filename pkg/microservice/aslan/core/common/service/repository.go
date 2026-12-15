@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/xanzy/go-gitlab"
+	"golang.org/x/time/rate"
 
 	"github.com/google/go-github/v35/github"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
@@ -226,7 +227,7 @@ func QueryByBranch(id int, owner, name, branch string) (*RepoCommit, error) {
 		} else {
 			client = http.DefaultClient
 		}
-		cli, err := gitlab.NewOAuthClient(token, gitlab.WithBaseURL(address), gitlab.WithHTTPClient(client))
+		cli, err := gitlab.NewOAuthClient(token, gitlab.WithBaseURL(address), gitlab.WithHTTPClient(client), gitlab.WithCustomLimiter(rate.NewLimiter(rate.Inf, 0)))
 		if err != nil {
 			return nil, fmt.Errorf("set base url failed, err:%v", err)
 		}
@@ -271,7 +272,7 @@ func QueryByTag(id int, owner, name, tag string) (*RepoCommit, error) {
 	if ch.Type == setting.SourceFromGitlab {
 		token, address := ch.AccessToken, ch.Address
 
-		cli, err := gitlab.NewOAuthClient(token, gitlab.WithBaseURL(address))
+		cli, err := gitlab.NewOAuthClient(token, gitlab.WithBaseURL(address), gitlab.WithCustomLimiter(rate.NewLimiter(rate.Inf, 0)))
 		if err != nil {
 			return nil, fmt.Errorf("set base url failed, err:%v", err)
 		}
@@ -324,7 +325,7 @@ func GetLatestPrCommit(codehostID, pr int, namespace, projectName string) (*PRCo
 	}
 
 	token, address := ch.AccessToken, ch.Address
-	cli, err := gitlab.NewOAuthClient(token, gitlab.WithBaseURL(address))
+	cli, err := gitlab.NewOAuthClient(token, gitlab.WithBaseURL(address), gitlab.WithCustomLimiter(rate.NewLimiter(rate.Inf, 0)))
 	if err != nil {
 		return nil, fmt.Errorf("set base url failed, err:%v", err)
 	}
