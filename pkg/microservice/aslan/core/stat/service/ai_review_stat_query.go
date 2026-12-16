@@ -1,4 +1,4 @@
-package handler
+package service
 
 import (
 	"context"
@@ -8,7 +8,6 @@ import (
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	statmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/models"
-	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/service"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 )
 
@@ -96,7 +95,7 @@ func aiReviewSavings(metrics AIReviewStatsMetrics, effort aiReviewEffort, baseli
 	return result
 }
 
-func queryAIReviewOverview(ctx context.Context, args *AIReviewStatsOverviewRequest, scope AIReviewStatsScope) (AIReviewStatsOverviewResponse, error) {
+func QueryAIReviewOverview(ctx context.Context, args *AIReviewStatsOverviewRequest, scope AIReviewStatsScope) (AIReviewStatsOverviewResponse, error) {
 	if args.EndTime-args.StartTime > 366*24*60*60 {
 		return AIReviewStatsOverviewResponse{}, e.ErrInvalidParam.AddErr(fmt.Errorf("overview time range must not exceed 366 days"))
 	}
@@ -116,7 +115,7 @@ func queryAIReviewOverview(ctx context.Context, args *AIReviewStatsOverviewReque
 	if err != nil {
 		return AIReviewStatsOverviewResponse{}, err
 	}
-	baseline, err := service.GetAIInsightBaseline(ctx)
+	baseline, err := GetAIInsightBaseline(ctx)
 	if err != nil {
 		return AIReviewStatsOverviewResponse{}, err
 	}
@@ -146,7 +145,7 @@ func queryAIReviewOverview(ctx context.Context, args *AIReviewStatsOverviewReque
 	return response, nil
 }
 
-func queryAIReviewProjects(ctx context.Context, args *AIReviewStatsListRequest) (AIReviewStatsProjectListResponse, error) {
+func QueryAIReviewProjects(ctx context.Context, args *AIReviewStatsListRequest) (AIReviewStatsProjectListResponse, error) {
 	rows, total, err := loadAIReviewPage(ctx, args.StartTime, args.EndTime, aiReviewQueryScope{}, "project", *args)
 	response := AIReviewStatsProjectListResponse{AIReviewStatsPage: AIReviewStatsPage{Total: total, Page: args.Page, PageSize: args.PageSize}, Items: []AIReviewStatsProjectItem{}}
 	if err != nil {
@@ -160,7 +159,7 @@ func queryAIReviewProjects(ctx context.Context, args *AIReviewStatsListRequest) 
 	return response, err
 }
 
-func queryAIReviewRepos(ctx context.Context, args *AIReviewStatsRepoListRequest) (AIReviewStatsRepoListResponse, error) {
+func QueryAIReviewRepos(ctx context.Context, args *AIReviewStatsRepoListRequest) (AIReviewStatsRepoListResponse, error) {
 	rows, total, err := loadAIReviewPage(ctx, args.StartTime, args.EndTime, aiReviewQueryScope{Project: args.ProjectName}, "repo", args.AIReviewStatsListRequest)
 	response := AIReviewStatsRepoListResponse{AIReviewStatsPage: AIReviewStatsPage{Total: total, Page: args.Page, PageSize: args.PageSize}, Items: []AIReviewStatsRepoItem{}}
 	if err != nil {
@@ -174,7 +173,7 @@ func queryAIReviewRepos(ctx context.Context, args *AIReviewStatsRepoListRequest)
 	return response, err
 }
 
-func queryAIReviewPRs(ctx context.Context, args *AIReviewStatsRepoPRListRequest, repoName string) (AIReviewStatsPRListResponse, error) {
+func QueryAIReviewPRs(ctx context.Context, args *AIReviewStatsRepoPRListRequest, repoName string) (AIReviewStatsPRListResponse, error) {
 	rows, total, err := loadAIReviewPage(ctx, args.StartTime, args.EndTime, aiReviewQueryScope{Project: args.ProjectName, CodehostID: args.CodehostID, Owner: args.RepoOwner, Name: repoName}, "pr", AIReviewStatsListRequest{AIReviewStatsPagination: args.AIReviewStatsPagination})
 	response := AIReviewStatsPRListResponse{AIReviewStatsPage: AIReviewStatsPage{Total: total, Page: args.Page, PageSize: args.PageSize}, Items: []AIReviewStatsPRItem{}}
 	if err != nil {

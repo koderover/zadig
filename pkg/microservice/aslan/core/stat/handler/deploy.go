@@ -39,7 +39,7 @@ func GetDeployStat(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.GetDeployDashboard(args.StartDate, args.EndDate, []string{}, ctx.Logger)
+	ctx.Resp, ctx.RespErr = service.GetDeployDashboard(args.StartDate, args.EndDate, []string{}, true, ctx.Logger)
 }
 
 type OpenAPIGetDeployStatArgs struct {
@@ -63,5 +63,5 @@ func GetDeployStatsOpenAPI(c *gin.Context) {
 		projects = append(projects, args.Project)
 	}
 
-	ctx.Resp, ctx.RespErr = service.GetDeployDashboard(args.StartDate, args.EndDate, projects, ctx.Logger)
+	ctx.Resp, ctx.RespErr = service.GetDeployDashboard(args.StartDate, args.EndDate, projects, false, ctx.Logger)
 }

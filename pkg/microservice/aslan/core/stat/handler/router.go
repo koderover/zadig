@@ -103,6 +103,16 @@ func (*Router) Inject(router *gin.RouterGroup) {
 		aiInsightV2.PUT("/baseline", UpdateAIInsightBaseline)
 	}
 
+	// 查看和保存的权限不同：查看挂中间件，保存在 handler 中校验配置效能洞察权限。
+	valueV2 := v2.Group("value")
+	{
+		valueV2.GET("/config", authorizeValueDashboard, GetValueDashboardConfig)
+		valueV2.PUT("/config", UpdateValueDashboardConfig)
+		valueV2.GET("/overview", authorizeValueDashboard, GetValueOverview)
+		valueV2.POST("/overview/preview", authorizeValueDashboard, PreviewValueOverview)
+		valueV2.GET("/release", authorizeValueDashboard, GetValueReleaseOverview)
+	}
+
 	aiAssistantV2 := v2.Group("ai_assistant", authorizeAIAssistantStats)
 	{
 		aiAssistantV2.GET("/overview", GetAIAssistantStatsOverview)
