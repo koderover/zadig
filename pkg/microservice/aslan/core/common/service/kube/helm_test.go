@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	helmtool "github.com/koderover/zadig/v2/pkg/tool/helmclient"
 )
 
 func makeTestParams(count int) []*ReleaseInstallParam {
@@ -135,5 +136,64 @@ func TestBatchExecutorWithRetryConcurrent_EmptyAndSerialFallback(t *testing.T) {
 	}, zap.NewNop().Sugar())
 	if len(errs) != 1 {
 		t.Fatalf("expected 1 error, got %v", errs)
+	}
+}
+
+func TestHelmWorkerClientPool_BoundedCloningAndIsolation(t *testing.T) {
+	base := &helmtool.HelmClient{Namespace: "ns-base"}
+	var cloneCalls int32
+	pool := newHelmWorkerClientPool(base, func(src *helmtool.HelmClient) (*helmtool.HelmClient, error) {
+		n := atomic.AddInt32(&cloneCalls, 1)
+		return &helmtool.HelmClient{Namespace: fmt.Sprintf("%s-worker-%d", src.Namespace, n)}, nil
+	})
+
+	// Single worker reuses base without cloning.
+	if err := pool.ensureWorkers(1); err != nil {
+		t.Fatalf("ensureWorkers(1) failed: %v", err)
+	}
+	if got := atomic.LoadInt32(&cloneCalls); got != 0 {
+		t.Fatalf("expected 0 clones for 1 worker, got %d", got)
+	}
+	if pool.client(0) != base {
+		t.Fatal("expected worker 0 to reuse base client")
+	}
+
+	// Expanding to 5 workers clones exactly 4 times; calling again reuses existing clones.
+	if err := pool.ensureWorkers(5); err != nil {
+		t.Fatalf("ensureWorkers(5) failed: %v", err)
+	}
+	if err := pool.ensureWorkers(5); err != nil {
+		t.Fatalf("second ensureWorkers(5) failed: %v", err)
+	}
+	if got := atomic.LoadInt32(&cloneCalls); got != 4 {
+		t.Fatalf("expected 4 clones for 5 workers across groups, got %d", got)
+	}
+
+	// Verify 20 services across 5 concurrent workers never share a client concurrently.
+	params := makeTestParams(20)
+	seenByWorker := make([]*helmtool.HelmClient, 5)
+	errs := batchExecutorWithRetryConcurrentWorkers(0, 5, params, func(workerID int, data *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		c := pool.client(workerID)
+		if seenByWorker[workerID] == nil {
+			seenByWorker[workerID] = c
+		} else if seenByWorker[workerID] != c {
+			return fmt.Errorf("worker %d received inconsistent client", workerID)
+		}
+		time.Sleep(5 * time.Millisecond)
+		return nil
+	}, zap.NewNop().Sugar())
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %v", errs)
+	}
+
+	distinct := make(map[*helmtool.HelmClient]bool)
+	for id, c := range seenByWorker {
+		if c == nil {
+			continue
+		}
+		if distinct[c] {
+			t.Fatalf("worker %d shared HelmClient %p with another worker", id, c)
+		}
+		distinct[c] = true
 	}
 }
