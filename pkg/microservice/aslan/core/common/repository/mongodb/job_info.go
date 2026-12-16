@@ -701,3 +701,100 @@ func (c *JobInfoColl) GetDeployTrend(startTime, endTime int64, projectName []str
 	}
 	return resp, nil
 }
+
+// JobDurationStat 是一组任务的执行次数和总耗时（秒）。
+type JobDurationStat struct {
+	Count         int64 `bson:"count"`
+	TotalDuration int64 `bson:"total_duration"`
+}
+
+type JobDurationStatOption struct {
+	StartTime int64
+	EndTime   int64
+	Types     []string
+	Statuses  []string
+	// Production 为空时不区分生产和非生产环境。
+	Production *bool
+	// ExcludeZeroDuration 为 true 时不统计耗时为 0 的任务，计算平均耗时时使用。
+	ExcludeZeroDuration bool
+}
+
+// GetJobDurationStat 统计开始时间在 [StartTime, EndTime) 内的任务的次数和总耗时（秒）。
+func (c *JobInfoColl) GetJobDurationStat(ctx context.Context, opt *JobDurationStatOption) (*JobDurationStat, error) {
+	query := bson.M{
+		"start_time": bson.M{"$gte": opt.StartTime, "$lt": opt.EndTime},
+		"type":       bson.M{"$in": opt.Types},
+	}
+	if opt.ExcludeZeroDuration {
+		query["duration"] = bson.M{"$gt": 0}
+	}
+	if len(opt.Statuses) > 0 {
+		query["status"] = bson.M{"$in": opt.Statuses}
+	}
+	if opt.Production != nil {
+		query["production"] = *opt.Production
+	}
+
+	pipeline := []bson.M{
+		{"$match": query},
+		{"$group": bson.M{
+			"_id":            nil,
+			"count":          bson.M{"$sum": 1},
+			"total_duration": bson.M{"$sum": "$duration"},
+		}},
+	}
+
+	cursor, err := c.Aggregate(ctx, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(ctx)
+
+	resp := &JobDurationStat{}
+	if cursor.Next(ctx) {
+		if err := cursor.Decode(resp); err != nil {
+			return nil, err
+		}
+	}
+	return resp, cursor.Err()
+}
+
+// ProductionDeployTask 是包含生产环境部署任务的一次工作流执行。
+type ProductionDeployTask struct {
+	WorkflowName string `bson:"workflow_name"`
+	TaskID       int64  `bson:"task_id"`
+	// StartTime 是该次执行中最早的生产部署任务的开始时间。
+	StartTime int64 `bson:"start_time"`
+}
+
+// ListProductionDeployTasks 列出生产部署任务开始时间在 [startTime, endTime) 内的工作流执行，同一次执行只返回一条。
+func (c *JobInfoColl) ListProductionDeployTasks(ctx context.Context, startTime, endTime int64, deployTypes []string) ([]*ProductionDeployTask, error) {
+	pipeline := []bson.M{
+		{"$match": bson.M{
+			"start_time": bson.M{"$gte": startTime, "$lt": endTime},
+			"type":       bson.M{"$in": deployTypes},
+			"production": true,
+		}},
+		{"$group": bson.M{
+			"_id":        bson.M{"workflow_name": "$workflow_name", "task_id": "$task_id"},
+			"start_time": bson.M{"$min": "$start_time"},
+		}},
+		{"$project": bson.M{
+			"_id":           0,
+			"workflow_name": "$_id.workflow_name",
+			"task_id":       "$_id.task_id",
+			"start_time":    1,
+		}},
+	}
+
+	cursor, err := c.Aggregate(ctx, pipeline)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := make([]*ProductionDeployTask, 0)
+	if err := cursor.All(ctx, &resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}

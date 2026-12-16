@@ -372,14 +372,21 @@ func GetDeployMonthlyTrend(startTime, endTime int64, projects []string, producti
 	return monthlystats, nil
 }
 
-func GetDeployDashboard(startTime, endTime int64, projects []string, log *zap.SugaredLogger) (*DeployDashboard, error) {
+// GetDeployDashboard 返回部署总次数、成功次数和每周趋势，趋势按传入的时间统计。
+// totalInRange 为 true 时总次数和成功次数也按传入的时间统计，供价值大盘按年查看；
+// 为 false 时统计全部历史数据，OpenAPI 保持原有行为。未传时间时都统计全部历史数据。
+func GetDeployDashboard(startTime, endTime int64, projects []string, totalInRange bool, log *zap.SugaredLogger) (*DeployDashboard, error) {
 	weeklyTrend, err := GetDeployWeeklyTrend(startTime, endTime, projects, config.Both, log)
 	if err != nil {
 		log.Errorf("failed to get weekly trend, error: %s", err)
 		return nil, err
 	}
 
-	totalStats, err := commonrepo.NewJobInfoColl().GetDeployJobsStats(0, 0, projects, config.Both)
+	var totalStart, totalEnd int64
+	if totalInRange {
+		totalStart, totalEnd = startTime, endTime
+	}
+	totalStats, err := commonrepo.NewJobInfoColl().GetDeployJobsStats(totalStart, totalEnd, projects, config.Both)
 	if err != nil {
 		log.Errorf("failed to get total deployment count, error: %s", err)
 		return nil, err

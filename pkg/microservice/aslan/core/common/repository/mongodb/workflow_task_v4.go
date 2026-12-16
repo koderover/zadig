@@ -487,3 +487,34 @@ func (c *WorkflowTaskv4Coll) ListByFilter(filter *WorkFlowTaskFilter, pageNum, p
 	}
 	return tasks, count, nil
 }
+
+// ListBriefByNameAndIDs 按工作流名称和任务 ID 查询执行记录，只返回状态、起止时间和关联的发布计划。
+// 统计需要包含已归档和已删除的历史记录，因此不按 is_archived、is_deleted 过滤。
+func (c *WorkflowTaskv4Coll) ListBriefByNameAndIDs(ctx context.Context, nameAndIDs []WorkflowNameAndID) ([]*models.WorkflowTask, error) {
+	resp := make([]*models.WorkflowTask, 0)
+	if len(nameAndIDs) == 0 {
+		return resp, nil
+	}
+
+	orConditions := make([]bson.M, 0, len(nameAndIDs))
+	for _, item := range nameAndIDs {
+		orConditions = append(orConditions, bson.M{"workflow_name": item.WorkflowName, "task_id": item.TaskID})
+	}
+	opts := options.Find().SetProjection(bson.M{
+		"workflow_name": 1,
+		"task_id":       1,
+		"status":        1,
+		"start_time":    1,
+		"end_time":      1,
+		"release_plan":  1,
+	})
+
+	cursor, err := c.Collection.Find(ctx, bson.M{"$or": orConditions}, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := cursor.All(ctx, &resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}

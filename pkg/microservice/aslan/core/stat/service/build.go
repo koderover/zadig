@@ -68,7 +68,8 @@ func GetBuildTotalAndSuccess(args *models.BuildStatOption, log *zap.SugaredLogge
 		})
 	}
 
-	buildJobStat, err := commonrepo.NewJobInfoColl().GetBuildJobsStats(0, 0, []string{})
+	// 总次数和成功次数按传入的时间统计，供价值大盘按年查看；未传时间时统计全部历史数据。
+	buildJobStat, err := commonrepo.NewJobInfoColl().GetBuildJobsStats(args.StartDate, args.EndDate, []string{})
 	if err != nil && err != mongo.ErrNilDocument {
 		log.Errorf("failed to get total build job stats, error: %s", err)
 		return nil, fmt.Errorf("failed to get total build job stats, error: %s", err)

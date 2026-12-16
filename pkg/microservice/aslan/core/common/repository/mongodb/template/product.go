@@ -649,3 +649,8 @@ func (c *ProductColl) Delete(productName string) error {
 
 	return err
 }
+
+// CountByCreateTime 统计创建时间在 [startTime, endTime) 内的项目数。
+func (c *ProductColl) CountByCreateTime(ctx context.Context, startTime, endTime int64) (int64, error) {
+	return c.Collection.CountDocuments(ctx, bson.M{"create_time": bson.M{"$gte": startTime, "$lt": endTime}})
+}
