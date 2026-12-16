@@ -58,8 +58,13 @@ import (
 	v1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -195,8 +200,9 @@ func NewClientFromRestConf(restConfig *rest.Config, ns string) (*HelmClient, err
 	}
 
 	helmClient := hcClient.(*hc.HelmClient)
-	// go-helm-client resets discovery Burst to 100 unless an option overrides it.
-	getter := hc.NewRESTClientGetter(ns, nil, restConfig, hc.Burst(helmClientBurst))
+	// Use a thread-safe cached RESTClientGetter instead of go-helm-client's getter,
+	// which resets discovery Burst to 100 in place and recreates discovery clients per call.
+	getter := newCachedRESTClientGetter(ns, restConfig)
 	if err := helmClient.ActionConfig.Init(getter, ns, os.Getenv("HELM_DRIVER"), log.Debugf); err != nil {
 		return nil, err
 	}
@@ -210,6 +216,63 @@ func NewClientFromRestConf(restConfig *rest.Config, ns string) (*HelmClient, err
 		RestConfig:     restConfig,
 		RegistryClient: nil,
 	}, nil
+}
+
+type cachedRESTClientGetter struct {
+	namespace  string
+	restConfig *rest.Config
+
+	discoveryOnce   sync.Once
+	discoveryClient discovery.CachedDiscoveryInterface
+	discoveryErr    error
+
+	mapperOnce sync.Once
+	restMapper meta.RESTMapper
+	mapperErr  error
+}
+
+func newCachedRESTClientGetter(namespace string, restConfig *rest.Config) *cachedRESTClientGetter {
+	return &cachedRESTClientGetter{
+		namespace:  namespace,
+		restConfig: rest.CopyConfig(restConfig),
+	}
+}
+
+func (c *cachedRESTClientGetter) ToRESTConfig() (*rest.Config, error) {
+	return rest.CopyConfig(c.restConfig), nil
+}
+
+func (c *cachedRESTClientGetter) ToDiscoveryClient() (discovery.CachedDiscoveryInterface, error) {
+	c.discoveryOnce.Do(func() {
+		dc, err := discovery.NewDiscoveryClientForConfig(rest.CopyConfig(c.restConfig))
+		if err != nil {
+			c.discoveryErr = err
+			return
+		}
+		c.discoveryClient = memory.NewMemCacheClient(dc)
+	})
+	return c.discoveryClient, c.discoveryErr
+}
+
+func (c *cachedRESTClientGetter) ToRESTMapper() (meta.RESTMapper, error) {
+	c.mapperOnce.Do(func() {
+		dc, err := c.ToDiscoveryClient()
+		if err != nil {
+			c.mapperErr = err
+			return
+		}
+		mapper := restmapper.NewDeferredDiscoveryRESTMapper(dc)
+		c.restMapper = restmapper.NewShortcutExpander(mapper, dc, nil)
+	})
+	return c.restMapper, c.mapperErr
+}
+
+func (c *cachedRESTClientGetter) ToRawKubeConfigLoader() clientcmd.ClientConfig {
+	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	loadingRules.DefaultClientConfig = &clientcmd.DefaultClientConfig
+	overrides := &clientcmd.ConfigOverrides{ClusterDefaults: clientcmd.ClusterDefaults}
+	overrides.Context.Namespace = c.namespace
+	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides)
 }
 
 type KV struct {
@@ -513,8 +576,20 @@ func (hClient *HelmClient) getChart(chartName string, chartPathOptions *action.C
 func (hClient *HelmClient) TemplateChart(spec *hc.ChartSpec, options *hc.HelmTemplateOptions) ([]byte, error) {
 	var manifest []byte
 	err := WithChartReadLock(spec.ChartName, func() error {
+		// TemplateChart runs helm install in ClientOnly mode, which mutates
+		// ActionConfig.KubeClient / Releases / Capabilities in place.
+		// Copy HelmClient with a lightweight ActionConfig so callers can reuse
+		// the original HelmClient without cloning K8s clients and discovery caches.
+		tmpClient := *hClient.HelmClient
+		actionCfg := &action.Configuration{}
+		if hClient.HelmClient.ActionConfig != nil {
+			actionCfg.RegistryClient = hClient.HelmClient.ActionConfig.RegistryClient
+			actionCfg.Log = hClient.HelmClient.ActionConfig.Log
+		}
+		tmpClient.ActionConfig = actionCfg
+
 		var err error
-		manifest, err = hClient.HelmClient.TemplateChart(spec, options)
+		manifest, err = tmpClient.TemplateChart(spec, options)
 		return err
 	})
 	return manifest, err
@@ -1124,6 +1199,40 @@ func (hClient *HelmClient) GetChartValues(repoEntry *repo.Entry, projectName, re
 	return string(values), err
 }
 
+// WarmCapabilities pre-populates ActionConfig.Capabilities once so cloned worker
+// clients can inherit a copy without repeating cluster API discovery.
+func (hClient *HelmClient) WarmCapabilities() error {
+	if hClient == nil || hClient.HelmClient == nil || hClient.ActionConfig == nil {
+		return nil
+	}
+	if hClient.ActionConfig.Capabilities != nil || hClient.ActionConfig.RESTClientGetter == nil {
+		return nil
+	}
+	dc, err := hClient.ActionConfig.RESTClientGetter.ToDiscoveryClient()
+	if err != nil {
+		return errors.Wrap(err, "could not get Kubernetes discovery client")
+	}
+	dc.Invalidate()
+	kubeVersion, err := dc.ServerVersion()
+	if err != nil {
+		return errors.Wrap(err, "could not get server version from Kubernetes")
+	}
+	apiVersions, err := action.GetVersionSet(dc)
+	if err != nil && !discovery.IsGroupDiscoveryFailedError(err) {
+		return errors.Wrap(err, "could not get apiVersions from Kubernetes")
+	}
+	hClient.ActionConfig.Capabilities = &helmchartutil.Capabilities{
+		APIVersions: apiVersions,
+		KubeVersion: helmchartutil.KubeVersion{
+			Version: kubeVersion.GitVersion,
+			Major:   kubeVersion.Major,
+			Minor:   kubeVersion.Minor,
+		},
+		HelmVersion: helmchartutil.DefaultCapabilities.HelmVersion,
+	}
+	return nil
+}
+
 // NOTE: When using this method, pay attention to whether restConfig is present in the original client.
 func (hClient *HelmClient) Clone() (*HelmClient, error) {
 	ret, err := NewClientFromRestConf(hClient.RestConfig, hClient.Namespace)
@@ -1131,7 +1240,11 @@ func (hClient *HelmClient) Clone() (*HelmClient, error) {
 		return nil, err
 	}
 	ret.kubeClient = hClient.kubeClient
+	ret.ClusterID = hClient.ClusterID
 	ret.KubeVersion = hClient.KubeVersion
+	if hClient.HelmClient != nil && hClient.ActionConfig != nil && hClient.ActionConfig.Capabilities != nil && ret.ActionConfig != nil {
+		ret.ActionConfig.Capabilities = hClient.ActionConfig.Capabilities.Copy()
+	}
 	return ret, nil
 }
 

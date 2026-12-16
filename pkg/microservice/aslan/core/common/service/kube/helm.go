@@ -126,28 +126,16 @@ func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry boo
 		chartSpec.Timeout = time.Second * time.Duration(param.Timeout)
 	}
 
-	// TemplateChart uses ClientOnly mode and replaces ActionConfig's KubeClient/Releases with fake/memory.
-	// Isolate template calls on a dedicated clone so the upgrade client retains a real cluster ActionConfig.
-	templateClient, err := helmClient.Clone()
-	if err != nil {
-		return fmt.Errorf("failed to clone helm client for template: %s", err)
-	}
-
-	stuckDeployments, stuckStatefulSets, err := getStuckWorkload(templateClient, chartSpec)
+	stuckDeployments, stuckStatefulSets, err := getStuckWorkload(helmClient, chartSpec)
 	if err != nil {
 		return fmt.Errorf("failed to get stuck workloads: %s", err)
 	}
 
 	// If the target environment is a shared environment and a sub env, we need to clear the deployed K8s Service.
 	ctx := context.TODO()
-	err = EnsureDeletePreCreatedServices(ctx, param.ProductName, param.Namespace, chartSpec, templateClient)
+	err = EnsureDeletePreCreatedServices(ctx, param.ProductName, param.Namespace, chartSpec, helmClient)
 	if err != nil {
 		return fmt.Errorf("failed to ensure deleting pre-created K8s Services for product %q in namespace %q: %s", param.ProductName, param.Namespace, err)
-	}
-
-	helmClient, err = helmClient.Clone()
-	if err != nil {
-		return fmt.Errorf("failed to clone helm client: %s", err)
 	}
 
 	var release *release.Release
@@ -167,14 +155,23 @@ func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry boo
 	}
 
 	if len(stuckDeployments) > 0 || len(stuckStatefulSets) > 0 {
-		restCfg := helmClient.RestConfig
-		if restCfg == nil {
-			return fmt.Errorf("failed to get kubernetes client set, err: helm client rest config is nil")
+		var clientSet *kubernetes.Clientset
+		if helmClient.ClusterID != "" {
+			clientSet, err = clientmanager.NewKubeClientManager().GetKubernetesClientSet(helmClient.ClusterID)
+			if err != nil {
+				log.Warnf("failed to get cached kubernetes client set for cluster %s, falling back to RestConfig: %v", helmClient.ClusterID, err)
+			}
 		}
+		if clientSet == nil {
+			restCfg := helmClient.RestConfig
+			if restCfg == nil {
+				return fmt.Errorf("failed to get kubernetes client set, err: helm client rest config is nil")
+			}
 
-		clientSet, err := kubernetes.NewForConfig(restCfg)
-		if err != nil {
-			return fmt.Errorf("failed to get kubernetes client set, err: %v", err)
+			clientSet, err = kubernetes.NewForConfig(restCfg)
+			if err != nil {
+				return fmt.Errorf("failed to get kubernetes client set, err: %v", err)
+			}
 		}
 		err = cleanupStuckWorkloads(clientSet, stuckDeployments, stuckStatefulSets, log.SugaredLogger())
 		if err != nil {
@@ -830,7 +827,9 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 		return fmt.Errorf("failed to find template project %s, error: %v", productResp.ProductName, err)
 	}
 
-	handler := func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) (err error) {
+	workerPool := newHelmWorkerClientPool(helmClient, nil)
+
+	handler := func(workerID int, param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) (err error) {
 		start := time.Now()
 		defer func() {
 			cost := time.Since(start).Seconds()
@@ -870,7 +869,8 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			}
 		}
 
-		errInstall := InstallOrUpgradeHelmChartWithValues(param, isRetry, helmClient)
+		workerClient := workerPool.client(workerID)
+		errInstall := InstallOrUpgradeHelmChartWithValues(param, isRetry, workerClient)
 		if errInstall != nil {
 			log.Errorf("failed to upgrade service: %s, namespace: %s, isRetry: %v, err: %s", param.ServiceObj.ServiceName, productResp.Namespace, isRetry, errInstall)
 			err = fmt.Errorf("failed to upgrade service %s, err: %s", param.ServiceObj.ServiceName, errInstall)
@@ -930,8 +930,22 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			installParamList = append(installParamList, param)
 
 		}
+		if len(installParamList) > 1 {
+			// Warm cluster capabilities once on the base client before cloning per-worker
+			// clients synchronously, so workers inherit Capabilities and never race on base.
+			if err := helmClient.WarmCapabilities(); err != nil {
+				log.Debugf("failed to warm helm capabilities for %s/%s: %v", productName, envName, err)
+			}
+			workerCount := defaultHelmDeployConcurrency
+			if workerCount > len(installParamList) {
+				workerCount = len(installParamList)
+			}
+			if err := workerPool.ensureWorkers(workerCount); err != nil {
+				return fmt.Errorf("failed to prepare concurrent helm clients: %w", err)
+			}
+		}
 		groupStart := time.Now()
-		groupServiceErr := BatchExecutorWithRetryConcurrent(3, defaultHelmDeployConcurrency, installParamList, handler, log)
+		groupServiceErr := batchExecutorWithRetryConcurrentWorkers(3, defaultHelmDeployConcurrency, installParamList, handler, log)
 		if len(installParamList) > 0 {
 			log.Infof("deploy helm group %d (%d services, concurrency=%d) in %s/%s finished in %s",
 				groupIndex, len(installParamList), defaultHelmDeployConcurrency, productName, envName, time.Since(groupStart))
@@ -1018,7 +1032,53 @@ func BuildInstallParam(defaultValues string, productInfo *commonmodels.Product, 
 	return ret, nil
 }
 
+type workerExecutorHandler func(workerID int, data *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error
+
+type helmWorkerClientPool struct {
+	clients []*helmtool.HelmClient
+	cloneFn func(*helmtool.HelmClient) (*helmtool.HelmClient, error)
+}
+
+func newHelmWorkerClientPool(base *helmtool.HelmClient, cloneFn func(*helmtool.HelmClient) (*helmtool.HelmClient, error)) *helmWorkerClientPool {
+	if cloneFn == nil {
+		cloneFn = func(c *helmtool.HelmClient) (*helmtool.HelmClient, error) {
+			return c.Clone()
+		}
+	}
+	return &helmWorkerClientPool{
+		clients: []*helmtool.HelmClient{base},
+		cloneFn: cloneFn,
+	}
+}
+
+// ensureWorkers pre-allocates one HelmClient per worker goroutine synchronously
+// (reusing the base client for worker 0) so concurrent workers never share an
+// ActionConfig or race on lazy initialization.
+func (p *helmWorkerClientPool) ensureWorkers(workerCount int) error {
+	for len(p.clients) < workerCount {
+		cloned, err := p.cloneFn(p.clients[0])
+		if err != nil {
+			return fmt.Errorf("failed to clone helm client for worker %d: %w", len(p.clients), err)
+		}
+		p.clients = append(p.clients, cloned)
+	}
+	return nil
+}
+
+func (p *helmWorkerClientPool) client(workerID int) *helmtool.HelmClient {
+	if workerID < 0 || workerID >= len(p.clients) {
+		return p.clients[0]
+	}
+	return p.clients[workerID]
+}
+
 func BatchExecutorWithRetryConcurrent(retryCount uint64, concurrency int, paramList []*ReleaseInstallParam, handler IntervalExecutorHandler, log *zap.SugaredLogger) []error {
+	return batchExecutorWithRetryConcurrentWorkers(retryCount, concurrency, paramList, func(_ int, data *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		return handler(data, isRetry, log)
+	}, log)
+}
+
+func batchExecutorWithRetryConcurrentWorkers(retryCount uint64, concurrency int, paramList []*ReleaseInstallParam, handler workerExecutorHandler, log *zap.SugaredLogger) []error {
 	if len(paramList) == 0 {
 		return nil
 	}
@@ -1028,7 +1088,7 @@ func BatchExecutorWithRetryConcurrent(retryCount uint64, concurrency int, paramL
 	isRetry := false
 	_ = backoff.Retry(func() error {
 		failedParams := make([]*ReleaseInstallParam, 0)
-		errList = batchExecutorConcurrent(concurrency, paramList, &failedParams, isRetry, handler, log)
+		errList = batchExecutorConcurrentWorkers(concurrency, paramList, &failedParams, isRetry, handler, log)
 		if len(errList) == 0 {
 			return nil
 		}
@@ -1040,14 +1100,14 @@ func BatchExecutorWithRetryConcurrent(retryCount uint64, concurrency int, paramL
 	return errList
 }
 
-func batchExecutorConcurrent(concurrency int, serviceList []*ReleaseInstallParam, failedParams *[]*ReleaseInstallParam, isRetry bool, handler IntervalExecutorHandler, log *zap.SugaredLogger) []error {
+func batchExecutorConcurrentWorkers(concurrency int, serviceList []*ReleaseInstallParam, failedParams *[]*ReleaseInstallParam, isRetry bool, handler workerExecutorHandler, log *zap.SugaredLogger) []error {
 	if len(serviceList) == 0 {
 		return nil
 	}
 	if concurrency <= 1 || len(serviceList) == 1 {
 		errList := make([]error, 0)
 		for _, data := range serviceList {
-			if err := handler(data, isRetry, log); err != nil {
+			if err := handler(0, data, isRetry, log); err != nil {
 				errList = append(errList, err)
 				*failedParams = append(*failedParams, data)
 				log.Errorf("service:%s apply failed, err %s", data.ServiceObj.ServiceName, err)
@@ -1075,10 +1135,10 @@ func batchExecutorConcurrent(concurrency int, serviceList []*ReleaseInstallParam
 
 	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
-		go func() {
+		go func(workerID int) {
 			defer wg.Done()
 			for data := range jobs {
-				if err := handler(data, isRetry, log); err != nil {
+				if err := handler(workerID, data, isRetry, log); err != nil {
 					mu.Lock()
 					errList = append(errList, err)
 					*failedParams = append(*failedParams, data)
@@ -1086,7 +1146,7 @@ func batchExecutorConcurrent(concurrency int, serviceList []*ReleaseInstallParam
 					log.Errorf("service:%s apply failed, err %s", data.ServiceObj.ServiceName, err)
 				}
 			}
-		}()
+		}(i)
 	}
 
 	wg.Wait()
