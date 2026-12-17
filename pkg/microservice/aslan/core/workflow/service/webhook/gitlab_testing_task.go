@@ -72,6 +72,9 @@ func (gmem *gitlabPushEventMatcherForTesting) GetHookRepo(hookRepo *commonmodels
 
 func (gpem *gitlabPushEventMatcherForTesting) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gpem.event
+	if isGitlabBranchDeletionPushEvent(ev) {
+		return false, nil
+	}
 	if !checkRepoNamespaceMatch(hookRepo, ev.Project.PathWithNamespace) {
 		return false, nil
 	}

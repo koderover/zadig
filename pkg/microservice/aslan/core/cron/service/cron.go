@@ -24,17 +24,33 @@ import (
 
 	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
 	"go.uber.org/zap"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
+	"github.com/koderover/zadig/v2/pkg/tool/cache"
 	"github.com/koderover/zadig/v2/pkg/tool/kube/getter"
 	"github.com/koderover/zadig/v2/pkg/tool/kube/updater"
 )
 
+const (
+	cleanJobCronLockKey       = "CleanJobCronLock"
+	cleanConfigmapCronLockKey = "CleanConfigmapCronLock"
+	cronCleanListPageSize     = 500
+)
+
 func CleanJobCronJob(log *zap.SugaredLogger) {
+	lock := cache.NewRedisLockWithExpiry(cleanJobCronLockKey, 30*time.Minute)
+	if err := lock.TryLock(); err != nil {
+		log.Infof("clean job cron is already running, skip duplicate trigger")
+		return
+	}
+	defer lock.Unlock()
+
 	log.Infof("start clean job...")
 	kubeClient, err := clientmanager.NewKubeClientManager().GetControllerRuntimeClient("")
 	if err != nil {
@@ -54,6 +70,13 @@ func CleanJobCronJob(log *zap.SugaredLogger) {
 }
 
 func CleanConfigmapCronJob(log *zap.SugaredLogger) {
+	lock := cache.NewRedisLockWithExpiry(cleanConfigmapCronLockKey, 30*time.Minute)
+	if err := lock.TryLock(); err != nil {
+		log.Infof("clean configmap cron is already running, skip duplicate trigger")
+		return
+	}
+	defer lock.Unlock()
+
 	log.Infof("start clean configmap...")
 	kubeClient, err := clientmanager.NewKubeClientManager().GetControllerRuntimeClient("")
 	if err != nil {
@@ -72,44 +95,78 @@ func CleanConfigmapCronJob(log *zap.SugaredLogger) {
 	log.Infof("finnish clean configmap...")
 }
 
-func cleanJob(namespace string, selector labels.Selector, clusterID string, client client.Client, log *zap.SugaredLogger) {
-	jobList, err := getter.ListJobs(namespace, selector, client)
-	if err != nil {
-		log.Infof("[%s]list jobs error: %v", namespace, err)
-		return
-	}
-	for _, job := range jobList {
-		if job.CreationTimestamp.Unix() < time.Now().Unix()-60*60*24 {
-			name := job.Name
-			log.Infof("[%s][%s]deleting job", namespace, name)
-			err := ensureDeleteJob(namespace, name, clusterID, log)
-			if err != nil {
-				log.Infof("[%s][%s]delete job error: %v", namespace, name, err)
-			} else {
-				log.Infof("[%s][%s]deleted job", namespace, name)
+func cleanJob(namespace string, selector labels.Selector, clusterID string, cl client.Client, log *zap.SugaredLogger) {
+	cutoff := time.Now().Unix() - 60*60*24
+	continueToken := ""
+	for {
+		jobList := &batchv1.JobList{}
+		opts := []client.ListOption{
+			client.InNamespace(namespace),
+			client.MatchingLabelsSelector{Selector: selector},
+			client.Limit(cronCleanListPageSize),
+		}
+		if continueToken != "" {
+			opts = append(opts, client.Continue(continueToken))
+		}
+		if err := cl.List(context.TODO(), jobList, opts...); err != nil {
+			log.Infof("[%s]list jobs error: %v", namespace, err)
+			return
+		}
+		for i := range jobList.Items {
+			job := &jobList.Items[i]
+			if job.CreationTimestamp.Unix() < cutoff {
+				name := job.Name
+				log.Infof("[%s][%s]deleting job", namespace, name)
+				err := ensureDeleteJob(namespace, name, clusterID, log)
+				if err != nil {
+					log.Infof("[%s][%s]delete job error: %v", namespace, name, err)
+				} else {
+					log.Infof("[%s][%s]deleted job", namespace, name)
+				}
 			}
+		}
+		continueToken = jobList.Continue
+		if continueToken == "" {
+			break
 		}
 	}
 }
 
-func cleanConfigmap(namespace, clusterID string, selector labels.Selector, client client.Client, log *zap.SugaredLogger) {
-	configmaps, err := getter.ListConfigMaps(namespace, selector, client)
-	if err != nil {
-		log.Infof("[%s]list configmaps error: %v", namespace, err)
-		return
-	}
+func cleanConfigmap(namespace, clusterID string, selector labels.Selector, cl client.Client, log *zap.SugaredLogger) {
+	cutoff := time.Now().Unix() - 60*60*24*7
+	continueToken := ""
+	for {
+		cmList := &corev1.ConfigMapList{}
+		opts := []client.ListOption{
+			client.InNamespace(namespace),
+			client.MatchingLabelsSelector{Selector: selector},
+			client.Limit(cronCleanListPageSize),
+		}
+		if continueToken != "" {
+			opts = append(opts, client.Continue(continueToken))
+		}
+		if err := cl.List(context.TODO(), cmList, opts...); err != nil {
+			log.Infof("[%s]list configmaps error: %v", namespace, err)
+			return
+		}
 
-	for _, configmap := range configmaps {
-		// configmap 保留七天
-		if configmap.CreationTimestamp.Unix() < time.Now().Unix()-60*60*24*7 {
-			name := configmap.Name
-			log.Infof("[%s][%s]deleting configmap", namespace, name)
-			err := ensureDeleteConfigmap(namespace, name, clusterID, client, log)
-			if err != nil {
-				log.Infof("[%s][%s]delete configmap error: %v", namespace, name, err)
-			} else {
-				log.Infof("[%s][%s]delete configmap", namespace, name)
+		for i := range cmList.Items {
+			configmap := &cmList.Items[i]
+			// configmap 保留七天
+			if configmap.CreationTimestamp.Unix() < cutoff {
+				name := configmap.Name
+				log.Infof("[%s][%s]deleting configmap", namespace, name)
+				err := ensureDeleteConfigmap(namespace, name, clusterID, cl, log)
+				if err != nil {
+					log.Infof("[%s][%s]delete configmap error: %v", namespace, name, err)
+				} else {
+					log.Infof("[%s][%s]delete configmap", namespace, name)
+				}
 			}
+		}
+		continueToken = cmList.Continue
+		if continueToken == "" {
+			break
 		}
 	}
 }
@@ -196,15 +253,9 @@ func ensureDeleteConfigmap(namespace, configmapName, clusterID string, client cl
 		updater.DeleteConfigMapV2(context.TODO(), clusterID, namespace, configmapName)
 	}
 
-	timeout := false
-
-	go func() {
-		<-time.After(time.Duration(20) * time.Second)
-		timeout = true
-	}()
-
+	deadline := time.Now().Add(20 * time.Second)
 	for {
-		if timeout {
+		if time.Now().After(deadline) {
 			return errors.New("wait job to be delete timeout")
 		}
 

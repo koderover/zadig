@@ -81,7 +81,8 @@ import (
 )
 
 const (
-	SyncHelmEnvVariablesLockKey = "SyncHelmEnvVariables"
+	SyncHelmEnvVariablesLockKey  = "SyncHelmEnvVariables"
+	maxHelmValuesSyncConcurrency = 8
 )
 
 func GetProductDeployType(projectName string) (string, error) {
@@ -2306,7 +2307,8 @@ func SyncHelmProductEnvironment(productName, envName, requestID string, log *zap
 	updatedRcMapLock := sync.Mutex{}
 	updatedRCMap := make(map[string]*templatemodels.ServiceRender)
 
-	changed, defaultValues, err := commonservice.SyncYamlFromSource(product.YamlData, product.DefaultValues, product.DefaultValues)
+	yamlCache := commonservice.NewYamlSourceCache()
+	changed, defaultValues, err := commonservice.SyncYamlFromSourceWithCache(product.YamlData, product.DefaultValues, product.DefaultValues, yamlCache)
 	if err != nil {
 		log.Errorf("failed to update default values of env %s:%s", product.ProductName, product.EnvName)
 		return err
@@ -2322,16 +2324,19 @@ func SyncHelmProductEnvironment(productName, envName, requestID string, log *zap
 	}
 
 	var wg sync.WaitGroup
+	syncSem := make(chan struct{}, maxHelmValuesSyncConcurrency)
 	for key, chartInfo := range chartRenders {
-		if chartInfo.OverrideYaml == nil {
+		if chartInfo.OverrideYaml == nil || !chartInfo.OverrideYaml.AutoSync {
 			continue
 		}
 
 		wg.Add(1)
+		syncSem <- struct{}{}
 		util.Go(func() {
 			defer wg.Done()
+			defer func() { <-syncSem }()
 
-			changed, values, err := commonservice.SyncYamlFromSource(chartInfo.OverrideYaml, chartInfo.OverrideYaml.YamlContent, chartInfo.OverrideYaml.AutoSyncYaml)
+			changed, values, err := commonservice.SyncYamlFromSourceWithCache(chartInfo.OverrideYaml, chartInfo.OverrideYaml.YamlContent, chartInfo.OverrideYaml.AutoSyncYaml, yamlCache)
 			if err != nil {
 				log.Errorf("failed to sync yaml from source, project: %s, env: %s, serviceName: %s, err: %s", productName, envName, chartInfo.ServiceName, err)
 				return

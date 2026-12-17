@@ -25,20 +25,93 @@ import (
 
 	"github.com/jinzhu/now"
 	"github.com/pkg/errors"
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
-	taskmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models/task"
 	commonmongodb "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	templaterepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/template"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/base"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/mongodb"
+	"github.com/koderover/zadig/v2/pkg/tool/cache"
 )
 
+const (
+	initBuildStatLockKey = "InitBuildStatLock"
+	statCursorBatchSize  = 200
+)
+
+var buildStatTaskProjection = bson.M{
+	"_id":                    0,
+	"create_time":            1,
+	"is_debug":               1,
+	"workflow_name":          1,
+	"workflow_display_name":  1,
+	"task_id":                1,
+	"stages.jobs.type":       1,
+	"stages.jobs.status":     1,
+	"stages.jobs.start_time": 1,
+	"stages.jobs.end_time":   1,
+}
+
+type buildStatDayAccumulator struct {
+	totalSuccess        int
+	totalFailure        int
+	totalTimeout        int
+	totalDuration       int64
+	totalBuildCount     int
+	maxDurationPipeline *models.PipelineInfo
+}
+
+func (a *buildStatDayAccumulator) addTask(taskP *commonmodels.WorkflowTask) {
+	if taskP == nil || taskP.IsDebug {
+		return
+	}
+	for _, stage := range taskP.Stages {
+		if stage == nil {
+			continue
+		}
+		for _, job := range stage.Jobs {
+			if job == nil || job.JobType != string(config.JobZadigBuild) {
+				continue
+			}
+			switch job.Status {
+			case config.StatusPassed:
+				a.totalSuccess++
+			case config.StatusFailed:
+				a.totalFailure++
+			case config.StatusTimeout:
+				a.totalTimeout++
+			default:
+				continue
+			}
+			duration := job.EndTime - job.StartTime
+			a.totalDuration += duration
+			a.totalBuildCount++
+			if a.maxDurationPipeline == nil || duration > a.maxDurationPipeline.MaxDuration {
+				a.maxDurationPipeline = &models.PipelineInfo{
+					PipelineName: taskP.WorkflowName,
+					DisplayName:  taskP.WorkflowDisplayName,
+					TaskID:       taskP.TaskID,
+					Type:         string(config.WorkflowTypeV4),
+					MaxDuration:  duration,
+				}
+			}
+		}
+	}
+}
+
 func GetAllPipelineTask(log *zap.SugaredLogger) error {
+	lock := cache.NewRedisLockWithExpiry(initBuildStatLockKey, 30*time.Minute)
+	if err := lock.TryLock(); err != nil {
+		log.Infof("initBuildStat is already running, skip duplicate trigger")
+		return nil
+	}
+	defer lock.Unlock()
+
 	count, err := mongodb.NewBuildStatColl().FindCount()
 	if err != nil {
 		log.Errorf("BuildStat FindCount err:%v", err)
@@ -62,13 +135,9 @@ func GetAllPipelineTask(log *zap.SugaredLogger) error {
 			return fmt.Errorf("list workflow build stat err: %v", err)
 		}
 		for _, buildStat := range buildStats {
-			err := mongodb.NewBuildStatColl().Create(buildStat)
-			if err != nil { //插入失败就更新
-				err = mongodb.NewBuildStatColl().Update(buildStat)
-				if err != nil {
-					log.Errorf("BuildStat Update err:%v", err)
-					continue
-				}
+			if err := mongodb.NewBuildStatColl().Update(buildStat); err != nil {
+				log.Errorf("BuildStat Update err:%v", err)
+				continue
 			}
 		}
 	}
@@ -76,138 +145,78 @@ func GetAllPipelineTask(log *zap.SugaredLogger) error {
 }
 
 func GetBuildStatByProdutName(productName string, startTimestamp int64, log *zap.SugaredLogger) ([]*models.BuildStat, error) {
-	buildStats := []*models.BuildStat{}
-	taskDateMap, err := getTaskDateMap(productName, startTimestamp)
-	if err != nil {
-		return buildStats, err
+	ctx := context.Background()
+	v4Option := &commonmongodb.ListWorkflowTaskV4Option{
+		ProjectName:  productName,
+		CreateTime:   startTimestamp,
+		ExcludeDebug: true,
+		Projection:   buildStatTaskProjection,
+		BatchSize:    statCursorBatchSize,
 	}
-
-	taskDateKeys := make([]string, 0, len(taskDateMap))
-	for taskDateMapKey := range taskDateMap {
-		taskDateKeys = append(taskDateKeys, taskDateMapKey)
-	}
-	sort.Strings(taskDateKeys)
-
-	for _, taskDate := range taskDateKeys {
-		var (
-			totalSuccess         = 0
-			totalFailure         = 0
-			totalTimeout         = 0
-			totalDuration        int64
-			maxDurationPipelines = make([]*models.PipelineInfo, 0)
-		)
-		//循环task任务获取需要的数据
-		for _, taskPreview := range taskDateMap[taskDate] {
-			switch taskP := taskPreview.(type) {
-			case *commonmodels.WorkflowTask:
-				stages := taskP.Stages
-				for _, stage := range stages {
-					for _, job := range stage.Jobs {
-						if job.JobType != string(config.JobZadigBuild) {
-							continue
-						}
-						if job.Status == config.StatusPassed {
-							totalSuccess++
-						} else if job.Status == config.StatusFailed {
-							totalFailure++
-						} else if job.Status == config.StatusTimeout {
-							totalTimeout++
-						} else {
-							continue
-						}
-						totalDuration += job.EndTime - job.StartTime
-						maxDurationPipeline := new(models.PipelineInfo)
-						maxDurationPipeline.PipelineName = taskP.WorkflowName
-						maxDurationPipeline.DisplayName = taskP.WorkflowDisplayName
-						maxDurationPipeline.TaskID = taskP.TaskID
-						maxDurationPipeline.Type = string(config.WorkflowTypeV4)
-						maxDurationPipeline.MaxDuration = job.EndTime - job.StartTime
-						maxDurationPipelines = append(maxDurationPipelines, maxDurationPipeline)
-
-					}
-				}
-			}
-		}
-		//比较maxDurationPipeline的MaxDuration的最大值
-		sort.SliceStable(maxDurationPipelines, func(i, j int) bool { return maxDurationPipelines[i].MaxDuration > maxDurationPipelines[j].MaxDuration })
-		buildStat := &models.BuildStat{}
-		buildStat.ProductName = productName
-		buildStat.TotalSuccess = totalSuccess
-		buildStat.TotalFailure = totalFailure
-		buildStat.TotalTimeout = totalTimeout
-		buildStat.TotalDuration = totalDuration
-		if len(maxDurationPipelines) > 0 {
-			buildStat.TotalBuildCount = len(maxDurationPipelines)
-			buildStat.MaxDuration = maxDurationPipelines[0].MaxDuration
-			buildStat.MaxDurationPipeline = maxDurationPipelines[0]
-		} else {
-			buildStat.TotalBuildCount = 0
-			buildStat.MaxDuration = 0
-			buildStat.MaxDurationPipeline = &models.PipelineInfo{}
-		}
-		buildStat.Date = taskDate
-		tt, _ := time.ParseInLocation(config.Date, taskDate, time.Local)
-		buildStat.CreateTime = tt.Unix()
-		buildStat.UpdateTime = time.Now().Unix()
-		buildStats = append(buildStats, buildStat)
-	}
-	return buildStats, nil
-}
-
-func getTaskDateMap(productName string, startTimestamp int64) (map[string][]interface{}, error) {
-	taskDateMap := make(map[string][]interface{})
-	option := &commonmongodb.ListAllTaskOption{Type: config.WorkflowType, ProductName: productName, CreateTime: startTimestamp}
-	cursor, err := commonmongodb.NewTaskColl().ListByCursor(option)
-	if err != nil {
-		return taskDateMap, fmt.Errorf("pipeline list err:%v", err)
-	}
-	for cursor.Next(context.Background()) {
-		var workflowTask taskmodels.Task
-		if err := cursor.Decode(&workflowTask); err != nil {
-			return taskDateMap, fmt.Errorf("decode workflow task err:%v", err)
-		}
-		time := time.Unix(workflowTask.CreateTime, 0)
-		date := time.Format(config.Date)
-		if _, isExist := taskDateMap[date]; isExist {
-			taskDateMap[date] = append(taskDateMap[date], &workflowTask)
-		} else {
-			tasks := make([]interface{}, 0)
-			tasks = append(tasks, &workflowTask)
-			taskDateMap[date] = tasks
-		}
-	}
-	v4Option := &commonmongodb.ListWorkflowTaskV4Option{ProjectName: productName, CreateTime: startTimestamp}
 	v4Cursor, err := commonmongodb.NewworkflowTaskv4Coll().ListByCursor(v4Option)
 	if err != nil {
-		return taskDateMap, fmt.Errorf("workflow v4 list err:%v", err)
+		return nil, fmt.Errorf("workflow v4 list err:%v", err)
 	}
-	for v4Cursor.Next(context.Background()) {
+	defer v4Cursor.Close(ctx)
+
+	dayAccMap := make(map[string]*buildStatDayAccumulator)
+	for v4Cursor.Next(ctx) {
 		var workflowTask commonmodels.WorkflowTask
 		if err := v4Cursor.Decode(&workflowTask); err != nil {
-			return taskDateMap, fmt.Errorf("decode workflow v4 task err:%v", err)
+			return nil, fmt.Errorf("decode workflow v4 task err:%v", err)
 		}
 		if workflowTask.IsDebug {
 			continue
 		}
-		time := time.Unix(workflowTask.CreateTime, 0)
-		date := time.Format(config.Date)
-		if _, isExist := taskDateMap[date]; isExist {
-			taskDateMap[date] = append(taskDateMap[date], &workflowTask)
-		} else {
-			tasks := make([]interface{}, 0)
-			tasks = append(tasks, &workflowTask)
-			taskDateMap[date] = tasks
+		date := time.Unix(workflowTask.CreateTime, 0).Format(config.Date)
+		acc, ok := dayAccMap[date]
+		if !ok {
+			acc = &buildStatDayAccumulator{}
+			dayAccMap[date] = acc
 		}
+		acc.addTask(&workflowTask)
 	}
-	if len(taskDateMap) == 0 {
-		localTime := time.Now().AddDate(0, 0, -1).In(time.Local)
-		date := localTime.Format(config.Date)
-		taskDateMap[date] = make([]interface{}, 0)
-		taskDateMap[date] = append(taskDateMap[date], []*taskmodels.Task{
-			{Stages: []*commonmodels.Stage{}},
-		})
+	if err := v4Cursor.Err(); err != nil {
+		return nil, fmt.Errorf("iterate workflow v4 cursor err:%v", err)
 	}
-	return taskDateMap, nil
+
+	nowTime := time.Now()
+	if len(dayAccMap) == 0 {
+		yesterday := nowTime.AddDate(0, 0, -1).In(time.Local).Format(config.Date)
+		dayAccMap[yesterday] = &buildStatDayAccumulator{}
+	}
+
+	taskDateKeys := make([]string, 0, len(dayAccMap))
+	for taskDate := range dayAccMap {
+		taskDateKeys = append(taskDateKeys, taskDate)
+	}
+	sort.Strings(taskDateKeys)
+
+	buildStats := make([]*models.BuildStat, 0, len(taskDateKeys))
+	for _, taskDate := range taskDateKeys {
+		acc := dayAccMap[taskDate]
+		buildStat := &models.BuildStat{
+			ProductName:     productName,
+			TotalSuccess:    acc.totalSuccess,
+			TotalFailure:    acc.totalFailure,
+			TotalTimeout:    acc.totalTimeout,
+			TotalDuration:   acc.totalDuration,
+			TotalBuildCount: acc.totalBuildCount,
+			Date:            taskDate,
+			UpdateTime:      nowTime.Unix(),
+		}
+		if acc.maxDurationPipeline != nil {
+			buildStat.MaxDuration = acc.maxDurationPipeline.MaxDuration
+			buildStat.MaxDurationPipeline = acc.maxDurationPipeline
+		} else {
+			buildStat.MaxDuration = 0
+			buildStat.MaxDurationPipeline = &models.PipelineInfo{}
+		}
+		tt, _ := time.ParseInLocation(config.Date, taskDate, time.Local)
+		buildStat.CreateTime = tt.Unix()
+		buildStats = append(buildStats, buildStat)
+	}
+	return buildStats, nil
 }
 
 type dailyBuildStat struct {

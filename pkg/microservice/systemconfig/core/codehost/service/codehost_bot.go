@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/xanzy/go-gitlab"
+	"golang.org/x/time/rate"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/systemconfig/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/systemconfig/core/codehost/repository/models"
@@ -96,7 +97,12 @@ func getGitLabUsername(codeHost *models.CodeHost, token string) (string, error) 
 		}
 		transport.Proxy = http.ProxyURL(proxyURL)
 	}
-	cli, err := gitlab.NewClient(token, gitlab.WithBaseURL(codeHost.Address), gitlab.WithHTTPClient(&http.Client{Transport: transport, Timeout: 30 * time.Second}))
+	cli, err := gitlab.NewClient(
+		token,
+		gitlab.WithBaseURL(codeHost.Address),
+		gitlab.WithHTTPClient(&http.Client{Transport: transport, Timeout: 30 * time.Second}),
+		gitlab.WithCustomLimiter(rate.NewLimiter(rate.Inf, 0)),
+	)
 	if err != nil {
 		return "", err
 	}

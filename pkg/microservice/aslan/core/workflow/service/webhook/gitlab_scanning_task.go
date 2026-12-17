@@ -247,7 +247,7 @@ func (gmem *gitlabPushEventMatcherForScanning) GetHookRepo(hookRepo *commonmodel
 
 func (gpem *gitlabPushEventMatcherForScanning) Match(hookRepo *commonmodels.ScanningHook) (bool, error) {
 	ev := gpem.event
-	if hookRepo == nil {
+	if hookRepo == nil || isGitlabBranchDeletionPushEvent(ev) {
 		return false, nil
 	}
 	if (hookRepo.RepoOwner + "/" + hookRepo.RepoName) == ev.Project.PathWithNamespace {
