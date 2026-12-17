@@ -145,6 +145,7 @@ func (w *pod) Resource() *resource.Pod {
 		ContainersReady:   containersReady,
 		ContainersMessage: containersMessage,
 		Containers:        []resource.Container{},
+		InitContainers:    []resource.Container{},
 		NodeName:          w.Spec.NodeName,
 		HostIP:            w.Status.HostIP,
 		Succeed:           w.Succeeded(),
@@ -169,36 +170,7 @@ func (w *pod) Resource() *resource.Pod {
 	}
 
 	for _, container := range containersStatus {
-		cs := resource.Container{
-			Name:         container.Name,
-			RestartCount: container.RestartCount,
-			Ready:        container.Ready,
-			Ports:        []resource.ContainerPort{},
-		}
-
-		if container.State.Running != nil {
-			cs.Status = "running"
-			cs.StartedAt = container.State.Running.StartedAt.Unix()
-		}
-
-		if container.State.Waiting != nil {
-			cs.Status = "waiting"
-			cs.Message = container.State.Waiting.Message
-			cs.Reason = container.State.Waiting.Reason
-		}
-
-		if container.State.Terminated != nil {
-			cs.Status = "terminated"
-			cs.Message = container.State.Terminated.Message
-
-			if container.State.Terminated.ExitCode != 0 {
-				cs.Message += fmt.Sprintf("exit code (%d)", container.State.Terminated.ExitCode)
-			}
-
-			cs.Reason = container.State.Terminated.Reason
-			cs.StartedAt = container.State.Terminated.StartedAt.Unix()
-			cs.FinishedAt = container.State.Terminated.FinishedAt.Unix()
-		}
+		cs := containerResource(container, containerPortsMap[container.Name])
 
 		// 如果镜像hash一致，但是tag不同，kube list pod会随机拿一个容器和镜像名称返回，会导致跟实际更新的镜像tag不一致
 		// 暂时用 w.Spec.Containers 来获取最新的镜像名称
@@ -219,20 +191,19 @@ func (w *pod) Resource() *resource.Pod {
 			}
 		}
 
-		ports, ok := containerPortsMap[container.Name]
-		if ok && ports != nil {
-			for _, port := range ports {
-				cs.Ports = append(cs.Ports, resource.ContainerPort{
-					Name:          port.Name,
-					HostPort:      port.HostPort,
-					ContainerPort: port.ContainerPort,
-					Protocol:      resource.Protocol(port.Protocol),
-					HostIP:        port.HostIP,
-				})
-			}
-		}
-
 		p.Containers = append(p.Containers, cs)
+	}
+
+	initStatuses := make(map[string]corev1.ContainerStatus, len(w.Status.InitContainerStatuses))
+	for _, status := range w.Status.InitContainerStatuses {
+		initStatuses[status.Name] = status
+	}
+	for _, container := range w.Spec.InitContainers {
+		status := initStatuses[container.Name]
+		status.Name = container.Name
+		cs := containerResource(status, container.Ports)
+		cs.Image = container.Image
+		p.InitContainers = append(p.InitContainers, cs)
 	}
 
 	// Note: Seems that in K8s versions [v1.16, v1.22], EphemeralContainerStatuses exist but are empty while in K8s versions
@@ -273,4 +244,48 @@ func (w *pod) Resource() *resource.Pod {
 	}
 
 	return p
+}
+
+func containerResource(container corev1.ContainerStatus, ports []corev1.ContainerPort) resource.Container {
+	cs := resource.Container{
+		Name:         container.Name,
+		RestartCount: container.RestartCount,
+		Ready:        container.Ready,
+		Ports:        []resource.ContainerPort{},
+	}
+
+	if container.State.Running != nil {
+		cs.Status = "running"
+		cs.StartedAt = container.State.Running.StartedAt.Unix()
+	}
+
+	if container.State.Waiting != nil {
+		cs.Status = "waiting"
+		cs.Message = container.State.Waiting.Message
+		cs.Reason = container.State.Waiting.Reason
+	}
+
+	if container.State.Terminated != nil {
+		cs.Status = "terminated"
+		cs.Message = container.State.Terminated.Message
+
+		if container.State.Terminated.ExitCode != 0 {
+			cs.Message += fmt.Sprintf("exit code (%d)", container.State.Terminated.ExitCode)
+		}
+
+		cs.Reason = container.State.Terminated.Reason
+		cs.StartedAt = container.State.Terminated.StartedAt.Unix()
+		cs.FinishedAt = container.State.Terminated.FinishedAt.Unix()
+		cs.ExitCode = &container.State.Terminated.ExitCode
+	}
+	for _, port := range ports {
+		cs.Ports = append(cs.Ports, resource.ContainerPort{
+			Name:          port.Name,
+			HostPort:      port.HostPort,
+			ContainerPort: port.ContainerPort,
+			Protocol:      resource.Protocol(port.Protocol),
+			HostIP:        port.HostIP,
+		})
+	}
+	return cs
 }
