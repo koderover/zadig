@@ -246,6 +246,42 @@ func (s *state) candidate() string { return filepath.Join(s.Directory, "candidat
 func (s *state) backup() string    { return filepath.Join(s.Directory, "previous"+extension()) }
 func (s *state) helper() string    { return filepath.Join(s.Directory, "helper"+extension()) }
 
+// PrepareManualInstall clears any prior upgrade state before an explicit manual
+// install or recovery, refusing only while an upgrade helper is actively running.
+func PrepareManualInstall() error {
+	p, err := statePath()
+	if err != nil {
+		return err
+	}
+	helperLock, err := tryLock(p + ".helper.lock")
+	if errors.Is(err, errLocked) {
+		return fmt.Errorf("agent upgrade is being applied")
+	}
+	if err != nil {
+		return err
+	}
+	defer helperLock.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stateLock, err := waitLock(ctx, p+".lock")
+	if err != nil {
+		return err
+	}
+	defer stateLock.Close()
+
+	if s, readErr := readStateLocked(p); readErr == nil && s != nil && s.Directory != "" {
+		_ = os.RemoveAll(s.Directory)
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear upgrade state: %w", err)
+	}
+	if err := os.Remove(p + ".backup"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear upgrade state backup: %w", err)
+	}
+	return nil
+}
+
 // CheckStartup is called with the instance lock held, before loading or writing
 // agent configuration. Interrupted replacements are recovered by the helper.
 func CheckStartup() error {
