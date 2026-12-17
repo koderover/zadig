@@ -126,11 +126,7 @@ func heartbeatAgentUpgrade(vm *commonmodels.PrivateKey, params *HeartbeatParamet
 				validVersion = strings.TrimPrefix(params.AgentVersion, "v") == strings.TrimPrefix(task.FromVersion, "v")
 			}
 			if validVersion && (report.Status != task.Status || report.Error != task.Error) {
-				copy := *report
-				if len(copy.Error) > 2048 {
-					copy.Error = copy.Error[:2048]
-				}
-				if err := coll.ReportAgentUpgrade(vm.ID, task, &copy); err != nil {
+				if err := coll.ReportAgentUpgrade(vm.ID, task, report); err != nil {
 					return err
 				}
 			}
