@@ -17,15 +17,17 @@ RUN --mount=type=cache,target=/gocache \
       ZADIG_AGENT_VERSION="$ZADIG_AGENT_VERSION" \
       BUILD_COMMIT="$BUILD_COMMIT" && \
     go run ./cmd/zadig-agent-release \
-      --version "$ZADIG_AGENT_VERSION" --dir cmd/zadig-agent/out && \
-    printf 'ok\n' > cmd/zadig-agent/out/healthz
+      --version "$ZADIG_AGENT_VERSION" --dir cmd/zadig-agent/out
 
-FROM nginx:alpine
-COPY docker/resource-server-nginx.conf /etc/nginx/nginx.conf
-COPY --from=build /src/cmd/zadig-agent/out/ /usr/share/nginx/html/agent-resources/
-COPY pkg/microservice/aslan/core/vm/service/installer/install.sh /usr/share/nginx/html/agent-resources/install.sh
-COPY pkg/microservice/aslan/core/vm/service/installer/install.ps1 /usr/share/nginx/html/agent-resources/install.ps1
-USER 101
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN --mount=type=cache,target=/gocache \
+    GOOS="${TARGETOS:-linux}" GOARCH="${TARGETARCH:-amd64}" \
+      go build -trimpath -ldflags="-s -w" -o /out/resource-server ./cmd/resource-server
+
+FROM scratch
+COPY --from=build /out/resource-server /resource-server
+COPY --from=build /src/cmd/zadig-agent/out/ /agent-resources/
+USER 101:101
 EXPOSE 8080
-ENTRYPOINT ["nginx"]
-CMD ["-g", "daemon off;"]
+ENTRYPOINT ["/resource-server"]
