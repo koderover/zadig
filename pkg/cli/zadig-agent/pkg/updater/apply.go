@@ -258,7 +258,9 @@ func replaceExecutable(s *state) error {
 	if err := os.Chmod(s.candidate(), info.Mode().Perm()); err != nil {
 		return fmt.Errorf("preserve agent executable permissions: %w", err)
 	}
-	if err := replaceFile(s.Executable, s.backup()); err != nil {
+	// Copy the current executable to backup before replacing it so an
+	// interruption between steps never leaves s.Executable missing.
+	if err := copyFile(s.Executable, s.backup(), info.Mode().Perm()); err != nil {
 		return err
 	}
 	return replaceFile(s.candidate(), s.Executable)

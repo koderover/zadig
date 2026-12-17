@@ -167,10 +167,6 @@ func Install(options Options) (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
 	account, err := user.Current()
 	if err != nil {
 		return nil, err
@@ -189,7 +185,10 @@ func Install(options Options) (*Settings, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Settings{Backend: backend, Executable: executable, Home: filepath.Dir(filepath.Dir(homePath)), Directory: cwd, User: account.Username, AutoStart: options.AutoStart}
+	// Use the agent's stable home directory rather than the installer's current
+	// working directory, which may be temporary and removed later.
+	home := filepath.Dir(filepath.Dir(homePath))
+	s := &Settings{Backend: backend, Executable: executable, Home: home, Directory: home, User: account.Username, AutoStart: options.AutoStart}
 	for _, name := range []string{"PATH", "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "ZADIG_AGENT_UPGRADE_CA_FILE", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
 		if value, ok := os.LookupEnv(name); ok {
 			if name == "HOME" && runtime.GOOS != "windows" {
