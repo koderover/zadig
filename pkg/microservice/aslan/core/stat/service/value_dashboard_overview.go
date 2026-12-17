@@ -6,6 +6,8 @@ import (
 	"math"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	aslanconfig "github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/repository/models"
@@ -112,14 +114,27 @@ func PreviewValueOverview(ctx context.Context, year int, cfg *models.ValueConfig
 	return computeValueOverview(ctx, period, cfg)
 }
 
+// computeValueOverview 统计价值测算数据并计算结果。各项次数和 AI 辅助数据互不依赖，同时查询。
 func computeValueOverview(ctx context.Context, period *ValuePeriod, cfg *models.ValueConfig) (*ValueOverview, error) {
-	stats, err := collectValueStats(ctx, period)
-	if err != nil {
-		log.Errorf("统计 %d 年价值测算数据失败: %v", period.Year, err)
-		return nil, e.NewWithDesc(e.ErrInternalError, "价值测算数据统计失败，请稍后重试")
-	}
-	ai, err := collectAISavedDays(ctx, period)
-	if err != nil {
+	var (
+		stats *ValueStats
+		ai    *aiSavedDays
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		if stats, err = collectValueStats(gctx, period); err != nil {
+			log.Errorf("统计 %d 年价值测算数据失败: %v", period.Year, err)
+			return e.NewWithDesc(e.ErrInternalError, "价值测算数据统计失败，请稍后重试")
+		}
+		return nil
+	})
+	g.Go(func() error {
+		var err error
+		ai, err = collectAISavedDays(gctx, period)
+		return err
+	})
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 	return calculateValueOverview(period, valueWorkdays(period), stats, ai, cfg), nil
@@ -215,7 +230,7 @@ func collectAISavedDays(ctx context.Context, period *ValuePeriod) (*aiSavedDays,
 }
 
 // collectAIAssistantSavedDays 返回故障排查、巡检诊断节省的人天，以及数据是否完整。
-// Zadig AI 的使用数据只保留最近 365 天，只能统计统计期间与保留范围重叠的部分。
+// Zadig AI 的使用数据只保留最近 365 天，只能统计期间内与保留范围重叠的部分。
 // 是否完整按统计期间的开始时间判断，而不是按是否往年判断：闰年的 12 月 31 日查看当年时，开始时间也已超出保留范围。
 // 数据暂时不可用（例如未配置 AI 统计数据库）时不影响其他卡片，故障排查和巡检诊断按 0 计算。
 // complete 只表示保留范围，不因数据不可用而变化，避免未使用 Zadig AI 的环境一直提示数据不完整。

@@ -29,7 +29,6 @@ const (
 	defaultServiceCostCurrent   = 15000
 	defaultAnnualSalary         = 375000
 	valueBeforeIncreaseRate     = 1.3
-	valueConfigDecimalPlaces    = 2
 	secondsPerMinute            = 60.0
 	secondsPerHour              = 3600.0
 )
@@ -160,31 +159,42 @@ func validateValueConfig(cfg *models.ValueConfig) error {
 // buildDefaultValueConfig 计算某一年的系统默认值：
 //   - 「当前」值尽量从该年的数据统计，统计不到时使用原型默认值；发布审批平均耗时和年故障次数统计不到时为 0。
 //   - 「引入 Zadig 前」值为「当前」值增加 30%，年故障次数四舍五入取整。
+//   - 耗时不做舍入，保留原始精度参与计算，由前端展示时舍入。以小时为单位的短任务如果提前保留两位小数，
+//     例如 30 秒约为 0.0083 小时，会变成 0.01，再乘以 1.3 仍是 0.01，节省时间被算成 0。
 //   - 从建项到首次上线周期、单次故障损失、研发综合年薪无法统计，「当前」使用固定值。
 //   - 单服务资源消耗没有资源价格和用量历史，不按增加 30% 计算，前后都使用固定值。
 func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod) (*models.ValueConfig, error) {
 	start, end := period.Start.Unix(), period.End.Unix()
 	production, nonProduction := true, false
-	passed := []string{string(config.StatusPassed)}
+	// 各项平均耗时只取执行成功的任务。
+	passedJobs := func(types []string, production *bool) *commonrepo.JobDurationStatOption {
+		return &commonrepo.JobDurationStatOption{
+			StartTime:  start,
+			EndTime:    end,
+			Types:      types,
+			Statuses:   []string{string(config.StatusPassed)},
+			Production: production,
+		}
+	}
 
-	build, err := averageJobDuration(ctx, start, end, []string{string(config.JobZadigBuild)}, passed, nil, secondsPerMinute, defaultBuildMinutes)
+	build, err := averageJobDuration(ctx, passedJobs([]string{string(config.JobZadigBuild)}, nil), secondsPerMinute, defaultBuildMinutes)
 	if err != nil {
 		return nil, fmt.Errorf("统计构建耗时失败: %w", err)
 	}
-	nonProdDeploy, err := averageJobDuration(ctx, start, end, valueDeployJobTypes, passed, &nonProduction, secondsPerMinute, defaultNonProdDeployMinutes)
+	nonProdDeploy, err := averageJobDuration(ctx, passedJobs(valueDeployJobTypes, &nonProduction), secondsPerMinute, defaultNonProdDeployMinutes)
 	if err != nil {
 		return nil, fmt.Errorf("统计非生产部署耗时失败: %w", err)
 	}
 	// 单独执行的测试也会创建工作流任务，记录为 zadig-test 任务，这里一并统计。
-	test, err := averageJobDuration(ctx, start, end, []string{string(config.JobZadigTesting)}, passed, nil, secondsPerMinute, defaultTestMinutes)
+	test, err := averageJobDuration(ctx, passedJobs([]string{string(config.JobZadigTesting)}, nil), secondsPerMinute, defaultTestMinutes)
 	if err != nil {
 		return nil, fmt.Errorf("统计测试耗时失败: %w", err)
 	}
-	prodDeploy, err := averageJobDuration(ctx, start, end, valueDeployJobTypes, passed, &production, secondsPerHour, defaultProdDeployHours)
+	prodDeploy, err := averageJobDuration(ctx, passedJobs(valueDeployJobTypes, &production), secondsPerHour, defaultProdDeployHours)
 	if err != nil {
 		return nil, fmt.Errorf("统计生产部署耗时失败: %w", err)
 	}
-	change, err := averageJobDuration(ctx, start, end, valueChangeJobTypes, passed, nil, secondsPerHour, defaultChangeHours)
+	change, err := averageJobDuration(ctx, passedJobs(valueChangeJobTypes, nil), secondsPerHour, defaultChangeHours)
 	if err != nil {
 		return nil, fmt.Errorf("统计配置/数据变更耗时失败: %w", err)
 	}
@@ -219,23 +229,17 @@ func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod) (*models.
 	}, nil
 }
 
-// averageJobDuration 返回任务的平均耗时，按 unitSeconds 换算单位；没有任务时返回 fallback。
-func averageJobDuration(ctx context.Context, start, end int64, types, statuses []string, production *bool, unitSeconds, fallback float64) (float64, error) {
-	stat, err := commonrepo.NewJobInfoColl().GetJobDurationStat(ctx, &commonrepo.JobDurationStatOption{
-		StartTime:           start,
-		EndTime:             end,
-		Types:               types,
-		Statuses:            statuses,
-		Production:          production,
-		ExcludeZeroDuration: true,
-	})
+// averageJobDuration 返回任务的平均耗时，按 unitSeconds 换算单位，不做舍入。
+// 耗时为 0 的任务（例如 1 秒内完成）也计入平均值；只有完全没有任务时才返回 fallback。
+func averageJobDuration(ctx context.Context, opt *commonrepo.JobDurationStatOption, unitSeconds, fallback float64) (float64, error) {
+	stat, err := commonrepo.NewJobInfoColl().GetJobDurationStat(ctx, opt)
 	if err != nil {
 		return 0, err
 	}
 	if stat.Count == 0 {
 		return fallback, nil
 	}
-	return roundValue(float64(stat.TotalDuration) / float64(stat.Count) / unitSeconds), nil
+	return float64(stat.TotalDuration) / float64(stat.Count) / unitSeconds, nil
 }
 
 // releasePlanDurations 返回上线前人工准备耗时和发布审批平均耗时，单位为小时。
@@ -249,11 +253,11 @@ func releasePlanDurations(ctx context.Context, start, end int64) (prepare, appro
 
 	var prepareCount, prepareSeconds, approvalCount, approvalSeconds int64
 	for _, plan := range plans {
-		if plan.PlanningTime > 0 && plan.FinishPlanningTime > plan.PlanningTime {
+		if plan.PlanningTime > 0 && plan.FinishPlanningTime >= plan.PlanningTime {
 			prepareCount++
 			prepareSeconds += plan.FinishPlanningTime - plan.PlanningTime
 		}
-		if plan.Approval != nil && plan.Approval.Enabled && plan.ApprovalTime > plan.FinishPlanningTime {
+		if plan.Approval != nil && plan.Approval.Enabled && plan.ApprovalTime > 0 && plan.ApprovalTime >= plan.FinishPlanningTime {
 			approvalCount++
 			approvalSeconds += plan.ApprovalTime - plan.FinishPlanningTime
 		}
@@ -265,8 +269,6 @@ func releasePlanDurations(ctx context.Context, start, end int64) (prepare, appro
 		EndTime:   end,
 		Types:     []string{string(config.JobApproval)},
 		Statuses:  []string{string(config.StatusPassed), string(config.StatusReject)},
-		// 耗时为 0 的记录没有实际等待，不计入平均值。
-		ExcludeZeroDuration: true,
 	})
 	if err != nil {
 		return 0, 0, fmt.Errorf("统计工作流审批耗时失败: %w", err)
@@ -276,10 +278,10 @@ func releasePlanDurations(ctx context.Context, start, end int64) (prepare, appro
 
 	prepare = defaultReleasePrepareHours
 	if prepareCount > 0 {
-		prepare = roundValue(float64(prepareSeconds) / float64(prepareCount) / secondsPerHour)
+		prepare = float64(prepareSeconds) / float64(prepareCount) / secondsPerHour
 	}
 	if approvalCount > 0 {
-		approval = roundValue(float64(approvalSeconds) / float64(approvalCount) / secondsPerHour)
+		approval = float64(approvalSeconds) / float64(approvalCount) / secondsPerHour
 	}
 	return prepare, approval, nil
 }
@@ -303,10 +305,5 @@ func productionRollbackCount(ctx context.Context, start, end int64) (float64, er
 }
 
 func increasedPair(current float64) models.ValuePair {
-	return models.ValuePair{Before: roundValue(current * valueBeforeIncreaseRate), Current: current}
-}
-
-func roundValue(v float64) float64 {
-	scale := math.Pow(10, valueConfigDecimalPlaces)
-	return math.Round(v*scale) / scale
+	return models.ValuePair{Before: current * valueBeforeIncreaseRate, Current: current}
 }

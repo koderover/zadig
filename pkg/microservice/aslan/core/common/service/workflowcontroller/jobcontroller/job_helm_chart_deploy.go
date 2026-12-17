@@ -189,6 +189,6 @@ func (c *HelmChartDeployJobCtl) SaveInfo(ctx context.Context) error {
 
 		ServiceType: setting.HelmDeployType,
 		TargetEnv:   c.jobTaskSpec.Env,
-		Production:  true,
+		Production:  c.jobTaskSpec.Production,
 	})
 }

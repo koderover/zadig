@@ -579,8 +579,14 @@ func GetBuildTrendMeasure(startDate int64, endDate int64, productNames []string,
 			totalFailure += buildStat.TotalFailure
 			totalTimeout += buildStat.TotalTimeout
 		}
+		// 数据不超过一个汇总周期时合并为一个点，日期取当前时间；查询范围在今天之前就结束时（例如价值大盘查看往年），
+		// 取结束时间所在的那天。这里的结束时间包含在查询范围内。
+		day := time.Now().Unix()
+		if endDate > 0 && endDate < day {
+			day = endDate
+		}
 		sumData := &sumData{
-			Day: time.Now().Unix(),
+			Day: day,
 			CurrentDay: &CurrentDay{
 				Success: totalSuccess,
 				Failure: totalFailure,
@@ -596,7 +602,8 @@ func GetBuildTrendMeasure(startDate int64, endDate int64, productNames []string,
 				totalTimeout += buildStat.TotalTimeout
 			}
 
-			if ((index + 1) % config.Day) == 0 {
+			// 每满 7 天生成一个汇总点；最后不足 7 天的数据也生成一个点，避免遗漏。
+			if ((index+1)%config.Day) == 0 || index == len(buildStatDateKeys)-1 {
 				date, err := time.ParseInLocation(config.Date, buildStatDate, time.Local)
 				if err != nil {
 					log.Errorf("Failed to parse date: %s, the error is: %+v", buildStatDate, err)
