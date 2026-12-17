@@ -20,7 +20,7 @@ func agentResourceURL() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		base = strings.TrimRight(server, "/") + "/agent-resources"
+		base = strings.TrimRight(server, "/") + agentResourcesRoutePath
 	}
 	if err := validateAgentInstallURL(base); err != nil {
 		return "", fmt.Errorf("invalid agent resource URL: %w", err)

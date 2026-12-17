@@ -80,13 +80,20 @@ func RequestAgentUpgrade(ctx context.Context, id, user string, force bool, logge
 	if err != nil {
 		return nil, err
 	}
+	fetchURL := manifestURL
+	if isInternalAgentResourceBase(base) {
+		fetchURL, err = agentupgrade.ManifestURL(internalResourceServerURL()+"/agent-resources", version)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	client, err := agentupgrade.HTTPClient()
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := agentupgrade.FetchManifest(ctx, client, manifestURL, version)
+	manifest, err := agentupgrade.FetchManifest(ctx, client, fetchURL, version, "")
 	if err != nil {
 		return nil, fmt.Errorf("validate agent release: %w", err)
 	}

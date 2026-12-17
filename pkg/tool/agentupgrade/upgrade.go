@@ -19,15 +19,16 @@ import (
 type Status string
 
 const (
-	Pending      Status = "pending"
-	Downloading  Status = "downloading"
-	Draining     Status = "draining"
-	Restarting   Status = "restarting"
-	Verifying    Status = "verifying"
-	Succeeded    Status = "succeeded"
-	Failed       Status = "failed"
-	RolledBack   Status = "rolled_back"
-	MaxAssetSize int64  = 512 << 20
+	Pending          Status = "pending"
+	Downloading      Status = "downloading"
+	Draining         Status = "draining"
+	Restarting       Status = "restarting"
+	Verifying        Status = "verifying"
+	Succeeded        Status = "succeeded"
+	Failed           Status = "failed"
+	RolledBack       Status = "rolled_back"
+	MaxAssetSize     int64  = 512 << 20
+	AgentTokenHeader        = "X-Zadig-Agent-Token"
 )
 
 type Task struct {
@@ -197,13 +198,16 @@ func HTTPClient() (*http.Client, error) {
 	}}, nil
 }
 
-func Get(ctx context.Context, client *http.Client, raw string, limit int64) ([]byte, error) {
+func Get(ctx context.Context, client *http.Client, raw string, limit int64, token string) ([]byte, error) {
 	if _, err := ValidateURL(raw); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, err
+	}
+	if token != "" {
+		req.Header.Set(AgentTokenHeader, token)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -223,8 +227,8 @@ func Get(ctx context.Context, client *http.Client, raw string, limit int64) ([]b
 	return data, nil
 }
 
-func FetchManifest(ctx context.Context, client *http.Client, raw, version string) (*Manifest, error) {
-	data, err := Get(ctx, client, raw, 1<<20)
+func FetchManifest(ctx context.Context, client *http.Client, raw, version, token string) (*Manifest, error) {
+	data, err := Get(ctx, client, raw, 1<<20, token)
 	if err != nil {
 		return nil, err
 	}

@@ -64,7 +64,7 @@ cleanup() {
 trap cleanup EXIT
 protocols='=https'
 case "$download_url" in http://*) protocols='=http,https' ;; esac
-curl --proto "$protocols" --proto-redir "$protocols" -fsSL "$download_url" -o "$agent_file"
+curl --proto "$protocols" --proto-redir "$protocols" -fsSL -H "X-Zadig-Agent-Token: $token" "$download_url" -o "$agent_file"
 if "$upgrade" && { [ -e "$agent" ] || [ -L "$agent" ]; }; then
     run_as_root "$agent" stop
     sleep 6

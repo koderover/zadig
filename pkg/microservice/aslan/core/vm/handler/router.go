@@ -36,6 +36,8 @@ func (*Router) Inject(router *gin.RouterGroup) {
 	{
 		vmAgent.GET("/install.sh", GetAgentUnixInstallScript)
 		vmAgent.GET("/install.ps1", GetAgentWindowsInstallScript)
+		vmAgent.GET("/resources/:filename", DownloadAgentResource)
+		vmAgent.HEAD("/resources/:filename", DownloadAgentResource)
 		vmAgent.POST("/register", RegisterAgent)
 		vmAgent.POST("/verify", VerifyAgent)
 		vmAgent.POST("/heartbeat", HeartbeatAgent)
