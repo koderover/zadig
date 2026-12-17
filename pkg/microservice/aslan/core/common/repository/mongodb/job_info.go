@@ -712,11 +712,12 @@ type JobDurationStatOption struct {
 	StartTime int64
 	EndTime   int64
 	Types     []string
-	Statuses  []string
+	// Statuses 为空时不按状态过滤。
+	Statuses []string
+	// ExcludeSkipped 为 true 时不统计跳过的任务。跳过的任务没有实际执行，但也会写入执行记录。
+	ExcludeSkipped bool
 	// Production 为空时不区分生产和非生产环境。
 	Production *bool
-	// ExcludeZeroDuration 为 true 时不统计耗时为 0 的任务，计算平均耗时时使用。
-	ExcludeZeroDuration bool
 }
 
 // GetJobDurationStat 统计开始时间在 [StartTime, EndTime) 内的任务的次数和总耗时（秒）。
@@ -725,11 +726,10 @@ func (c *JobInfoColl) GetJobDurationStat(ctx context.Context, opt *JobDurationSt
 		"start_time": bson.M{"$gte": opt.StartTime, "$lt": opt.EndTime},
 		"type":       bson.M{"$in": opt.Types},
 	}
-	if opt.ExcludeZeroDuration {
-		query["duration"] = bson.M{"$gt": 0}
-	}
 	if len(opt.Statuses) > 0 {
 		query["status"] = bson.M{"$in": opt.Statuses}
+	} else if opt.ExcludeSkipped {
+		query["status"] = bson.M{"$ne": string(config.StatusSkipped)}
 	}
 	if opt.Production != nil {
 		query["production"] = *opt.Production
@@ -759,40 +759,70 @@ func (c *JobInfoColl) GetJobDurationStat(ctx context.Context, opt *JobDurationSt
 	return resp, cursor.Err()
 }
 
-// ProductionDeployTask 是包含生产环境部署任务的一次工作流执行。
+// ProductionDeployTask 是包含生产部署任务的一次工作流执行。
 type ProductionDeployTask struct {
 	WorkflowName string `bson:"workflow_name"`
 	TaskID       int64  `bson:"task_id"`
-	// StartTime 是该次执行中最早的生产部署任务的开始时间。
-	StartTime int64 `bson:"start_time"`
+	// DeployTime 是该次执行在查询范围内最早的生产部署任务的开始时间。
+	DeployTime int64 `bson:"deploy_time"`
 }
 
 // ListProductionDeployTasks 列出生产部署任务开始时间在 [startTime, endTime) 内的工作流执行，同一次执行只返回一条。
+// 跳过的部署任务没有部署到生产环境，不计入；一次执行中的生产部署全部被跳过时，该执行不会返回。
+// 每次执行单独返回一条，不按工作流汇总成数组，避免单个工作流执行次数很多时超出 MongoDB 单个文档 16 MB 的限制。
 func (c *JobInfoColl) ListProductionDeployTasks(ctx context.Context, startTime, endTime int64, deployTypes []string) ([]*ProductionDeployTask, error) {
 	pipeline := []bson.M{
 		{"$match": bson.M{
 			"start_time": bson.M{"$gte": startTime, "$lt": endTime},
 			"type":       bson.M{"$in": deployTypes},
 			"production": true,
+			"status":     bson.M{"$ne": string(config.StatusSkipped)},
 		}},
 		{"$group": bson.M{
-			"_id":        bson.M{"workflow_name": "$workflow_name", "task_id": "$task_id"},
-			"start_time": bson.M{"$min": "$start_time"},
+			"_id":         bson.M{"workflow_name": "$workflow_name", "task_id": "$task_id"},
+			"deploy_time": bson.M{"$min": "$start_time"},
 		}},
-		{"$project": bson.M{
-			"_id":           0,
-			"workflow_name": "$_id.workflow_name",
-			"task_id":       "$_id.task_id",
-			"start_time":    1,
-		}},
+		{"$project": bson.M{"_id": 0, "workflow_name": "$_id.workflow_name", "task_id": "$_id.task_id", "deploy_time": 1}},
 	}
 
 	cursor, err := c.Aggregate(ctx, pipeline)
 	if err != nil {
 		return nil, err
 	}
-
 	resp := make([]*ProductionDeployTask, 0)
+	if err := cursor.All(ctx, &resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// ListProductionDeployedBefore 返回 tasks 中在 [earliest, before) 内已有生产部署任务的执行。
+// earliest 传这些执行中最早的工作流创建时间，执行创建之前不可能有部署，查询范围因此很小。
+func (c *JobInfoColl) ListProductionDeployedBefore(ctx context.Context, tasks []WorkflowNameAndID, earliest, before int64, deployTypes []string) ([]WorkflowNameAndID, error) {
+	resp := make([]WorkflowNameAndID, 0)
+	if len(tasks) == 0 {
+		return resp, nil
+	}
+
+	orConditions := make([]bson.M, 0, len(tasks))
+	for _, task := range tasks {
+		orConditions = append(orConditions, bson.M{"workflow_name": task.WorkflowName, "task_id": task.TaskID})
+	}
+	pipeline := []bson.M{
+		{"$match": bson.M{
+			"start_time": bson.M{"$gte": earliest, "$lt": before},
+			"type":       bson.M{"$in": deployTypes},
+			"production": true,
+			"status":     bson.M{"$ne": string(config.StatusSkipped)},
+			"$or":        orConditions,
+		}},
+		{"$group": bson.M{"_id": bson.M{"workflow_name": "$workflow_name", "task_id": "$task_id"}}},
+		{"$project": bson.M{"_id": 0, "workflow_name": "$_id.workflow_name", "task_id": "$_id.task_id"}},
+	}
+	cursor, err := c.Aggregate(ctx, pipeline)
+	if err != nil {
+		return nil, err
+	}
 	if err := cursor.All(ctx, &resp); err != nil {
 		return nil, err
 	}

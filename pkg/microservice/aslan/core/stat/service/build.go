@@ -43,8 +43,16 @@ type dashboardBuildDaily struct {
 	Total   int    `json:"total"`
 }
 
+// GetBuildTotalAndSuccess 返回构建总次数、成功次数和趋势，时间范围为左闭右开 [StartDate, EndDate)。
+// 往年的结束时间传下一年 1 月 1 日零点，当年传当前时间。
 func GetBuildTotalAndSuccess(args *models.BuildStatOption, log *zap.SugaredLogger) (*dashboardBuild, error) {
-	buildWeeklyTrend, err := GetBuildTrendMeasure(args.StartDate, args.EndDate, []string{}, log)
+	// 趋势使用的每日构建统计按 create_time（当天零点）查询，且包含结束时间，这里减一秒，
+	// 与总次数的 [StartDate, EndDate) 保持一致，避免把结束时间那一天（例如下一年 1 月 1 日）算进趋势。
+	trendEnd := args.EndDate
+	if trendEnd > 0 {
+		trendEnd--
+	}
+	buildWeeklyTrend, err := GetBuildTrendMeasure(args.StartDate, trendEnd, []string{}, log)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return &dashboardBuild{
