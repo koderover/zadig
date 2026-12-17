@@ -35,6 +35,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	hc "github.com/mittwald/go-helm-client"
@@ -58,8 +59,13 @@ import (
 	v1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1beta1"
 	"k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/restmapper"
+	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -74,6 +80,7 @@ import (
 const HelmPluginsDirectory = "/app/.helm/helmplugin"
 
 var repoInfo *repo.File
+var repoOpMu sync.Mutex
 var generalSettings *cli.EnvSettings
 var helmVariableRegexp = regexp.MustCompile(config.VariableRegEx)
 
@@ -88,14 +95,16 @@ func init() {
 
 type HelmClient struct {
 	*hc.HelmClient
-	kubeClient     client.Client
-	ClusterID      string
-	Namespace      string
-	KubeVersion    *helmchartutil.KubeVersion
-	lock           *sync.Mutex
-	RestConfig     *rest.Config
-	RegistryClient *registry.Client
-	Transport      *http.Transport
+	kubeClient       client.Client
+	ClusterID        string
+	Namespace        string
+	KubeVersion      *helmchartutil.KubeVersion
+	lock             *sync.Mutex
+	RestConfig       *rest.Config
+	RegistryClient   *registry.Client
+	Transport        *http.Transport
+	restClientGetter *cachedRESTClientGetter
+	crdsChanged      atomic.Bool
 }
 
 // NewClient returns a Helm client for repository operations and chart downloads.
@@ -168,6 +177,10 @@ func NewClientFromNamespace(clusterID, namespace string) (*HelmClient, error) {
 // NewClientFromRestConf returns a new Helm client constructed with the provided REST config options
 // kubeClient is nil until supplied by NewClientFromNamespace or Clone.
 func NewClientFromRestConf(restConfig *rest.Config, ns string) (*HelmClient, error) {
+	return newClientFromRestConfWithGetter(restConfig, ns, nil)
+}
+
+func newClientFromRestConfWithGetter(restConfig *rest.Config, ns string, sharedGetter *cachedRESTClientGetter) (*HelmClient, error) {
 	helmClientQPS := viper.GetInt("HELM_CLIENT_QPS")
 	if helmClientQPS <= 0 {
 		helmClientQPS = 50
@@ -195,21 +208,108 @@ func NewClientFromRestConf(restConfig *rest.Config, ns string) (*HelmClient, err
 	}
 
 	helmClient := hcClient.(*hc.HelmClient)
-	// go-helm-client resets discovery Burst to 100 unless an option overrides it.
-	getter := hc.NewRESTClientGetter(ns, nil, restConfig, hc.Burst(helmClientBurst))
+	// Use a thread-safe cached RESTClientGetter instead of go-helm-client's getter,
+	// which resets discovery Burst to 100 in place and recreates discovery clients per call.
+	getter := sharedGetter
+	if getter == nil {
+		getter = newCachedRESTClientGetter(ns, restConfig)
+	}
 	if err := helmClient.ActionConfig.Init(getter, ns, os.Getenv("HELM_DRIVER"), log.Debugf); err != nil {
 		return nil, err
 	}
 
 	return &HelmClient{
-		HelmClient:     helmClient,
-		kubeClient:     nil,
-		Namespace:      ns,
-		KubeVersion:    nil,
-		lock:           &sync.Mutex{},
-		RestConfig:     restConfig,
-		RegistryClient: nil,
+		HelmClient:       helmClient,
+		kubeClient:       nil,
+		Namespace:        ns,
+		KubeVersion:      nil,
+		lock:             &sync.Mutex{},
+		RestConfig:       restConfig,
+		RegistryClient:   nil,
+		restClientGetter: getter,
 	}, nil
+}
+
+type cachedRESTClientGetter struct {
+	namespace   string
+	restConfig  *rest.Config
+	crdsChanged atomic.Bool
+
+	mu              sync.Mutex
+	discoveryClient discovery.CachedDiscoveryInterface
+	restMapper      meta.RESTMapper
+}
+
+func newCachedRESTClientGetter(namespace string, restConfig *rest.Config) *cachedRESTClientGetter {
+	return &cachedRESTClientGetter{
+		namespace:  namespace,
+		restConfig: rest.CopyConfig(restConfig),
+	}
+}
+
+func (c *cachedRESTClientGetter) ToRESTConfig() (*rest.Config, error) {
+	return rest.CopyConfig(c.restConfig), nil
+}
+
+func (c *cachedRESTClientGetter) ToDiscoveryClient() (discovery.CachedDiscoveryInterface, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.discoveryClient == nil {
+		dc, err := discovery.NewDiscoveryClientForConfig(rest.CopyConfig(c.restConfig))
+		if err != nil {
+			return nil, err
+		}
+		c.discoveryClient = memory.NewMemCacheClient(dc)
+	}
+	return c.discoveryClient, nil
+}
+
+func (c *cachedRESTClientGetter) ToRESTMapper() (meta.RESTMapper, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.restMapper == nil {
+		if c.discoveryClient == nil {
+			dc, err := discovery.NewDiscoveryClientForConfig(rest.CopyConfig(c.restConfig))
+			if err != nil {
+				return nil, err
+			}
+			c.discoveryClient = memory.NewMemCacheClient(dc)
+		}
+		mapper := restmapper.NewDeferredDiscoveryRESTMapper(c.discoveryClient)
+		c.restMapper = restmapper.NewShortcutExpander(mapper, c.discoveryClient, nil)
+	}
+	return c.restMapper, nil
+}
+
+func (c *cachedRESTClientGetter) InvalidateDiscovery() {
+	c.mu.Lock()
+	rm := c.restMapper
+	dc := c.discoveryClient
+	c.mu.Unlock()
+
+	if resettable, ok := rm.(meta.ResettableRESTMapper); ok {
+		resettable.Reset()
+		return
+	}
+	if dc != nil {
+		dc.Invalidate()
+	}
+}
+
+func (c *cachedRESTClientGetter) markCRDsChanged() {
+	c.crdsChanged.Store(true)
+}
+
+func (c *cachedRESTClientGetter) consumeCRDsChanged() bool {
+	return c.crdsChanged.Swap(false)
+}
+
+func (c *cachedRESTClientGetter) ToRawKubeConfigLoader() clientcmd.ClientConfig {
+	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	loadingRules.DefaultClientConfig = &clientcmd.DefaultClientConfig
+	overrides := &clientcmd.ConfigOverrides{ClusterDefaults: clientcmd.ClusterDefaults}
+	overrides.Context.Namespace = c.namespace
+	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides)
 }
 
 type KV struct {
@@ -353,6 +453,7 @@ func (hClient *HelmClient) upgradeCRDV1(ctx context.Context, cl *clientset.Clien
 	if _, err := cl.ApiextensionsV1().CustomResourceDefinitions().Update(ctx, &crdObj, metav1.UpdateOptions{}); err != nil {
 		return err
 	}
+	hClient.markCRDsChanged()
 	hClient.DebugLog("upgrade ran successful for CRD: %s", crdObj.Name)
 
 	return nil
@@ -406,6 +507,7 @@ func (hClient *HelmClient) upgradeCRDV1Beta1(ctx context.Context, cl *clientset.
 	if _, err = cl.ApiextensionsV1beta1().CustomResourceDefinitions().Update(ctx, &crdObj, metav1.UpdateOptions{}); err != nil {
 		return err
 	}
+	hClient.markCRDsChanged()
 	hClient.DebugLog("upgrade ran successful for CRD: %s", crdObj.Name)
 
 	return nil
@@ -513,8 +615,20 @@ func (hClient *HelmClient) getChart(chartName string, chartPathOptions *action.C
 func (hClient *HelmClient) TemplateChart(spec *hc.ChartSpec, options *hc.HelmTemplateOptions) ([]byte, error) {
 	var manifest []byte
 	err := WithChartReadLock(spec.ChartName, func() error {
+		// TemplateChart runs helm install in ClientOnly mode, which mutates
+		// ActionConfig.KubeClient / Releases / Capabilities in place.
+		// Copy HelmClient with a lightweight ActionConfig so callers can reuse
+		// the original HelmClient without cloning K8s clients and discovery caches.
+		tmpClient := *hClient.HelmClient
+		actionCfg := &action.Configuration{}
+		if hClient.HelmClient.ActionConfig != nil {
+			actionCfg.RegistryClient = hClient.HelmClient.ActionConfig.RegistryClient
+			actionCfg.Log = hClient.HelmClient.ActionConfig.Log
+		}
+		tmpClient.ActionConfig = actionCfg
+
 		var err error
-		manifest, err = hClient.HelmClient.TemplateChart(spec, options)
+		manifest, err = tmpClient.TemplateChart(spec, options)
 		return err
 	})
 	return manifest, err
@@ -555,7 +669,10 @@ func (hClient *HelmClient) installChart(ctx context.Context, spec *hc.ChartSpec)
 				RepositoryConfig: generalSettings.RepositoryConfig,
 				RepositoryCache:  generalSettings.RepositoryCache,
 			}
-			if err := man.Update(); err != nil {
+			repoOpMu.Lock()
+			err := man.Update()
+			repoOpMu.Unlock()
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -566,7 +683,13 @@ func (hClient *HelmClient) installChart(ctx context.Context, spec *hc.ChartSpec)
 		return nil, err
 	}
 
+	hasCRDsToInstall := !spec.SkipCRDs && len(helmChart.CRDObjects()) > 0
 	rel, err := install.RunWithContext(ctx, helmChart, values)
+	if hasCRDsToInstall || (rel != nil && containsCRDManifest(rel.Manifest)) {
+		// Helm installs CRDs before creating release resources, so mark CRDs changed
+		// even if a later resource step fails.
+		hClient.markCRDsChanged()
+	}
 	if err != nil {
 		return rel, err
 	}
@@ -614,6 +737,9 @@ func (hClient *HelmClient) upgradeChart(ctx context.Context, spec *hc.ChartSpec)
 	}
 
 	rel, err := upgrade.RunWithContext(ctx, spec.ReleaseName, helmChart, values)
+	if rel != nil && containsCRDManifest(rel.Manifest) {
+		hClient.markCRDsChanged()
+	}
 	if err != nil {
 		return rel, err
 	}
@@ -690,9 +816,51 @@ func (hClient *HelmClient) newGetter(providers getter.Providers, repoUrl string)
 	return nil, errors.Errorf("scheme %q not supported", u.Scheme)
 }
 
+// withACREnvLocked sets HELM_REPO_USERNAME/HELM_REPO_PASSWORD for acr:// repos
+// while repoOpMu is held, and returns a cleanup function that restores the previous environment.
+func withACREnvLocked(repoEntry *repo.Entry, alwaysSet bool) (func(), error) {
+	repoUrl, err := url.Parse(repoEntry.URL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse repo url: %s, err: %w", repoEntry.URL, err)
+	}
+	if repoUrl.Scheme != "acr" {
+		return func() {}, nil
+	}
+	if !alwaysSet && repoEntry.Username == "" && repoEntry.Password == "" {
+		return func() {}, nil
+	}
+	prevUser, hadUser := os.LookupEnv("HELM_REPO_USERNAME")
+	prevPass, hadPass := os.LookupEnv("HELM_REPO_PASSWORD")
+	_ = os.Setenv("HELM_REPO_USERNAME", repoEntry.Username)
+	_ = os.Setenv("HELM_REPO_PASSWORD", repoEntry.Password)
+	return func() {
+		if hadUser {
+			_ = os.Setenv("HELM_REPO_USERNAME", prevUser)
+		} else {
+			_ = os.Unsetenv("HELM_REPO_USERNAME")
+		}
+		if hadPass {
+			_ = os.Setenv("HELM_REPO_PASSWORD", prevPass)
+		} else {
+			_ = os.Unsetenv("HELM_REPO_PASSWORD")
+		}
+	}, nil
+}
+
 // UpdateChartRepo works like executing `helm repo update`
 // environment `HELM_REPO_USERNAME` and `HELM_REPO_PASSWORD` are only required for ali acr repos
 func (hClient *HelmClient) UpdateChartRepo(repoEntry *repo.Entry) (string, error) {
+	repoOpMu.Lock()
+	defer repoOpMu.Unlock()
+	restoreEnv, err := withACREnvLocked(repoEntry, true)
+	if err != nil {
+		return "", err
+	}
+	defer restoreEnv()
+	return hClient.updateChartRepoLocked(repoEntry)
+}
+
+func (hClient *HelmClient) updateChartRepoLocked(repoEntry *repo.Entry) (string, error) {
 	chartRepo, err := repo.NewChartRepository(repoEntry, hClient.Providers)
 	if err != nil {
 		return "", fmt.Errorf("failed to new chart repo: %s, err: %w", repoEntry.Name, err)
@@ -702,16 +870,6 @@ func (hClient *HelmClient) UpdateChartRepo(repoEntry *repo.Entry) (string, error
 		return "", fmt.Errorf("failed to new getter for repo: %s, err: %w", repoEntry.URL, err)
 	}
 	chartRepo.CachePath = hClient.Settings.RepositoryCache
-
-	repoUrl, err := url.Parse(repoEntry.URL)
-	if err != nil {
-		return "", fmt.Errorf("failed to parse repo url: %s, err: %w", repoEntry.URL, err)
-	}
-	if repoUrl.Scheme == "acr" {
-		// export envionment-variables for ali acr chart repo
-		_ = os.Setenv("HELM_REPO_USERNAME", repoEntry.Username)
-		_ = os.Setenv("HELM_REPO_PASSWORD", repoEntry.Password)
-	}
 
 	// update repo info
 	repoInfo.Update(repoEntry)
@@ -741,7 +899,15 @@ func (hClient *HelmClient) FetchIndexYaml(repoEntry *repo.Entry) (*repo.IndexFil
 		}, nil
 	}
 
-	indexFilePath, err := hClient.UpdateChartRepo(repoEntry)
+	repoOpMu.Lock()
+	defer repoOpMu.Unlock()
+	restoreEnv, err := withACREnvLocked(repoEntry, true)
+	if err != nil {
+		return nil, err
+	}
+	defer restoreEnv()
+
+	indexFilePath, err := hClient.updateChartRepoLocked(repoEntry)
 	if err != nil {
 		return nil, err
 	}
@@ -784,7 +950,18 @@ func (hClient *HelmClient) downloadChart(ctx context.Context, repoEntry *repo.En
 		return hClient.downloadOCIChart(ctx, repoEntry, chartRef, chartVersion, destDir, unTar)
 	}
 
-	_, err := hClient.UpdateChartRepo(repoEntry)
+	repoOpMu.Lock()
+	defer repoOpMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	restoreEnv, err := withACREnvLocked(repoEntry, true)
+	if err != nil {
+		return err
+	}
+	defer restoreEnv()
+
+	_, err = hClient.updateChartRepoLocked(repoEntry)
 	if err != nil {
 		return err
 	}
@@ -1095,15 +1272,25 @@ func (hClient *HelmClient) PushChart(repoEntry *repo.Entry, chartPath string, pr
 		return fmt.Errorf("failed to parse repo url: %s, err: %w", repoEntry.URL, err)
 	}
 	if repoUrl.Scheme == "acr" {
+		repoOpMu.Lock()
+		defer repoOpMu.Unlock()
+		restoreEnv, err := withACREnvLocked(repoEntry, false)
+		if err != nil {
+			return err
+		}
+		defer restoreEnv()
 		return hClient.pushAcrChart(repoEntry, chartPath)
 	} else if repoUrl.Scheme == registry.OCIScheme {
 		return hClient.pushOCIRegistry(repoEntry, chartPath)
 	} else {
-		indexFilePath, err := hClient.UpdateChartRepo(repoEntry)
+		repoOpMu.Lock()
+		indexFilePath, err := hClient.updateChartRepoLocked(repoEntry)
 		if err != nil {
+			repoOpMu.Unlock()
 			return err
 		}
 		contextPath, err := loadChartMuseumContextPath(indexFilePath)
+		repoOpMu.Unlock()
 		if err != nil {
 			return err
 		}
@@ -1124,14 +1311,117 @@ func (hClient *HelmClient) GetChartValues(repoEntry *repo.Entry, projectName, re
 	return string(values), err
 }
 
+// WarmCapabilities pre-populates ActionConfig.Capabilities once so cloned worker
+// clients can inherit a copy without repeating cluster API discovery.
+func (hClient *HelmClient) WarmCapabilities() error {
+	if hClient == nil || hClient.HelmClient == nil || hClient.ActionConfig == nil {
+		return nil
+	}
+	if hClient.ActionConfig.Capabilities != nil || hClient.ActionConfig.RESTClientGetter == nil {
+		return nil
+	}
+	dc, err := hClient.ActionConfig.RESTClientGetter.ToDiscoveryClient()
+	if err != nil {
+		return errors.Wrap(err, "could not get Kubernetes discovery client")
+	}
+	dc.Invalidate()
+	kubeVersion, err := dc.ServerVersion()
+	if err != nil {
+		return errors.Wrap(err, "could not get server version from Kubernetes")
+	}
+	apiVersions, err := action.GetVersionSet(dc)
+	if err != nil && !discovery.IsGroupDiscoveryFailedError(err) {
+		return errors.Wrap(err, "could not get apiVersions from Kubernetes")
+	}
+	hClient.ActionConfig.Capabilities = &helmchartutil.Capabilities{
+		APIVersions: apiVersions,
+		KubeVersion: helmchartutil.KubeVersion{
+			Version: kubeVersion.GitVersion,
+			Major:   kubeVersion.Major,
+			Minor:   kubeVersion.Minor,
+		},
+		HelmVersion: helmchartutil.DefaultCapabilities.HelmVersion,
+	}
+	return nil
+}
+
+func containsCRDManifest(manifest string) bool {
+	if !strings.Contains(manifest, "CustomResourceDefinition") {
+		return false
+	}
+	for _, line := range strings.Split(manifest, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "kind:") {
+			continue
+		}
+		val := strings.TrimSpace(strings.TrimPrefix(trimmed, "kind:"))
+		val = strings.Trim(val, `"'`)
+		if val == "CustomResourceDefinition" {
+			return true
+		}
+	}
+	return false
+}
+
+func (hClient *HelmClient) markCRDsChanged() {
+	if hClient == nil {
+		return
+	}
+	if hClient.restClientGetter != nil {
+		hClient.restClientGetter.markCRDsChanged()
+		return
+	}
+	hClient.crdsChanged.Store(true)
+}
+
+// ConsumeCRDsChanged reports whether this client or any clone sharing its
+// discovery cache installed or upgraded CRDs since the last check, resetting the flag.
+func (hClient *HelmClient) ConsumeCRDsChanged() bool {
+	if hClient == nil {
+		return false
+	}
+	if hClient.restClientGetter != nil {
+		return hClient.restClientGetter.consumeCRDsChanged()
+	}
+	return hClient.crdsChanged.Swap(false)
+}
+
+// RefreshCapabilities invalidates cached discovery and RESTMapper state and
+// re-populates ActionConfig.Capabilities from the cluster.
+func (hClient *HelmClient) RefreshCapabilities() error {
+	if hClient == nil || hClient.HelmClient == nil || hClient.ActionConfig == nil {
+		return nil
+	}
+	if hClient.restClientGetter != nil {
+		hClient.restClientGetter.InvalidateDiscovery()
+	}
+	hClient.ActionConfig.Capabilities = nil
+	return hClient.WarmCapabilities()
+}
+
 // NOTE: When using this method, pay attention to whether restConfig is present in the original client.
 func (hClient *HelmClient) Clone() (*HelmClient, error) {
-	ret, err := NewClientFromRestConf(hClient.RestConfig, hClient.Namespace)
+	return hClient.cloneWithGetter(nil)
+}
+
+// CloneWithSharedDiscovery clones a worker HelmClient with independent ActionConfig,
+// KubeClient, Releases, and Capabilities copy, while sharing the batch's thread-safe
+// cached Discovery client, RESTMapper, and CRD change tracker.
+func (hClient *HelmClient) CloneWithSharedDiscovery() (*HelmClient, error) {
+	return hClient.cloneWithGetter(hClient.restClientGetter)
+}
+
+func (hClient *HelmClient) cloneWithGetter(sharedGetter *cachedRESTClientGetter) (*HelmClient, error) {
+	ret, err := newClientFromRestConfWithGetter(hClient.RestConfig, hClient.Namespace, sharedGetter)
 	if err != nil {
 		return nil, err
 	}
 	ret.kubeClient = hClient.kubeClient
+	ret.ClusterID = hClient.ClusterID
 	ret.KubeVersion = hClient.KubeVersion
+	if hClient.HelmClient != nil && hClient.ActionConfig != nil && hClient.ActionConfig.Capabilities != nil && ret.ActionConfig != nil {
+		ret.ActionConfig.Capabilities = hClient.ActionConfig.Capabilities.Copy()
+	}
 	return ret, nil
 }
 
