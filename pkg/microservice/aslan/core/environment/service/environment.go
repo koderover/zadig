@@ -679,6 +679,10 @@ func UpdateMultipleK8sEnv(args []*UpdateEnv, envNames []string, productName, req
 // TODO need optimize
 // cvm and k8s yaml projects should not be handled together
 func updateProductImpl(updateRevisionSvcs []string, deployStrategy map[string]setting.ServiceDeployStrategy, overrideResource map[string]bool, existedProd, updateProd *commonmodels.Product, filter svcUpgradeFilter, user string, log *zap.SugaredLogger) (err error) {
+	return updateProductImplWithForce(updateRevisionSvcs, deployStrategy, overrideResource, false, existedProd, updateProd, filter, user, log)
+}
+
+func updateProductImplWithForce(updateRevisionSvcs []string, deployStrategy map[string]setting.ServiceDeployStrategy, overrideResource map[string]bool, forceApply bool, existedProd, updateProd *commonmodels.Product, filter svcUpgradeFilter, user string, log *zap.SugaredLogger) (err error) {
 	productName := existedProd.ProductName
 	envName := existedProd.EnvName
 	namespace := existedProd.Namespace
@@ -851,11 +855,11 @@ func updateProductImpl(updateRevisionSvcs []string, deployStrategy map[string]se
 					if curEnv.GetServiceMap()[service.ServiceName] != nil {
 						curEnv.GetServiceMap()[service.ServiceName].DeployStrategy = commonutil.GetServiceDeployStrategy(service.ServiceName, curEnv.ServiceDeployStrategy)
 					}
-					items, errUpsertService := upsertService(
+					items, errUpsertService := upsertServiceWithForce(
 						updateProd,
 						service,
 						curEnv.GetServiceMap()[service.ServiceName],
-						!updateProd.Production, overrideResource[service.ServiceName], inf, kubeClient, istioClient, log)
+						!updateProd.Production, overrideResource[service.ServiceName], forceApply, inf, kubeClient, istioClient, log)
 					if errUpsertService != nil {
 						service.Error = errUpsertService.Error()
 					} else {
@@ -3256,6 +3260,11 @@ func restartRelatedWorkloads(env *commonmodels.Product, service *commonmodels.Pr
 // upsertService
 func upsertService(env *commonmodels.Product, newService *commonmodels.ProductService, prevSvc *commonmodels.ProductService, addLabel bool, overrideResource bool, informer informers.SharedInformerFactory,
 	kubeClient client.Client, istioClient versionedclient.Interface, log *zap.SugaredLogger) ([]*unstructured.Unstructured, error) {
+	return upsertServiceWithForce(env, newService, prevSvc, addLabel, overrideResource, false, informer, kubeClient, istioClient, log)
+}
+
+func upsertServiceWithForce(env *commonmodels.Product, newService *commonmodels.ProductService, prevSvc *commonmodels.ProductService, addLabel bool, overrideResource bool, forceApply bool, informer informers.SharedInformerFactory,
+	kubeClient client.Client, istioClient versionedclient.Interface, log *zap.SugaredLogger) ([]*unstructured.Unstructured, error) {
 	isUpdate := prevSvc == nil
 	errList := &multierror.Error{
 		ErrorFormat: func(es []error) string {
@@ -3314,7 +3323,7 @@ func upsertService(env *commonmodels.Product, newService *commonmodels.ProductSe
 		}
 	}
 
-	forceUpdateYaml := false
+	forceUpdateYaml := forceApply
 	if prevSvc != nil && prevSvc.DeployStrategy == setting.ServiceDeployStrategyImport && newService.DeployStrategy == setting.ServiceDeployStrategyDeploy {
 		forceUpdateYaml = true
 	}
