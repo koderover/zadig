@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	hc "github.com/mittwald/go-helm-client"
+	"helm.sh/helm/v3/pkg/action"
+	"helm.sh/helm/v3/pkg/chartutil"
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	helmtool "github.com/koderover/zadig/v2/pkg/tool/helmclient"
@@ -181,7 +184,7 @@ func TestHelmWorkerClientPool_BoundedCloningAndIsolation(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 		return nil
-	}, zap.NewNop().Sugar())
+	}, nil, zap.NewNop().Sugar())
 	if len(errs) != 0 {
 		t.Fatalf("unexpected errors: %v", errs)
 	}
@@ -195,5 +198,120 @@ func TestHelmWorkerClientPool_BoundedCloningAndIsolation(t *testing.T) {
 			t.Fatalf("worker %d shared HelmClient %p with another worker", id, c)
 		}
 		distinct[c] = true
+	}
+}
+
+func TestBatchExecutorWithRetryConcurrent_PanicIsolation(t *testing.T) {
+	params := makeTestParams(4)
+	for _, p := range params {
+		p.ProdService = &commonmodels.ProductService{ServiceName: p.ServiceObj.ServiceName}
+	}
+
+	var completed int32
+	errs := BatchExecutorWithRetryConcurrent(0, 3, params, func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		if param.ServiceObj.ServiceName == "svc-2" {
+			panic("boom-nil-deref")
+		}
+		atomic.AddInt32(&completed, 1)
+		return nil
+	}, zap.NewNop().Sugar())
+
+	if len(errs) != 1 {
+		t.Fatalf("expected 1 recovered panic error, got %v", errs)
+	}
+	if got := atomic.LoadInt32(&completed); got != 3 {
+		t.Fatalf("expected 3 sibling services to complete despite panic, got %d", got)
+	}
+	if params[2].ProdService.Error == "" {
+		t.Fatal("expected panicked service ProdService.Error to be populated")
+	}
+}
+
+func TestCreateEnvServiceVersionWithRetry(t *testing.T) {
+	attempts := 0
+	err := createEnvServiceVersionWithRetry(func() error {
+		attempts++
+		if attempts < 3 {
+			return errors.New("transient db error")
+		}
+		return nil
+	}, 2, time.Millisecond)
+	if err != nil {
+		t.Fatalf("expected eventual success, got %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("expected 3 attempts, got %d", attempts)
+	}
+
+	failAttempts := 0
+	err = createEnvServiceVersionWithRetry(func() error {
+		failAttempts++
+		return errors.New("permanent db error")
+	}, 2, time.Millisecond)
+	if err == nil {
+		t.Fatal("expected error after exhausting retries")
+	}
+	if failAttempts != 3 {
+		t.Fatalf("expected 3 attempts on failure, got %d", failAttempts)
+	}
+}
+
+func TestHelmWorkerClientPool_SyncCapabilitiesFromBase(t *testing.T) {
+	newStubClient := func(apiVersions chartutil.VersionSet) *helmtool.HelmClient {
+		return &helmtool.HelmClient{
+			HelmClient: &hc.HelmClient{
+				ActionConfig: &action.Configuration{
+					Capabilities: &chartutil.Capabilities{
+						APIVersions: apiVersions,
+					},
+				},
+			},
+		}
+	}
+
+	base := newStubClient(chartutil.VersionSet{"v1"})
+	w1 := newStubClient(chartutil.VersionSet{"v1"})
+	w2 := newStubClient(chartutil.VersionSet{"v1"})
+	pool := &helmWorkerClientPool{clients: []*helmtool.HelmClient{base, w1, w2}}
+
+	// Simulate CRD refresh updating base capabilities between groups.
+	base.ActionConfig.Capabilities = &chartutil.Capabilities{
+		APIVersions: chartutil.VersionSet{"v1", "example.io/v1alpha1"},
+	}
+	pool.syncCapabilitiesFromBase()
+
+	for idx, c := range []*helmtool.HelmClient{w1, w2} {
+		if c.ActionConfig.Capabilities == base.ActionConfig.Capabilities {
+			t.Fatalf("worker %d must receive a copied Capabilities struct", idx+1)
+		}
+		if !c.ActionConfig.Capabilities.APIVersions.Has("example.io/v1alpha1") {
+			t.Fatalf("worker %d missing refreshed CRD apiVersion", idx+1)
+		}
+	}
+
+	// If refresh cleared base capabilities, workers must not retain stale capabilities.
+	base.ActionConfig.Capabilities = nil
+	pool.syncCapabilitiesFromBase()
+	if w1.ActionConfig.Capabilities != nil || w2.ActionConfig.Capabilities != nil {
+		t.Fatal("expected workers to clear stale Capabilities when base is nil")
+	}
+}
+
+func TestBatchExecutorWithRetryConcurrentWorkers_BeforeRetryHook(t *testing.T) {
+	params := makeTestParams(2)
+	var beforeRetryCalls int32
+	errs := batchExecutorWithRetryConcurrentWorkers(1, 2, params, func(workerID int, data *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		if data.ServiceObj.ServiceName == "svc-1" && !isRetry {
+			return errors.New("waiting for CRD from sibling service")
+		}
+		return nil
+	}, func() {
+		atomic.AddInt32(&beforeRetryCalls, 1)
+	}, zap.NewNop().Sugar())
+	if len(errs) != 0 {
+		t.Fatalf("expected retry to succeed, got %v", errs)
+	}
+	if got := atomic.LoadInt32(&beforeRetryCalls); got != 1 {
+		t.Fatalf("expected beforeRetry to be called exactly once before retry round, got %d", got)
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
+	"golang.org/x/sync/singleflight"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,14 +41,127 @@ import (
 var ClusterInformersMap sync.Map
 var ClusterStopChanMap sync.Map
 
-const namespaceLabelCacheTTL = 30 * time.Second
+const (
+	namespaceLabelCacheTTL             = 30 * time.Second
+	namespaceLabelCacheCleanupInterval = 5 * time.Minute
+	namespaceLabelCacheMaxEntries      = 2048
+)
 
 type namespaceLabelCacheEntry struct {
 	isZadigCreated bool
 	expiresAt      time.Time
 }
 
-var namespaceLabelCache sync.Map
+type namespaceLabelTTLCache struct {
+	mu          sync.RWMutex
+	entries     map[string]namespaceLabelCacheEntry
+	lastCleanup time.Time
+	ttl         time.Duration
+	cleanupInt  time.Duration
+	maxEntries  int
+	sf          singleflight.Group
+	nowFn       func() time.Time
+}
+
+func newNamespaceLabelTTLCache(ttl, cleanupInterval time.Duration, maxEntries int) *namespaceLabelTTLCache {
+	return &namespaceLabelTTLCache{
+		entries:    make(map[string]namespaceLabelCacheEntry),
+		ttl:        ttl,
+		cleanupInt: cleanupInterval,
+		maxEntries: maxEntries,
+		nowFn:      time.Now,
+	}
+}
+
+func (c *namespaceLabelTTLCache) get(key string, now time.Time) (bool, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return false, false
+	}
+	return entry.isZadigCreated, true
+}
+
+func (c *namespaceLabelTTLCache) getOrLoad(key string, fetch func() (bool, error)) (bool, error) {
+	now := c.nowFn()
+	if val, ok := c.get(key, now); ok {
+		return val, nil
+	}
+
+	v, err, _ := c.sf.Do(key, func() (interface{}, error) {
+		now := c.nowFn()
+		if val, ok := c.get(key, now); ok {
+			return val, nil
+		}
+		val, err := fetch()
+		if err != nil {
+			return false, err
+		}
+		c.set(key, val, c.nowFn())
+		return val, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return v.(bool), nil
+}
+
+func (c *namespaceLabelTTLCache) set(key string, val bool, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.entries == nil {
+		c.entries = make(map[string]namespaceLabelCacheEntry)
+	}
+	c.entries[key] = namespaceLabelCacheEntry{
+		isZadigCreated: val,
+		expiresAt:      now.Add(c.ttl),
+	}
+
+	needCleanup := (c.cleanupInt > 0 && now.Sub(c.lastCleanup) >= c.cleanupInt) ||
+		(c.maxEntries > 0 && len(c.entries) > c.maxEntries)
+	if !needCleanup {
+		return
+	}
+	for k, e := range c.entries {
+		if !now.Before(e.expiresAt) {
+			delete(c.entries, k)
+		}
+	}
+	c.lastCleanup = now
+	if c.maxEntries > 0 && len(c.entries) > c.maxEntries {
+		for k := range c.entries {
+			if k == key {
+				continue
+			}
+			delete(c.entries, k)
+			if len(c.entries) <= c.maxEntries {
+				break
+			}
+		}
+	}
+}
+
+var namespaceLabelCache = newNamespaceLabelTTLCache(
+	namespaceLabelCacheTTL,
+	namespaceLabelCacheCleanupInterval,
+	namespaceLabelCacheMaxEntries,
+)
+
+func normalizeInformerClusterID(clusterID string) string {
+	if clusterID == "" {
+		return setting.LocalClusterID
+	}
+	return clusterID
+}
+
+func matchProductCluster(productClusterID, targetClusterID string) bool {
+	if targetClusterID == "" {
+		return true
+	}
+	return normalizeInformerClusterID(productClusterID) == normalizeInformerClusterID(targetClusterID)
+}
 
 func shouldHandleWorkloadUpdate(oldMeta, newMeta metav1.Object) bool {
 	if newMeta.GetResourceVersion() == oldMeta.GetResourceVersion() {
@@ -75,41 +189,30 @@ func matchK8sProductService(product *models.Product, workloadName, svcName strin
 }
 
 func isZadigCreatedNamespace(clusterID, namespace string) bool {
-	if clusterID == "" {
-		clusterID = setting.LocalClusterID
-	}
+	clusterID = normalizeInformerClusterID(clusterID)
 	cacheKey := clusterID + "/" + namespace
-	now := time.Now()
-	if cached, ok := namespaceLabelCache.Load(cacheKey); ok {
-		entry := cached.(namespaceLabelCacheEntry)
-		if now.Before(entry.expiresAt) {
-			return entry.isZadigCreated
+	isZadig, err := namespaceLabelCache.getOrLoad(cacheKey, func() (bool, error) {
+		clientset, err := clientmanager.NewKubeClientManager().GetKubernetesClientSet(clusterID)
+		if err != nil {
+			log.Errorf("failed to create kubernetes clientset for clusterID: %s, the error is: %s", clusterID, err)
+			return false, err
 		}
-	}
-
-	clientset, err := clientmanager.NewKubeClientManager().GetKubernetesClientSet(clusterID)
-	if err != nil {
-		log.Errorf("failed to create kubernetes clientset for clusterID: %s, the error is: %s", clusterID, err)
-		return false
-	}
-	ns, err := clientset.CoreV1().Namespaces().Get(context.Background(), namespace, metav1.GetOptions{})
-	if err != nil {
-		return false
-	}
-	nsLabels := ns.GetLabels()
-	val, ok := nsLabels[setting.EnvCreatedBy]
-	isZadig := ok && val == setting.EnvCreator
-	namespaceLabelCache.Store(cacheKey, namespaceLabelCacheEntry{
-		isZadigCreated: isZadig,
-		expiresAt:      now.Add(namespaceLabelCacheTTL),
+		ns, err := clientset.CoreV1().Namespaces().Get(context.Background(), namespace, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		nsLabels := ns.GetLabels()
+		val, ok := nsLabels[setting.EnvCreatedBy]
+		return ok && val == setting.EnvCreator, nil
 	})
+	if err != nil {
+		return false
+	}
 	return isZadig
 }
 
 func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (informers.SharedInformerFactory, error) {
-	if clusterID == "" {
-		clusterID = setting.LocalClusterID
-	}
+	clusterID = normalizeInformerClusterID(clusterID)
 	if informer, ok := ClusterInformersMap.Load(clusterID); ok {
 		return informer.(informers.SharedInformerFactory), nil
 	}
@@ -118,7 +221,7 @@ func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (inf
 	informerFactory.Apps().V1().Deployments().Lister()
 	informerFactory.Apps().V1().Deployments().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
-			go onDeploymentAddAndUpdate(obj)
+			go onDeploymentAddAndUpdate(clusterID, obj)
 		},
 		UpdateFunc: func(oldObj interface{}, newObj interface{}) {
 			newDeploy := newObj.(*appsv1.Deployment)
@@ -126,15 +229,17 @@ func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (inf
 			if !shouldHandleWorkloadUpdate(oldDeploy, newDeploy) {
 				return
 			}
-			go onDeploymentAddAndUpdate(newObj)
+			go onDeploymentAddAndUpdate(clusterID, newObj)
 		},
-		DeleteFunc: onDeploymentDelete,
+		DeleteFunc: func(obj interface{}) {
+			onDeploymentDelete(clusterID, obj)
+		},
 	})
 
 	informerFactory.Apps().V1().StatefulSets().Lister()
 	informerFactory.Apps().V1().StatefulSets().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
-			go onStatefulSetAddAndUpdate(obj)
+			go onStatefulSetAddAndUpdate(clusterID, obj)
 		},
 		UpdateFunc: func(oldObj interface{}, newObj interface{}) {
 			newSts := newObj.(*appsv1.StatefulSet)
@@ -142,15 +247,17 @@ func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (inf
 			if !shouldHandleWorkloadUpdate(oldSts, newSts) {
 				return
 			}
-			go onStatefulSetAddAndUpdate(newObj)
+			go onStatefulSetAddAndUpdate(clusterID, newObj)
 		},
-		DeleteFunc: onStatefulSetDelete,
+		DeleteFunc: func(obj interface{}) {
+			onStatefulSetDelete(clusterID, obj)
+		},
 	})
 
 	informerFactory.Apps().V1().DaemonSets().Lister()
 	informerFactory.Apps().V1().DaemonSets().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
-			go onDaemonSetAddAndUpdate(obj)
+			go onDaemonSetAddAndUpdate(clusterID, obj)
 		},
 		UpdateFunc: func(oldObj interface{}, newObj interface{}) {
 			newDaemonSet := newObj.(*appsv1.DaemonSet)
@@ -158,9 +265,11 @@ func NewClusterInformerFactory(clusterID string, cls *kubernetes.Clientset) (inf
 			if !shouldHandleWorkloadUpdate(oldDaemonSet, newDaemonSet) {
 				return
 			}
-			go onDaemonSetAddAndUpdate(newObj)
+			go onDaemonSetAddAndUpdate(clusterID, newObj)
 		},
-		DeleteFunc: onDaemonSetDelete,
+		DeleteFunc: func(obj interface{}) {
+			onDaemonSetDelete(clusterID, obj)
+		},
 	})
 
 	stopchan := make(chan struct{})
@@ -187,11 +296,11 @@ func DeleteClusterInformer(clusterID string) {
 	ClusterInformersMap.Delete(clusterID)
 }
 
-func onDeploymentAddAndUpdate(obj interface{}) {
+func onDeploymentAddAndUpdate(clusterID string, obj interface{}) {
 	deploy := obj.(*appsv1.Deployment)
 	labels := deploy.GetLabels()
 	serviceName := labels[setting.ServiceLabel]
-	product, continueFlag := GetProductAndFilterNs(deploy.Namespace, deploy.Name, serviceName)
+	product, continueFlag := GetProductAndFilterNsWithCluster(clusterID, deploy.Namespace, deploy.Name, serviceName)
 	if !continueFlag {
 		return
 	}
@@ -213,11 +322,21 @@ func onDeploymentAddAndUpdate(obj interface{}) {
 	}
 }
 
-func onDeploymentDelete(obj interface{}) {
-	deploy := obj.(*appsv1.Deployment)
+func onDeploymentDelete(clusterID string, obj interface{}) {
+	deploy, ok := obj.(*appsv1.Deployment)
+	if !ok {
+		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
+		if !ok {
+			return
+		}
+		deploy, ok = tombstone.Obj.(*appsv1.Deployment)
+		if !ok {
+			return
+		}
+	}
 	labels := deploy.GetLabels()
 	serviceName := labels[setting.ServiceLabel]
-	product, continueFlag := GetProductAndFilterNs(deploy.Namespace, deploy.Name, serviceName)
+	product, continueFlag := GetProductAndFilterNsWithCluster(clusterID, deploy.Namespace, deploy.Name, serviceName)
 	if !continueFlag {
 		return
 	}
@@ -263,11 +382,11 @@ func VisitDeployment(deployment *appsv1.Deployment) (sets.String, sets.String, s
 	return cfgSets, secretSets, pvcSets
 }
 
-func onStatefulSetAddAndUpdate(obj interface{}) {
+func onStatefulSetAddAndUpdate(clusterID string, obj interface{}) {
 	sts := obj.(*appsv1.StatefulSet)
 	labels := sts.GetLabels()
 	serviceName := labels[setting.ServiceLabel]
-	product, continueFlag := GetProductAndFilterNs(sts.Namespace, sts.Name, serviceName)
+	product, continueFlag := GetProductAndFilterNsWithCluster(clusterID, sts.Namespace, sts.Name, serviceName)
 	if !continueFlag {
 		return
 	}
@@ -290,11 +409,21 @@ func onStatefulSetAddAndUpdate(obj interface{}) {
 	}
 }
 
-func onStatefulSetDelete(obj interface{}) {
-	sts := obj.(*appsv1.StatefulSet)
+func onStatefulSetDelete(clusterID string, obj interface{}) {
+	sts, ok := obj.(*appsv1.StatefulSet)
+	if !ok {
+		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
+		if !ok {
+			return
+		}
+		sts, ok = tombstone.Obj.(*appsv1.StatefulSet)
+		if !ok {
+			return
+		}
+	}
 	labels := sts.GetLabels()
 	serviceName := labels[setting.ServiceLabel]
-	product, continueFlag := GetProductAndFilterNs(sts.Namespace, sts.Name, serviceName)
+	product, continueFlag := GetProductAndFilterNsWithCluster(clusterID, sts.Namespace, sts.Name, serviceName)
 	if !continueFlag {
 		return
 	}
@@ -340,10 +469,10 @@ func VisitStatefulSet(sts *appsv1.StatefulSet) (sets.String, sets.String, sets.S
 	return cfgSets, secretSets, pvcSets
 }
 
-func onDaemonSetAddAndUpdate(obj interface{}) {
+func onDaemonSetAddAndUpdate(clusterID string, obj interface{}) {
 	daemonSet := obj.(*appsv1.DaemonSet)
 	serviceName := daemonSet.GetLabels()[setting.ServiceLabel]
-	product, continueFlag := GetProductAndFilterNs(daemonSet.Namespace, daemonSet.Name, serviceName)
+	product, continueFlag := GetProductAndFilterNsWithCluster(clusterID, daemonSet.Namespace, daemonSet.Name, serviceName)
 	if !continueFlag {
 		return
 	}
@@ -365,7 +494,7 @@ func onDaemonSetAddAndUpdate(obj interface{}) {
 	}
 }
 
-func onDaemonSetDelete(obj interface{}) {
+func onDaemonSetDelete(clusterID string, obj interface{}) {
 	daemonSet, ok := obj.(*appsv1.DaemonSet)
 	if !ok {
 		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
@@ -378,7 +507,7 @@ func onDaemonSetDelete(obj interface{}) {
 		}
 	}
 	serviceName := daemonSet.GetLabels()[setting.ServiceLabel]
-	product, continueFlag := GetProductAndFilterNs(daemonSet.Namespace, daemonSet.Name, serviceName)
+	product, continueFlag := GetProductAndFilterNsWithCluster(clusterID, daemonSet.Namespace, daemonSet.Name, serviceName)
 	if !continueFlag {
 		return
 	}
@@ -425,7 +554,15 @@ func VisitDaemonSet(daemonSet *appsv1.DaemonSet) (sets.String, sets.String, sets
 }
 
 func GetProductAndFilterNs(namespace, workloadName, svcName string) (*models.Product, bool) {
-	products, err := commonrepo.NewProductColl().List(&commonrepo.ProductListOptions{Namespace: namespace})
+	return GetProductAndFilterNsWithCluster("", namespace, workloadName, svcName)
+}
+
+func GetProductAndFilterNsWithCluster(clusterID, namespace, workloadName, svcName string) (*models.Product, bool) {
+	opt := &commonrepo.ProductListOptions{Namespace: namespace}
+	if clusterID != "" && clusterID != setting.LocalClusterID {
+		opt.ClusterID = clusterID
+	}
+	products, err := commonrepo.NewProductColl().List(opt)
 	if err != nil {
 		if !commonrepo.IsErrNoDocuments(err) {
 			log.Error("GetProductAndFilterNs err:", err)
@@ -434,10 +571,13 @@ func GetProductAndFilterNs(namespace, workloadName, svcName string) (*models.Pro
 	}
 
 	for _, product := range products {
+		if !matchProductCluster(product.ClusterID, clusterID) {
+			continue
+		}
 		if !matchK8sProductService(product, workloadName, svcName) {
 			continue
 		}
-		if !product.IsExisted && !isZadigCreatedNamespace(product.ClusterID, namespace) {
+		if !product.IsExisted && !isZadigCreatedNamespace(normalizeInformerClusterID(product.ClusterID), namespace) {
 			continue
 		}
 		return product, true
