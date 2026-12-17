@@ -386,11 +386,7 @@ func Heartbeat(args *HeartbeatRequest, logger *zap.SugaredLogger) (*HeartbeatRes
 	}
 	if args.Parameters != nil {
 		fields["agent.upgrade_supported"] = args.Parameters.UpgradeSupported
-		upgradeError := args.Parameters.UpgradeError
-		if len(upgradeError) > 2048 {
-			upgradeError = upgradeError[:2048]
-		}
-		fields["agent.upgrade_error"] = upgradeError
+		fields["agent.upgrade_error"] = args.Parameters.UpgradeError
 	}
 	if err := commonrepo.NewPrivateKeyColl().UpdateAgentHeartbeat(vm.ID, fields); err != nil {
 		return nil, err
