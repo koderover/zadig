@@ -51,7 +51,7 @@ $previousProfile = $env:USERPROFILE
 Push-Location -LiteralPath $agentHome
 try {
   $env:USERPROFILE = $agentHome
-  Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -OutFile $download
+  Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -Headers @{ 'X-Zadig-Agent-Token' = $Token } -OutFile $download
   if ($Upgrade) {
     if ($service -or (Test-Path -LiteralPath $agent)) {
       & $download stop

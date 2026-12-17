@@ -308,7 +308,7 @@ func (m *Manager) prepare(ctx context.Context, instruction *agentupgrade.Instruc
 	if err != nil {
 		return err
 	}
-	manifest, err := agentupgrade.FetchManifest(ctx, client, instruction.ManifestURL, instruction.TargetVersion)
+	manifest, err := agentupgrade.FetchManifest(ctx, client, instruction.ManifestURL, instruction.TargetVersion, config.GetAgentToken())
 	if err != nil {
 		return err
 	}
@@ -454,6 +454,9 @@ func download(ctx context.Context, client *http.Client, url, path string, asset 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
+	}
+	if token := config.GetAgentToken(); token != "" {
+		req.Header.Set(agentupgrade.AgentTokenHeader, token)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

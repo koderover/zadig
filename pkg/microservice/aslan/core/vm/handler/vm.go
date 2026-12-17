@@ -20,15 +20,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/vm/service"
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
+	"github.com/koderover/zadig/v2/pkg/tool/agentupgrade"
 )
 
 func GetAgentUnixInstallScript(c *gin.Context) { getAgentInstallScript(c, "unix") }
 
 func GetAgentWindowsInstallScript(c *gin.Context) { getAgentInstallScript(c, "windows") }
+
+func DownloadAgentResource(c *gin.Context) {
+	ctx := internalhandler.NewContext(c)
+	token := c.GetHeader(agentupgrade.AgentTokenHeader)
+	if err := service.ValidateAgentResourceToken(token); err != nil {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	service.ProxyAgentResource(c.Writer, c.Request, c.Param("filename"), ctx.Logger)
+}
 
 func getAgentInstallScript(c *gin.Context, platform string) {
 	ctx := internalhandler.NewContext(c)
