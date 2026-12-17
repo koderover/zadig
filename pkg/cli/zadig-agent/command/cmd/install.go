@@ -22,7 +22,7 @@ func init() {
 			return fmt.Errorf("stop the existing agent before installing: %w", err)
 		}
 		defer lease.Close()
-		if err := updater.CheckStartup(); err != nil {
+		if err := updater.PrepareManualInstall(); err != nil {
 			return err
 		}
 		server, _ := cmd.Flags().GetString("server-url")
