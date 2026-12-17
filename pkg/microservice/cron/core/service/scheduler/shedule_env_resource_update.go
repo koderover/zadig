@@ -84,7 +84,9 @@ func (c *CronClient) UpsertEnvResourceSyncScheduler(log *zap.SugaredLogger) {
 
 			c.lastEnvResourceSchedulerDataRWMutex.Lock()
 			if lastEnvResConfig, ok := c.lastEnvResourceSchedulerData[envResourceKey]; ok {
+				// resource not changed, no need to update scheduler
 				if envResource.CreateTime == lastEnvResConfig.CreateTime {
+					c.lastEnvResourceSchedulerDataRWMutex.Unlock()
 					continue
 				}
 			}
