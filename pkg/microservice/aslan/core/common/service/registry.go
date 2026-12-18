@@ -101,6 +101,7 @@ func ListRegistryNamespaces(encryptedKey string, getRealCredential bool, log *za
 		return resp, nil
 	}
 
+	ret := make([]*models.RegistryNamespace, 0, len(resp))
 	for _, reg := range resp {
 		switch reg.RegProvider {
 		case config.RegistryTypeSWR:
@@ -109,24 +110,24 @@ func ListRegistryNamespaces(encryptedKey string, getRealCredential bool, log *za
 		case config.RegistryTypeAWS:
 			realAK, realSK, err := commonutil.GetAWSRegistryCredential(reg.ID.Hex(), reg.AccessKey, reg.SecretKey, reg.Region, reg.UseIAMRole())
 			if err != nil {
-				err = fmt.Errorf("Failed to get keypair from aws registry credential, error: %w", err)
-				log.Error(err)
-				return nil, err
+				// skip this registry so that one broken ECR credential does not fail every other registry
+				log.Errorf("Failed to get keypair from aws registry credential, registry: %s(%s) is skipped, error: %s", reg.RegAddr, reg.ID.Hex(), err)
+				continue
 			}
 			reg.AccessKey = realAK
 			reg.SecretKey = realSK
 		}
-		if len(encryptedKey) == 0 {
-			continue
+		if len(encryptedKey) > 0 {
+			reg.SecretKey, err = crypto.AesEncryptByKey(reg.SecretKey, aesKey.PlainText)
+			if err != nil {
+				err = fmt.Errorf("RegistryNamespace.List AesEncryptByKey error: %w", err)
+				log.Error(err)
+				return nil, err
+			}
 		}
-		reg.SecretKey, err = crypto.AesEncryptByKey(reg.SecretKey, aesKey.PlainText)
-		if err != nil {
-			err = fmt.Errorf("RegistryNamespace.List AesEncryptByKey error: %w", err)
-			log.Error(err)
-			return nil, err
-		}
+		ret = append(ret, reg)
 	}
-	return resp, nil
+	return ret, nil
 }
 
 func EnsureDefaultRegistrySecret(namespace, registryId, clusterID string, log *zap.SugaredLogger) error {
