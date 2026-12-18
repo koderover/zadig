@@ -229,6 +229,9 @@ type OpenAPIRegistry struct {
 	Namespace string                  `json:"namespace"`
 	IsDefault bool                    `json:"is_default"`
 	AuthType  string                  `json:"auth_type,omitempty"`
+	// AccessKey and SecretKey are only used by the update request of ECR, and never returned.
+	AccessKey string `json:"access_key,omitempty"`
+	SecretKey string `json:"secret_key,omitempty"`
 }
 
 type OpenAPICreateClusterRequest struct {

@@ -44,7 +44,8 @@ type RegistryNamespace struct {
 	Region    string `bson:"region,omitempty"            json:"region,omitempty"`
 	// AuthType is how zadig authenticates with the registry, empty means access_key.
 	// iam_role is only supported by ECR, and the access key and secret key are not used.
-	AuthType   string `bson:"auth_type,omitempty"         json:"auth_type,omitempty"`
+	// No bson omitempty, so that an update with empty auth_type switches the registry back to access_key.
+	AuthType   string `bson:"auth_type"                   json:"auth_type,omitempty"`
 	UpdateTime int64  `bson:"update_time"                 json:"update_time"`
 	UpdateBy   string `bson:"update_by"                   json:"update_by"`
 
