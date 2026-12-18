@@ -512,16 +512,10 @@ func releaseTaskQuery(ids []WorkflowTaskIDs, createdBefore int64) bson.M {
 		"release_plan": nil,
 	}
 	if createdBefore > 0 {
-		// 与 CreatedBefore 的判断保持一致：缺少创建时间（或为 0）的记录不算。
+		// 缺少创建时间或创建时间为 0 的记录不参与跨年回查。
 		query["create_time"] = bson.M{"$gt": 0, "$lt": createdBefore}
 	}
 	return query
-}
-
-// CreatedBefore 判断执行的创建时间是否早于 before，与 releaseTaskQuery 中 createdBefore 的查询条件一致：
-// 缺少创建时间（解码后为 0）的记录不算。
-func CreatedBefore(task *models.WorkflowTask, before int64) bool {
-	return task.CreateTime > 0 && task.CreateTime < before
 }
 
 // CountReleaseTasks 统计 ids 中执行成功、且不是由发布计划触发的执行次数，口径见 releaseTaskQuery。
