@@ -132,7 +132,7 @@ func listValueReleases(ctx context.Context, period *ValuePeriod) ([]*valueReleas
 	}
 	// 从已查询的执行中筛选创建时间早于统计期间的，判断条件与 countValueReleases 使用的数据库查询一致。
 	for _, task := range tasks {
-		if commonrepo.CreatedBefore(task, start) {
+		if task.CreateTime > 0 && task.CreateTime < start {
 			createdBefore = append(createdBefore, task)
 		}
 	}
@@ -210,7 +210,7 @@ func countValueReleases(ctx context.Context, period *ValuePeriod) (int64, error)
 }
 
 // productionDeployedBefore 返回在 before 之前已有生产部署的工作流执行，这些执行的发布时间早于统计期间，不计入。
-// tasks 是创建时间早于 before 的执行（判断条件见 commonrepo.CreatedBefore），通常只有跨年执行的少数几条。
+// tasks 是创建时间早于 before 的执行，通常只有跨年执行的少数几条。
 // 按创建时间而不是开始时间筛选：重试会把开始时间重置为重试的时间，例如 12 月 31 日部署服务 A 成功、
 // 部署服务 B 失败，1 月 1 日重试成功，开始时间变成 1 月 1 日，创建时间仍是 12 月 31 日。
 func productionDeployedBefore(ctx context.Context, tasks []*commonmodels.WorkflowTask, before int64) (map[commonrepo.WorkflowNameAndID]struct{}, error) {
