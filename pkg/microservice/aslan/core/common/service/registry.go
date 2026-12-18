@@ -107,7 +107,7 @@ func ListRegistryNamespaces(encryptedKey string, getRealCredential bool, log *za
 			reg.SecretKey = util.ComputeHmacSha256(reg.AccessKey, reg.SecretKey)
 			reg.AccessKey = fmt.Sprintf("%s@%s", reg.Region, reg.AccessKey)
 		case config.RegistryTypeAWS:
-			realAK, realSK, err := commonutil.GetAWSRegistryCredential(reg.ID.Hex(), reg.AccessKey, reg.SecretKey, reg.Region)
+			realAK, realSK, err := commonutil.GetAWSRegistryCredential(reg.ID.Hex(), reg.AccessKey, reg.SecretKey, reg.Region, reg.UseIAMRole())
 			if err != nil {
 				err = fmt.Errorf("Failed to get keypair from aws registry credential, error: %w", err)
 				log.Error(err)

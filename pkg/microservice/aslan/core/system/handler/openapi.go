@@ -118,6 +118,7 @@ func OpenAPIListRegistry(c *gin.Context) {
 			Provider:  config.RegistryProvider(reg.RegProvider),
 			Region:    reg.Region,
 			IsDefault: reg.IsDefault,
+			AuthType:  reg.AuthType,
 			Namespace: reg.Namespace,
 		})
 	}
@@ -167,6 +168,7 @@ func OpenAPIListProjectRegistry(c *gin.Context) {
 			Provider:  config.RegistryProvider(reg.RegProvider),
 			Region:    reg.Region,
 			IsDefault: reg.IsDefault,
+			AuthType:  reg.AuthType,
 			Namespace: reg.Namespace,
 		})
 	}
@@ -201,6 +203,7 @@ func OpenAPIGetRegistry(c *gin.Context) {
 		Provider:  config.RegistryProvider(registry.RegProvider),
 		Region:    registry.Region,
 		IsDefault: registry.IsDefault,
+		AuthType:  registry.AuthType,
 		Namespace: registry.Namespace,
 	}
 	ctx.Resp = ret
@@ -240,6 +243,9 @@ func OpenAPIUpdateRegistry(c *gin.Context) {
 	registryInfo.RegProvider = string(args.Provider)
 	registryInfo.Region = args.Region
 	registryInfo.IsDefault = args.IsDefault
+	if args.AuthType != "" {
+		registryInfo.AuthType = args.AuthType
+	}
 
 	if err := registryInfo.Validate(); err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)

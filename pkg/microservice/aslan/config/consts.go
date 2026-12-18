@@ -479,6 +479,13 @@ const (
 )
 
 const (
+	// RegistryAuthTypeAccessKey uses the access key and secret key stored in the registry. It is the default.
+	RegistryAuthTypeAccessKey = "access_key"
+	// RegistryAuthTypeIAMRole uses the IAM role of aslan itself (IRSA or EKS Pod Identity). Only ECR supports it.
+	RegistryAuthTypeIAMRole = "iam_role"
+)
+
+const (
 	ImageResourceType = "image"
 	TarResourceType   = "tar"
 )

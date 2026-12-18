@@ -160,6 +160,7 @@ func getImageInfo(registryID, imageName, tag string, log *zap.SugaredLogger) (*c
 			Sk:        registryInfo.SecretKey,
 			Namespace: registryInfo.Namespace,
 			Region:    registryInfo.Region,
+			AuthType:  registryInfo.AuthType,
 		},
 		Image: imageName,
 		Tag:   tag,
