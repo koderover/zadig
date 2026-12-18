@@ -295,3 +295,50 @@ func (c *ReleasePlanColl) ListByCursor() (*mongo.Cursor, error) {
 	query := bson.M{}
 	return c.Collection.Find(context.TODO(), query)
 }
+
+// ListPlanningFinished 列出结束规划时间在 [startTime, endTime) 内的发布计划，只返回统计耗时需要的时间字段。
+func (c *ReleasePlanColl) ListPlanningFinished(ctx context.Context, startTime, endTime int64) ([]*models.ReleasePlan, error) {
+	query := bson.M{
+		"finish_planning_time": bson.M{"$gte": startTime, "$lt": endTime},
+	}
+	opts := options.Find().SetProjection(bson.M{
+		"planning_time":        1,
+		"finish_planning_time": 1,
+		"approval_time":        1,
+		"approval.enabled":     1,
+	})
+
+	cursor, err := c.Collection.Find(ctx, query, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := make([]*models.ReleasePlan, 0)
+	if err := cursor.All(ctx, &resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// ListSucceeded 列出执行成功时间在 [startTime, endTime) 内、状态为执行成功的发布计划，只返回统计需要的时间字段。
+func (c *ReleasePlanColl) ListSucceeded(ctx context.Context, startTime, endTime int64) ([]*models.ReleasePlan, error) {
+	query := bson.M{
+		"status":       config.ReleasePlanStatusSuccess,
+		"success_time": bson.M{"$gte": startTime, "$lt": endTime},
+	}
+	opts := options.Find().SetProjection(bson.M{
+		"executing_time": 1,
+		"success_time":   1,
+	})
+
+	cursor, err := c.Collection.Find(ctx, query, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := make([]*models.ReleasePlan, 0)
+	if err := cursor.All(ctx, &resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}

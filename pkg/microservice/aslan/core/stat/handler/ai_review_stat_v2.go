@@ -22,6 +22,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/stat/service"
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 )
@@ -37,7 +38,7 @@ import (
 // @Param codehost_id query int false "代码源 ID，大于零，查询代码库时与 repo_owner、repo_name 一起提供"
 // @Param repo_owner query string false "仓库 owner 或完整 GitLab namespace"
 // @Param repo_name query string false "仓库名称"
-// @Success 200 {object} AIReviewStatsOverviewResponse
+// @Success 200 {object} service.AIReviewStatsOverviewResponse
 // @Router /api/aslan/stat/v2/ai_review/overview [get]
 func GetAIReviewStatsOverview(c *gin.Context) {
 	ctx, err := internalhandler.NewContextWithAuthorization(c)
@@ -51,7 +52,7 @@ func GetAIReviewStatsOverview(c *gin.Context) {
 		ctx.UnAuthorized = true
 		return
 	}
-	args := new(AIReviewStatsOverviewRequest)
+	args := new(service.AIReviewStatsOverviewRequest)
 	if err := c.ShouldBindQuery(args); err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)
 		return
@@ -60,7 +61,7 @@ func GetAIReviewStatsOverview(c *gin.Context) {
 	args.ProjectName = strings.TrimSpace(args.ProjectName)
 	args.RepoOwner = strings.TrimSpace(args.RepoOwner)
 	args.RepoName = strings.TrimSpace(args.RepoName)
-	scope := AIReviewStatsScope{Type: "global", ProjectName: args.ProjectName}
+	scope := service.AIReviewStatsScope{Type: "global", ProjectName: args.ProjectName}
 	if args.ProjectName != "" {
 		scope.Type = "project"
 	}
@@ -77,7 +78,7 @@ func GetAIReviewStatsOverview(c *gin.Context) {
 		scope.RepoName = args.RepoName
 	}
 
-	ctx.Resp, ctx.RespErr = queryAIReviewOverview(c.Request.Context(), args, scope)
+	ctx.Resp, ctx.RespErr = service.QueryAIReviewOverview(c.Request.Context(), args, scope)
 }
 
 // @Summary 获取 AI 审查洞察项目汇总列表
@@ -91,7 +92,7 @@ func GetAIReviewStatsOverview(c *gin.Context) {
 // @Param page_size query int false "每页数量" default(20) minimum(1) maximum(100)
 // @Param sort_by query string false "排序字段" default(pr_count) Enums(pr_count, inline_total, resolution_rate, up_down_ratio, total_tokens)
 // @Param sort_order query string false "排序方向" default(desc) Enums(asc, desc)
-// @Success 200 {object} AIReviewStatsProjectListResponse
+// @Success 200 {object} service.AIReviewStatsProjectListResponse
 // @Router /api/aslan/stat/v2/ai_review/project [get]
 func GetAIReviewStatsProjects(c *gin.Context) {
 	ctx, err := internalhandler.NewContextWithAuthorization(c)
@@ -106,13 +107,13 @@ func GetAIReviewStatsProjects(c *gin.Context) {
 		return
 	}
 
-	args := new(AIReviewStatsListRequest)
+	args := new(service.AIReviewStatsListRequest)
 	if err := c.ShouldBindQuery(args); err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = queryAIReviewProjects(c.Request.Context(), args)
+	ctx.Resp, ctx.RespErr = service.QueryAIReviewProjects(c.Request.Context(), args)
 }
 
 // @Summary 获取 AI 审查洞察代码库汇总列表
@@ -127,7 +128,7 @@ func GetAIReviewStatsProjects(c *gin.Context) {
 // @Param page_size query int false "每页数量" default(20) minimum(1) maximum(100)
 // @Param sort_by query string false "排序字段" default(pr_count) Enums(pr_count, inline_total, resolution_rate, up_down_ratio, total_tokens)
 // @Param sort_order query string false "排序方向" default(desc) Enums(asc, desc)
-// @Success 200 {object} AIReviewStatsRepoListResponse
+// @Success 200 {object} service.AIReviewStatsRepoListResponse
 // @Router /api/aslan/stat/v2/ai_review/repo [get]
 func GetAIReviewStatsRepos(c *gin.Context) {
 	ctx, err := internalhandler.NewContextWithAuthorization(c)
@@ -142,14 +143,14 @@ func GetAIReviewStatsRepos(c *gin.Context) {
 		return
 	}
 
-	args := new(AIReviewStatsRepoListRequest)
+	args := new(service.AIReviewStatsRepoListRequest)
 	if err := c.ShouldBindQuery(args); err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)
 		return
 	}
 
 	args.ProjectName = strings.TrimSpace(args.ProjectName)
-	ctx.Resp, ctx.RespErr = queryAIReviewRepos(c.Request.Context(), args)
+	ctx.Resp, ctx.RespErr = service.QueryAIReviewRepos(c.Request.Context(), args)
 }
 
 // @Summary 获取 AI 审查洞察代码库 PR 列表
@@ -165,7 +166,7 @@ func GetAIReviewStatsRepos(c *gin.Context) {
 // @Param project_name query string false "限定项目标识"
 // @Param page query int false "页码" default(1) minimum(1)
 // @Param page_size query int false "每页数量" default(20) minimum(1) maximum(100)
-// @Success 200 {object} AIReviewStatsPRListResponse
+// @Success 200 {object} service.AIReviewStatsPRListResponse
 // @Router /api/aslan/stat/v2/ai_review/repo/{name} [get]
 func GetAIReviewStatsRepoPRs(c *gin.Context) {
 	ctx, err := internalhandler.NewContextWithAuthorization(c)
@@ -179,7 +180,7 @@ func GetAIReviewStatsRepoPRs(c *gin.Context) {
 		return
 	}
 
-	args := new(AIReviewStatsRepoPRListRequest)
+	args := new(service.AIReviewStatsRepoPRListRequest)
 	if err := c.ShouldBindQuery(args); err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)
 		return
@@ -191,7 +192,7 @@ func GetAIReviewStatsRepoPRs(c *gin.Context) {
 
 	args.ProjectName = strings.TrimSpace(args.ProjectName)
 	args.RepoOwner = strings.TrimSpace(args.RepoOwner)
-	ctx.Resp, ctx.RespErr = queryAIReviewPRs(c.Request.Context(), args, strings.TrimSpace(c.Param("name")))
+	ctx.Resp, ctx.RespErr = service.QueryAIReviewPRs(c.Request.Context(), args, strings.TrimSpace(c.Param("name")))
 }
 
 func authorizeAIReviewStats(ctx *internalhandler.Context) bool {

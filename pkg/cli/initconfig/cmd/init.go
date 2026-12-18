@@ -241,6 +241,7 @@ func createOrUpdateMongodbIndex(ctx context.Context) {
 		statrepo.NewAIReviewStatColl(),
 		statrepo.NewMonthlyDeployStatColl(),
 		statrepo.NewMonthlyReleaseStatColl(),
+		statrepo.NewValueDashboardConfigColl(),
 	} {
 		wg.Add(1)
 		go func(r indexer) {
