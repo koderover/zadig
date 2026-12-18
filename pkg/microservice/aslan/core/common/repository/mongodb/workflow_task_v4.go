@@ -50,8 +50,8 @@ type ListWorkflowTaskV4Option struct {
 }
 
 type WorkflowNameAndID struct {
-	WorkflowName string
-	TaskID       int64
+	WorkflowName string `bson:"workflow_name"`
+	TaskID       int64  `bson:"task_id"`
 }
 
 type ListWorkflowTaskV4ByNameAndIDsOption struct {
@@ -486,4 +486,59 @@ func (c *WorkflowTaskv4Coll) ListByFilter(filter *WorkFlowTaskFilter, pageNum, p
 		return nil, 0, err
 	}
 	return tasks, count, nil
+}
+
+// WorkflowTaskIDs 是同一个工作流的多次执行。
+type WorkflowTaskIDs struct {
+	WorkflowName string
+	TaskIDs      []int64
+}
+
+// releaseTaskQuery 查询 ids 中执行成功、且不是由发布计划触发的执行，用于统计生产环境发布：
+//   - 由发布计划触发的执行会关联发布计划，由发布计划单独统计，这里排除。
+//   - 统计需要包含已归档和已删除的历史记录，因此不按 is_archived、is_deleted 过滤。
+//   - 按工作流分组用 task_id $in 查询，可以使用 workflow_name、task_id 上的索引。
+//
+// createdBefore 大于 0 时只返回工作流创建时间早于它的执行。用创建时间而不是开始时间，
+// 因为重试会把开始时间重置为重试的时间，创建时间不变。
+func releaseTaskQuery(ids []WorkflowTaskIDs, createdBefore int64) bson.M {
+	orConditions := make([]bson.M, 0, len(ids))
+	for _, item := range ids {
+		orConditions = append(orConditions, bson.M{"workflow_name": item.WorkflowName, "task_id": bson.M{"$in": item.TaskIDs}})
+	}
+	query := bson.M{
+		"$or":          orConditions,
+		"status":       config.StatusPassed,
+		"release_plan": nil,
+	}
+	if createdBefore > 0 {
+		// 缺少创建时间或创建时间为 0 的记录不参与跨年回查。
+		query["create_time"] = bson.M{"$gt": 0, "$lt": createdBefore}
+	}
+	return query
+}
+
+// CountReleaseTasks 统计 ids 中执行成功、且不是由发布计划触发的执行次数，口径见 releaseTaskQuery。
+func (c *WorkflowTaskv4Coll) CountReleaseTasks(ctx context.Context, ids []WorkflowTaskIDs) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	return c.CountDocuments(ctx, releaseTaskQuery(ids, 0))
+}
+
+// ListReleaseTasks 列出 ids 中执行成功、且不是由发布计划触发的执行，口径见 releaseTaskQuery，只返回名称、ID、创建时间和起止时间。
+func (c *WorkflowTaskv4Coll) ListReleaseTasks(ctx context.Context, ids []WorkflowTaskIDs, createdBefore int64) ([]*models.WorkflowTask, error) {
+	resp := make([]*models.WorkflowTask, 0)
+	if len(ids) == 0 {
+		return resp, nil
+	}
+	opts := options.Find().SetProjection(bson.M{"workflow_name": 1, "task_id": 1, "create_time": 1, "start_time": 1, "end_time": 1})
+	cursor, err := c.Collection.Find(ctx, releaseTaskQuery(ids, createdBefore), opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := cursor.All(ctx, &resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
 }

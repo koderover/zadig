@@ -172,84 +172,100 @@ func GetTopDeployFailuresByService(startTime, endTime int64, projects []string, 
 	return deployJobs, nil
 }
 
+// GetDeployWeeklyTrend 返回 [startTime, endTime) 内每周的部署次数，日期取每段的第一天：
+//   - 完整的周复用每周统计。每周统计由定时任务在周一生成，统计上周一到周日，create_time 为该周周日 23:59:59。
+//   - 开始时间所在的那周如果不完整（例如价值大盘按年查看，1 月 1 日不是周一），只统计开始时间之后的部分，不混入上一年的数据。
+//   - 结束时间所在的那周，每周统计还没有生成（本周）或只需要其中一部分（例如查看往年的年末），按实际时间范围从执行记录统计。
+//
+// 时间范围为左闭右开 [startTime, endTime)，endTime 晚于当前时间时统计到当前时间；startTime 为 0 时不限制开始时间。
+// endTime 为 0（不传时间参数，例如 OpenAPI）时保持原有行为，只返回本周的数据。
 func GetDeployWeeklyTrend(startTime, endTime int64, projects []string, production config.ProductionType, log *zap.SugaredLogger) ([]*models.WeeklyDeployStat, error) {
-	// first get weekly stats
-	weeklystats, err := mongodb.NewWeeklyDeployStatColl().CalculateStat(startTime, endTime, projects, production)
-	if err != nil {
-		log.Errorf("failed to get weekly deploy trend, error: %s", err)
-		return nil, fmt.Errorf("failed to get weekly deploy trend, error: %s", err)
+	switch production {
+	case config.Production, config.Testing, config.Both:
+	default:
+		return nil, fmt.Errorf("invalid production type: %s", production)
 	}
 
-	// then calculate the start time of this week, append it to the end of the array
-	firstDayOfWeek := util.GetMonday(time.Now())
-
-	allDeployJobs, err := commonrepo.NewJobInfoColl().GetDeployJobs(firstDayOfWeek.Unix(), time.Now().Unix(), projects, production)
-	if err != nil {
-		log.Errorf("failed to list deploy jobs for weeklytrend, error: %s", err)
-		return nil, fmt.Errorf("failed to list deploy jobs for weeklytrend, error: %s", err)
+	now := time.Now()
+	if endTime <= 0 {
+		point, err := countDeployTrendPoint(util.GetMonday(now).Unix(), now.Unix(), projects, production)
+		if err != nil {
+			log.Errorf("failed to count deploy jobs for weekly trend, error: %s", err)
+			return nil, err
+		}
+		return []*models.WeeklyDeployStat{point}, nil
 	}
 
-	var (
-		testSuccess       = 0
-		testFailed        = 0
-		testTimeout       = 0
-		productionSuccess = 0
-		productionFailed  = 0
-		productionTimeout = 0
-	)
-
-	// count the data for both production job
-	for _, deployJob := range allDeployJobs {
-		if deployJob.Production {
-			switch deployJob.Status {
-			case string(config.StatusPassed):
-				productionSuccess++
-			case string(config.StatusFailed):
-				productionFailed++
-			case string(config.StatusTimeout):
-				productionTimeout++
-			}
-		} else {
-			switch deployJob.Status {
-			case string(config.StatusPassed):
-				testSuccess++
-			case string(config.StatusFailed):
-				testFailed++
-			case string(config.StatusTimeout):
-				testTimeout++
-			}
+	rangeEnd := now.Unix()
+	if endTime < rangeEnd {
+		rangeEnd = endTime
+	}
+	// 最后一段从结束时间所在那周的周一开始，不早于开始时间。
+	tailStart := util.GetMonday(time.Unix(rangeEnd, 0)).Unix()
+	if tailStart < startTime {
+		tailStart = startTime
+	}
+	// 第一段：开始时间不是周一时，到下一个周一为止，不晚于最后一段的开始。
+	headEnd := startTime
+	if startTime > 0 {
+		if monday := util.GetMonday(time.Unix(startTime, 0)); monday.Unix() < startTime {
+			headEnd = monday.AddDate(0, 0, 7).Unix()
+		}
+		if headEnd > tailStart {
+			headEnd = tailStart
 		}
 	}
 
-	date := firstDayOfWeek.Format(config.Date)
-
-	switch production {
-	case config.Production:
-		weeklystats = append(weeklystats, &models.WeeklyDeployStat{
-			Success: productionSuccess,
-			Failed:  productionFailed,
-			Timeout: productionTimeout,
-			Date:    date,
-		})
-	case config.Testing:
-		weeklystats = append(weeklystats, &models.WeeklyDeployStat{
-			Success: testSuccess,
-			Failed:  testFailed,
-			Timeout: testTimeout,
-			Date:    date,
-		})
-	case config.Both:
-		weeklystats = append(weeklystats, &models.WeeklyDeployStat{
-			Success: productionSuccess + testSuccess,
-			Failed:  productionFailed + testFailed,
-			Timeout: productionTimeout + testTimeout,
-			Date:    date,
-		})
-	default:
-		return nil, fmt.Errorf("invlid production type: %s", production)
+	resp := make([]*models.WeeklyDeployStat, 0)
+	if headEnd > startTime {
+		point, err := countDeployTrendPoint(startTime, headEnd, projects, production)
+		if err != nil {
+			log.Errorf("failed to count deploy jobs for weekly trend, error: %s", err)
+			return nil, err
+		}
+		resp = append(resp, point)
 	}
 
-	return weeklystats, nil
+	// 完整落在 [headEnd, tailStart) 内的周：周一不早于 headEnd，即 create_time >= headEnd；周日在 tailStart 之前，即 create_time <= tailStart - 1。
+	if tailStart > headEnd {
+		weeklystats, err := mongodb.NewWeeklyDeployStatColl().CalculateStat(headEnd, tailStart-1, projects, production)
+		if err != nil {
+			log.Errorf("failed to get weekly deploy trend, error: %s", err)
+			return nil, fmt.Errorf("failed to get weekly deploy trend, error: %s", err)
+		}
+		resp = append(resp, weeklystats...)
+	}
+
+	if rangeEnd > tailStart {
+		point, err := countDeployTrendPoint(tailStart, rangeEnd, projects, production)
+		if err != nil {
+			log.Errorf("failed to count deploy jobs for weekly trend, error: %s", err)
+			return nil, err
+		}
+		resp = append(resp, point)
+	}
+	return resp, nil
+}
+
+// countDeployTrendPoint 从执行记录统计 [startTime, endTime) 内的部署次数，日期取开始时间所在的那天。
+func countDeployTrendPoint(startTime, endTime int64, projects []string, production config.ProductionType) (*models.WeeklyDeployStat, error) {
+	allDeployJobs, err := commonrepo.NewJobInfoColl().GetDeployJobs(startTime, endTime, projects, production)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list deploy jobs for weekly trend, error: %s", err)
+	}
+
+	point := &models.WeeklyDeployStat{Date: time.Unix(startTime, 0).Format(config.Date)}
+	for _, deployJob := range allDeployJobs {
+		switch deployJob.Status {
+		case string(config.StatusPassed):
+			point.Success++
+		case string(config.StatusFailed):
+			point.Failed++
+		case string(config.StatusTimeout):
+			point.Timeout++
+		}
+	}
+	return point, nil
 }
 
 func GetDeployMonthlyTrend(startTime, endTime int64, projects []string, production config.ProductionType, log *zap.SugaredLogger) ([]*models.WeeklyDeployStat, error) {
@@ -372,14 +388,21 @@ func GetDeployMonthlyTrend(startTime, endTime int64, projects []string, producti
 	return monthlystats, nil
 }
 
-func GetDeployDashboard(startTime, endTime int64, projects []string, log *zap.SugaredLogger) (*DeployDashboard, error) {
+// GetDeployDashboard 返回部署总次数、成功次数和每周趋势，趋势按传入的时间统计。
+// totalInRange 为 true 时总次数和成功次数也按传入的时间统计，供价值大盘按年查看；
+// 为 false 时统计全部历史数据，OpenAPI 保持原有行为。未传时间时都统计全部历史数据。
+func GetDeployDashboard(startTime, endTime int64, projects []string, totalInRange bool, log *zap.SugaredLogger) (*DeployDashboard, error) {
 	weeklyTrend, err := GetDeployWeeklyTrend(startTime, endTime, projects, config.Both, log)
 	if err != nil {
 		log.Errorf("failed to get weekly trend, error: %s", err)
 		return nil, err
 	}
 
-	totalStats, err := commonrepo.NewJobInfoColl().GetDeployJobsStats(0, 0, projects, config.Both)
+	var totalStart, totalEnd int64
+	if totalInRange {
+		totalStart, totalEnd = startTime, endTime
+	}
+	totalStats, err := commonrepo.NewJobInfoColl().GetDeployJobsStats(totalStart, totalEnd, projects, config.Both)
 	if err != nil {
 		log.Errorf("failed to get total deployment count, error: %s", err)
 		return nil, err
