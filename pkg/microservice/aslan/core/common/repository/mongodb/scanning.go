@@ -139,6 +139,9 @@ func (c *ScanningColl) List(listOption *ScanningListOption, pageNum, pageSize in
 	if err != nil {
 		return nil, 0, err
 	}
+	if pageNum == 0 || pageSize == 0 {
+		return resp, int64(len(resp)), nil
+	}
 	count, err := c.Collection.CountDocuments(ctx, query)
 	if err != nil {
 		return nil, 0, err
