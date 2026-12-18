@@ -118,6 +118,7 @@ func OpenAPIListRegistry(c *gin.Context) {
 			Provider:  config.RegistryProvider(reg.RegProvider),
 			Region:    reg.Region,
 			IsDefault: reg.IsDefault,
+			AuthType:  reg.AuthType,
 			Namespace: reg.Namespace,
 		})
 	}
@@ -167,6 +168,7 @@ func OpenAPIListProjectRegistry(c *gin.Context) {
 			Provider:  config.RegistryProvider(reg.RegProvider),
 			Region:    reg.Region,
 			IsDefault: reg.IsDefault,
+			AuthType:  reg.AuthType,
 			Namespace: reg.Namespace,
 		})
 	}
@@ -201,6 +203,7 @@ func OpenAPIGetRegistry(c *gin.Context) {
 		Provider:  config.RegistryProvider(registry.RegProvider),
 		Region:    registry.Region,
 		IsDefault: registry.IsDefault,
+		AuthType:  registry.AuthType,
 		Namespace: registry.Namespace,
 	}
 	ctx.Resp = ret
@@ -240,6 +243,15 @@ func OpenAPIUpdateRegistry(c *gin.Context) {
 	registryInfo.RegProvider = string(args.Provider)
 	registryInfo.Region = args.Region
 	registryInfo.IsDefault = args.IsDefault
+	if args.AuthType != "" {
+		registryInfo.AuthType = args.AuthType
+	}
+	// only ECR accepts AK/SK here, so that it can switch from iam_role back to access_key,
+	// other providers keep the original update behavior and their stored AK/SK
+	if registryInfo.RegProvider == config.RegistryTypeAWS && (args.AccessKey != "" || args.SecretKey != "") {
+		registryInfo.AccessKey = args.AccessKey
+		registryInfo.SecretKey = args.SecretKey
+	}
 
 	if err := registryInfo.Validate(); err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)

@@ -69,6 +69,8 @@ type OpenAPICreateRegistryReq struct {
 	// Optional field below
 	Region  string `json:"region"`
 	TLSCert string `json:"tls_cert"`
+	// AuthType is access_key (default) or iam_role, iam_role is only supported by ECR
+	AuthType string `json:"auth_type"`
 }
 
 func (req OpenAPICreateRegistryReq) Validate() error {
@@ -90,6 +92,16 @@ func (req OpenAPICreateRegistryReq) Validate() error {
 
 	if req.Provider == config.RegistryProviderECR && req.Region == "" {
 		return errors.New("region is a required field for ECR provider")
+	}
+
+	reg := &commonmodels.RegistryNamespace{
+		RegProvider: string(req.Provider),
+		AuthType:    req.AuthType,
+		AccessKey:   req.AccessKey,
+		SecretKey:   req.SecretKey,
+	}
+	if err := reg.ValidateAuth(); err != nil {
+		return err
 	}
 
 	// address needs to be a validate url
@@ -216,6 +228,10 @@ type OpenAPIRegistry struct {
 	Region    string                  `json:"region"`
 	Namespace string                  `json:"namespace"`
 	IsDefault bool                    `json:"is_default"`
+	AuthType  string                  `json:"auth_type,omitempty"`
+	// AccessKey and SecretKey are only used by the update request of ECR, and never returned.
+	AccessKey string `json:"access_key,omitempty"`
+	SecretKey string `json:"secret_key,omitempty"`
 }
 
 type OpenAPICreateClusterRequest struct {

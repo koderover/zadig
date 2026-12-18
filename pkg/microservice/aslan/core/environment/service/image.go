@@ -107,20 +107,21 @@ func UpdateContainerImage(requestID, username string, args *UpdateContainerImage
 		return e.ErrUpdateConainterImage.AddErr(err)
 	}
 
-	// aws secrets needs to be refreshed
-	regs, err := commonservice.ListRegistryNamespaces("", true, log)
-	if err != nil {
-		log.Errorf("Failed to get registries to update container images, the error is: %s", err)
-		return err
-	}
-	for _, reg := range regs {
-		if reg.RegProvider == config.RegistryTypeAWS {
-			if err := kube.CreateOrUpdateRegistrySecret(namespace, product.ClusterID, reg, false); err != nil {
-				retErr := fmt.Errorf("failed to update pull secret for registry: %s, the error is: %s", reg.ID.Hex(), err)
-				log.Errorf("%s\n", retErr.Error())
-				return retErr
-			}
+	// resolve the actual service name first, the helm service name may differ from the one in the request
+	serviceName := args.ServiceName
+	if product.Source == setting.HelmDeployType {
+		serviceName, err = commonservice.GetHelmServiceName(product, args.Type, args.Name, kubeClient, version)
+		if err != nil {
+			return e.ErrUpdateConainterImage.AddErr(err)
 		}
+	}
+
+	// aws secrets needs to be refreshed
+	images := serviceImages(product, serviceName, args.ContainerName)
+	images = append(images, args.Image)
+	if err := refreshECRRegistrySecrets(product, images, log); err != nil {
+		log.Errorf("Failed to refresh ECR pull secrets to update container images, the error is: %s", err)
+		return err
 	}
 
 	eventStart := time.Now().Unix()
@@ -131,10 +132,6 @@ func UpdateContainerImage(requestID, username string, args *UpdateContainerImage
 
 	// update service in helm way
 	if product.Source == setting.HelmDeployType {
-		serviceName, err := commonservice.GetHelmServiceName(product, args.Type, args.Name, kubeClient, version)
-		if err != nil {
-			return e.ErrUpdateConainterImage.AddErr(err)
-		}
 		err = updateContainerForHelmChart(username, serviceName, args.Image, args.ContainerName, templateProduct.ReleaseMaxHistory, product)
 		if err != nil {
 			return e.ErrUpdateConainterImage.AddErr(err)

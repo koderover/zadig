@@ -37,6 +37,7 @@ func OpenAPICreateRegistry(username string, req *OpenAPICreateRegistryReq, logge
 		AccessKey:   req.AccessKey,
 		SecretKey:   req.SecretKey,
 		Region:      req.Region,
+		AuthType:    req.AuthType,
 		UpdateTime:  time.Now().Unix(),
 		UpdateBy:    username,
 		AdvancedSetting: &commonmodels.RegistryAdvancedSetting{

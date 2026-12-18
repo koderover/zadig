@@ -68,19 +68,14 @@ func RestartScale(args *RestartScaleArgs, production bool, _ *zap.SugaredLogger)
 	}
 
 	// aws secrets needs to be refreshed
-	regs, err := commonservice.ListRegistryNamespaces("", true, log.SugaredLogger())
+	images, err := workloadImages(prod, args.Type, args.Name)
 	if err != nil {
-		log.Errorf("Failed to get registries to restart container, the error is: %s", err)
+		log.Errorf("failed to get images of %s/%s/%s, the error is: %s", prod.Namespace, args.Type, args.Name, err)
 		return err
 	}
-	for _, reg := range regs {
-		if reg.RegProvider == config.RegistryTypeAWS {
-			if err := kube.CreateOrUpdateRegistrySecret(prod.Namespace, prod.ClusterID, reg, false); err != nil {
-				retErr := fmt.Errorf("failed to update pull secret for registry: %s, the error is: %s", reg.ID.Hex(), err)
-				log.Errorf("%s\n", retErr.Error())
-				return retErr
-			}
-		}
+	if err := refreshECRRegistrySecrets(prod, images, log.SugaredLogger()); err != nil {
+		log.Errorf("failed to refresh ECR pull secrets, the error is: %s", err)
+		return err
 	}
 
 	switch args.Type {
@@ -583,20 +578,13 @@ func RestartService(envName string, args *SvcOptArgs, production bool, log *zap.
 		return err
 	}
 
-	// aws secrets needs to be refreshed
-	regs, err := commonservice.ListRegistryNamespaces("", true, log)
-	if err != nil {
-		log.Errorf("Failed to get registries to restart container, the error is: %s", err)
-		return err
-	}
-	for _, reg := range regs {
-		if reg.RegProvider == config.RegistryTypeAWS {
-			if err := kube.CreateOrUpdateRegistrySecret(productObj.Namespace, productObj.ClusterID, reg, false); err != nil {
-				retErr := fmt.Errorf("failed to update pull secret for registry: %s, the error is: %s", reg.ID.Hex(), err)
-				log.Errorf("%s\n", retErr.Error())
-				return retErr
-			}
+	// aws secrets needs to be refreshed with the images of the workload to restart
+	refreshSecrets := func(images []string) error {
+		if err := refreshECRRegistrySecrets(productObj, images, log); err != nil {
+			log.Errorf("failed to refresh ECR pull secrets, the error is: %s", err)
+			return err
 		}
+		return nil
 	}
 
 	switch productObj.Source {
@@ -606,6 +594,9 @@ func RestartService(envName string, args *SvcOptArgs, production bool, log *zap.
 			return fmt.Errorf("failed to find resource %s, type %s, err %s", args.ServiceName, setting.Deployment, err.Error())
 		}
 		if found {
+			if err := refreshSecrets(podSpecImages(&deploy.Spec.Template.Spec)); err != nil {
+				return err
+			}
 			return updater.RestartDeploymentV2(context.Background(), productObj.ClusterID, productObj.Namespace, deploy.Name)
 		}
 
@@ -614,6 +605,9 @@ func RestartService(envName string, args *SvcOptArgs, production bool, log *zap.
 			return fmt.Errorf("failed to find resource %s, type %s, err %s", args.ServiceName, setting.DaemonSet, err.Error())
 		}
 		if found {
+			if err := refreshSecrets(podSpecImages(&daemonSet.Spec.Template.Spec)); err != nil {
+				return err
+			}
 			return updater.RestartDaemonSet(context.Background(), productObj.ClusterID, productObj.Namespace, daemonSet.Name)
 		}
 
@@ -622,6 +616,9 @@ func RestartService(envName string, args *SvcOptArgs, production bool, log *zap.
 			return fmt.Errorf("failed to find resource %s, type %s, err %s", args.ServiceName, setting.StatefulSet, err.Error())
 		}
 		if found {
+			if err := refreshSecrets(podSpecImages(&sts.Spec.Template.Spec)); err != nil {
+				return err
+			}
 			return updater.RestartStatefulSetV2(context.Background(), productObj.ClusterID, productObj.Namespace, sts.Name)
 		}
 	default:
@@ -631,6 +628,10 @@ func RestartService(envName string, args *SvcOptArgs, production bool, log *zap.
 			return nil
 		}
 		productService = serviceObj
+
+		if err := refreshSecrets(serviceImages(productObj, args.ServiceName, "")); err != nil {
+			return err
+		}
 
 		err = restartRelatedWorkloads(productObj, productService, productObj.ClusterID, log)
 		log.Infof("restart resource from namespace:%s/serviceName:%s ", productObj.Namespace, args.ServiceName)

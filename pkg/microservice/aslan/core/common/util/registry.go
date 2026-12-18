@@ -24,9 +24,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/ecr"
 	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
 
@@ -43,6 +40,7 @@ var awsKeyMap sync.Map
 var expirationTime = 10 * time.Hour
 
 type awsKeyWithExpiration struct {
+	UseIAMRole bool
 	SourceAK   string
 	SourceSK   string
 	Region     string
@@ -62,7 +60,7 @@ func DecodeRegistry(resp *models.RegistryNamespace) (*models.RegistryNamespace, 
 		resp.SecretKey = util.ComputeHmacSha256(resp.AccessKey, resp.SecretKey)
 		resp.AccessKey = fmt.Sprintf("%s@%s", resp.Region, resp.AccessKey)
 	case config.RegistryTypeAWS:
-		realAK, realSK, err := GetAWSRegistryCredential(resp.ID.Hex(), resp.AccessKey, resp.SecretKey, resp.Region)
+		realAK, realSK, err := GetAWSRegistryCredential(resp.ID.Hex(), resp.AccessKey, resp.SecretKey, resp.Region, resp.UseIAMRole())
 		if err != nil {
 			log.Errorf("Failed to get keypair from aws, the error is: %s", err)
 			return nil, err
@@ -73,27 +71,23 @@ func DecodeRegistry(resp *models.RegistryNamespace) (*models.RegistryNamespace, 
 	return resp, nil
 }
 
-func GetAWSRegistryCredential(id, ak, sk, region string) (realAK string, realSK string, err error) {
+// GetAWSRegistryCredential exchanges the docker login credential of ECR.
+// When useIAMRole is true, ak and sk are ignored and the IAM role of aslan is used.
+func GetAWSRegistryCredential(id, ak, sk, region string, useIAMRole bool) (realAK string, realSK string, err error) {
 	// first we try to get ak/sk from our memory cache
 	obj, ok := awsKeyMap.Load(id)
 	if ok {
 		keypair, ok := obj.(awsKeyWithExpiration)
 		if ok {
-			if keypair.SourceAK == ak && keypair.SourceSK == sk && keypair.Region == region && !keypair.IsExpired() {
+			if keypair.UseIAMRole == useIAMRole && keypair.SourceAK == ak && keypair.SourceSK == sk && keypair.Region == region && !keypair.IsExpired() {
 				return keypair.AccessKey, keypair.SecretKey, nil
 			}
 		}
 	}
-	creds := credentials.NewStaticCredentials(ak, sk, "")
-	config := &aws.Config{
-		Region:      aws.String(region),
-		Credentials: creds,
-	}
-	sess, err := session.NewSession(config)
+	svc, err := registrytool.NewECRClient(region, ak, sk, useIAMRole)
 	if err != nil {
 		return "", "", err
 	}
-	svc := ecr.New(sess)
 	input := &ecr.GetAuthorizationTokenInput{}
 
 	result, err := svc.GetAuthorizationToken(input)
@@ -112,6 +106,7 @@ func GetAWSRegistryCredential(id, ak, sk, region string) (realAK string, realSK 
 	}
 	// cache the aws ak/sk
 	awsKeyMap.Store(id, awsKeyWithExpiration{
+		UseIAMRole: useIAMRole,
 		SourceAK:   ak,
 		SourceSK:   sk,
 		Region:     region,

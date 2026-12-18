@@ -35,8 +35,6 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/ecr"
 	"github.com/distribution/reference"
 	"github.com/docker/distribution"
@@ -61,6 +59,7 @@ import (
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	registrytool "github.com/koderover/zadig/v2/pkg/tool/registries"
 )
 
 type Endpoint struct {
@@ -69,6 +68,8 @@ type Endpoint struct {
 	Sk        string
 	Region    string
 	Namespace string
+	// AuthType is only used by ECR, see config.RegistryAuthTypeIAMRole
+	AuthType string
 }
 
 type ListRepoImagesOption struct {
@@ -904,17 +905,12 @@ type ecrService struct {
 }
 
 func (s *ecrService) getECRService(ep Endpoint, log *zap.SugaredLogger) (*ecr.ECR, error) {
-	creds := credentials.NewStaticCredentials(ep.Ak, ep.Sk, "")
-	config := &aws.Config{
-		Region:      aws.String(ep.Region),
-		Credentials: creds,
-	}
-	sess, err := session.NewSession(config)
+	svc, err := registrytool.NewECRClient(ep.Region, ep.Ak, ep.Sk, ep.AuthType == config.RegistryAuthTypeIAMRole)
 	if err != nil {
 		log.Errorf("Failed to create aws session, err: %s", err)
 		return nil, err
 	}
-	return ecr.New(sess), nil
+	return svc, nil
 }
 
 func (s *ecrService) ValidateRegistry(ep Endpoint, log *zap.SugaredLogger) (err error) {

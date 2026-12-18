@@ -139,6 +139,7 @@ func CreateRegistryNamespace(username string, args *commonmodels.RegistryNamespa
 
 	args.UpdateBy = username
 	args.Namespace = strings.TrimSpace(args.Namespace)
+	clearCredentialForIAMRole(args)
 
 	if err := commonrepo.NewRegistryNamespaceColl().Create(args); err != nil {
 		log.Errorf("RegistryNamespace.Create error: %v", err)
@@ -177,6 +178,7 @@ func UpdateRegistryNamespace(username, id string, args *commonmodels.RegistryNam
 
 	args.UpdateBy = username
 	args.Namespace = strings.TrimSpace(args.Namespace)
+	clearCredentialForIAMRole(args)
 
 	if err := commonrepo.NewRegistryNamespaceColl().Update(id, args); err != nil {
 		log.Errorf("RegistryNamespace.Update error: %v", err)
@@ -188,7 +190,8 @@ func UpdateRegistryNamespace(username, id string, args *commonmodels.RegistryNam
 			originReg.AccessKey == args.AccessKey &&
 			originReg.SecretKey == args.SecretKey &&
 			originReg.Region == args.Region &&
-			originReg.RegProvider == args.RegProvider {
+			originReg.RegProvider == args.RegProvider &&
+			originReg.AuthType == args.AuthType {
 			return
 		}
 
@@ -218,6 +221,14 @@ func UpdateRegistryNamespace(username, id string, args *commonmodels.RegistryNam
 	return commonutil.SyncDinDForRegistries()
 }
 
+// clearCredentialForIAMRole makes sure no long-term access key is stored when the registry uses the IAM role.
+func clearCredentialForIAMRole(args *commonmodels.RegistryNamespace) {
+	if args.UseIAMRole() {
+		args.AccessKey = ""
+		args.SecretKey = ""
+	}
+}
+
 func ValidateRegistryNamespace(args *commonmodels.RegistryNamespace, log *zap.SugaredLogger) error {
 	regService := registry.NewV2Service(args.RegProvider, args.AdvancedSetting.TLSEnabled, args.AdvancedSetting.TLSCert)
 	endPoint := registry.Endpoint{
@@ -226,6 +237,7 @@ func ValidateRegistryNamespace(args *commonmodels.RegistryNamespace, log *zap.Su
 		Sk:        args.SecretKey,
 		Namespace: args.Namespace,
 		Region:    args.Region,
+		AuthType:  args.AuthType,
 	}
 
 	err := regService.ValidateRegistry(endPoint, log)
@@ -390,6 +402,7 @@ func ListReposTags(registryInfo *commonmodels.RegistryNamespace, names []string,
 		Sk:        registryInfo.SecretKey,
 		Namespace: registryInfo.Namespace,
 		Region:    registryInfo.Region,
+		AuthType:  registryInfo.AuthType,
 	}
 
 	repos, err := regService.ListRepoImages(registry.ListRepoImagesOption{
@@ -565,6 +578,7 @@ func ImageListGetter(repo *registry.Repo, registryInfo *commonmodels.RegistryNam
 				Sk:        registryInfo.SecretKey,
 				Namespace: registryInfo.Namespace,
 				Region:    registryInfo.Region,
+				AuthType:  registryInfo.AuthType,
 			},
 			registryInfo: registryInfo,
 			repoImages:   repo,
@@ -677,6 +691,7 @@ func GetRepoTags(registryInfo *commonmodels.RegistryNamespace, name string, log 
 			Sk:        registryInfo.SecretKey,
 			Namespace: registryInfo.Namespace,
 			Region:    registryInfo.Region,
+			AuthType:  registryInfo.AuthType,
 		},
 		Repos: []string{name},
 	}, log)
