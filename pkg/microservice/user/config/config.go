@@ -31,11 +31,11 @@ func init() {
 	viper.SetDefault(setting.ENVLarkConnectorID, "lark")
 }
 
-func LarkDefaultGroupID(connectorID string) string {
+func LarkDefaults(connectorID string) (groupID, roleName string) {
 	if connectorID == "" || connectorID != viper.GetString(setting.ENVLarkConnectorID) {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(viper.GetString(setting.ENVLarkDefaultGroupID))
+	return strings.TrimSpace(viper.GetString(setting.ENVLarkDefaultGroupID)), strings.TrimSpace(viper.GetString(setting.ENVLarkDefaultRole))
 }
 
 func IssuerURL() string {

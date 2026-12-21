@@ -1064,18 +1064,30 @@ func Reset(args *ResetParams, logger *zap.SugaredLogger) error {
 }
 
 func bindNewLarkUser(user *models.User, tx *gorm.DB) error {
-	groupID := config.LarkDefaultGroupID(user.IdentityType)
-	if groupID == "" {
+	groupID, roleName := config.LarkDefaults(user.IdentityType)
+	if groupID != "" {
+		group, err := orm.GetUserGroup(groupID, tx)
+		if err != nil {
+			return fmt.Errorf("get default Lark group: %w", err)
+		}
+		if group.GroupID == "" {
+			return fmt.Errorf("default Lark group %q does not exist", groupID)
+		}
+		if err := orm.CreateGroupBinding(group.GroupID, user.UID, tx); err != nil {
+			return fmt.Errorf("bind default Lark group: %w", err)
+		}
+	}
+	if roleName == "" {
 		return nil
 	}
-	group, err := orm.GetUserGroup(groupID, tx)
+	role, err := orm.GetRole(roleName, "*", tx)
 	if err != nil {
-		return fmt.Errorf("get default Lark group: %w", err)
+		return fmt.Errorf("get default Lark system role: %w", err)
 	}
-	if group.GroupID == "" {
-		return fmt.Errorf("default Lark group %q does not exist", groupID)
+	if role.ID == 0 {
+		return fmt.Errorf("default Lark system role %q does not exist", roleName)
 	}
-	return orm.CreateGroupBinding(group.GroupID, user.UID, tx)
+	return orm.CreateRoleBinding(&models.NewRoleBinding{UID: user.UID, RoleID: role.ID}, tx)
 }
 
 func SyncUser(syncUserInfo *SyncUserInfo, ifUpdateLoginTime bool, logger *zap.SugaredLogger) (*models.User, error) {

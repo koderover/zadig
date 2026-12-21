@@ -133,6 +133,7 @@ const (
 	ENVScopes             = "SCOPES"
 	ENVLarkConnectorID    = "LARK_CONNECTOR_ID"
 	ENVLarkDefaultGroupID = "LARK_DEFAULT_GROUP_ID"
+	ENVLarkDefaultRole    = "LARK_DEFAULT_ROLE"
 	ENVTokenExpiresAt     = "TOKEN_EXPIRES_AT"
 	ENVUserPort           = "USER_PORT"
 	ENVDecisionLogPath    = "DECISION_LOG_PATH"
