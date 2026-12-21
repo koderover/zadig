@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -388,19 +389,32 @@ func GetDeployMonthlyTrend(startTime, endTime int64, projects []string, producti
 	return monthlystats, nil
 }
 
-// GetDeployDashboard 返回部署总次数、成功次数和每周趋势，趋势按传入的时间统计。
-// totalInRange 为 true 时总次数和成功次数也按传入的时间统计，供价值大盘按年查看；
-// 为 false 时统计全部历史数据，OpenAPI 保持原有行为。未传时间时都统计全部历史数据。
-func GetDeployDashboard(startTime, endTime int64, projects []string, totalInRange bool, log *zap.SugaredLogger) (*DeployDashboard, error) {
-	weeklyTrend, err := GetDeployWeeklyTrend(startTime, endTime, projects, config.Both, log)
-	if err != nil {
-		log.Errorf("failed to get weekly trend, error: %s", err)
-		return nil, err
-	}
-
+// GetDeployDashboard 在价值大盘中返回所选期间的总次数、成功次数和每月趋势。
+// OpenAPI 保持全部历史总次数和每周趋势。未传时间时总次数都统计全部历史数据。
+func GetDeployDashboard(startTime, endTime int64, projects []string, forValueDashboard bool, log *zap.SugaredLogger) (*DeployDashboard, error) {
+	var trend []*models.WeeklyDeployStat
 	var totalStart, totalEnd int64
-	if totalInRange {
+	if forValueDashboard {
 		totalStart, totalEnd = startTime, endTime
+		trendStart, trendEnd := startTime, time.Now().Unix()
+		if endTime <= 0 {
+			// 沿用未传结束时间时只查看当前周期的约定，周期改为自然月。
+			trendStart = util.GetFirstOfMonthDay(time.Now())
+		} else if endTime < trendEnd {
+			trendEnd = endTime
+		}
+		jobs, err := commonrepo.NewJobInfoColl().GetDeployJobs(trendStart, trendEnd, projects, config.Both)
+		if err != nil {
+			log.Errorf("failed to get monthly deploy trend, error: %s", err)
+			return nil, err
+		}
+		trend = summarizeMonthlyDeploys(jobs)
+	} else {
+		var err error
+		trend, err = GetDeployWeeklyTrend(startTime, endTime, projects, config.Both, log)
+		if err != nil {
+			return nil, err
+		}
 	}
 	totalStats, err := commonrepo.NewJobInfoColl().GetDeployJobsStats(totalStart, totalEnd, projects, config.Both)
 	if err != nil {
@@ -418,10 +432,35 @@ func GetDeployDashboard(startTime, endTime int64, projects []string, totalInRang
 	resp := &DeployDashboard{
 		Total:         count,
 		Success:       success,
-		WeeklyDeploys: weeklyTrend,
+		WeeklyDeploys: trend,
 	}
 
 	return resp, nil
+}
+
+// summarizeMonthlyDeploys 按自然月合并生产与非生产部署，日期统一为月初。
+func summarizeMonthlyDeploys(jobs []*commonmodels.JobInfo) []*models.WeeklyDeployStat {
+	data := make([]*models.WeeklyDeployStat, 0)
+	months := make(map[string]*models.WeeklyDeployStat)
+	for _, job := range jobs {
+		date := time.Unix(job.StartTime, 0).Format("2006-01") + "-01"
+		point, ok := months[date]
+		if !ok {
+			point = &models.WeeklyDeployStat{Date: date}
+			months[date] = point
+			data = append(data, point)
+		}
+		switch job.Status {
+		case string(config.StatusPassed):
+			point.Success++
+		case string(config.StatusFailed):
+			point.Failed++
+		case string(config.StatusTimeout):
+			point.Timeout++
+		}
+	}
+	sort.Slice(data, func(i, j int) bool { return data[i].Date < data[j].Date })
+	return data
 }
 
 // generateWeeklyDeployStatByProduct generates the deployment stats for the week before the calling time.

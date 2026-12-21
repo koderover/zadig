@@ -327,8 +327,7 @@ func (c *ReleasePlanColl) ListSucceeded(ctx context.Context, startTime, endTime 
 		"success_time": bson.M{"$gte": startTime, "$lt": endTime},
 	}
 	opts := options.Find().SetProjection(bson.M{
-		"executing_time": 1,
-		"success_time":   1,
+		"success_time": 1,
 	})
 
 	cursor, err := c.Collection.Find(ctx, query, opts)

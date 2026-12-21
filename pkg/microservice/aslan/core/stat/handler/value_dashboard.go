@@ -256,7 +256,7 @@ func PreviewValueOverview(c *gin.Context) {
 
 // GetValueReleaseOverview godoc
 // @Summary 获取发布概况
-// @Description 用户须为系统管理员或具有查看数据概览权限。统计该年生产环境发布的次数、平均执行耗时（秒）和每月发布次数。发布次数为包含生产环境部署任务且执行成功的工作流次数，加上执行成功的发布计划次数，由发布计划触发的工作流不重复计算。monthly 包含统计期间内的每个月，没有发布的月份为 0。
+// @Description 用户须为系统管理员或具有查看数据概览权限。统计该年生产环境发布的次数、生产部署平均耗时（秒）和每月发布次数。发布次数为包含生产环境部署任务且执行成功的工作流次数，加上执行成功的发布计划次数，由发布计划触发的工作流不重复计算。平均耗时按该年执行成功的生产部署任务计算，包含发布计划触发的部署；没有任务时为 0。monthly 包含统计期间内的每个月，没有发布的月份为 0。
 // @Tags stat
 // @Produce json
 // @Param Authorization header string true "Bearer 用户登录令牌"

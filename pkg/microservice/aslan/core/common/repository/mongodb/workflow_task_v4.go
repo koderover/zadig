@@ -526,13 +526,13 @@ func (c *WorkflowTaskv4Coll) CountReleaseTasks(ctx context.Context, ids []Workfl
 	return c.CountDocuments(ctx, releaseTaskQuery(ids, 0))
 }
 
-// ListReleaseTasks 列出 ids 中执行成功、且不是由发布计划触发的执行，口径见 releaseTaskQuery，只返回名称、ID、创建时间和起止时间。
+// ListReleaseTasks 列出 ids 中执行成功、且不是由发布计划触发的执行，口径见 releaseTaskQuery，只返回名称、ID 和创建时间。
 func (c *WorkflowTaskv4Coll) ListReleaseTasks(ctx context.Context, ids []WorkflowTaskIDs, createdBefore int64) ([]*models.WorkflowTask, error) {
 	resp := make([]*models.WorkflowTask, 0)
 	if len(ids) == 0 {
 		return resp, nil
 	}
-	opts := options.Find().SetProjection(bson.M{"workflow_name": 1, "task_id": 1, "create_time": 1, "start_time": 1, "end_time": 1})
+	opts := options.Find().SetProjection(bson.M{"workflow_name": 1, "task_id": 1, "create_time": 1})
 	cursor, err := c.Collection.Find(ctx, releaseTaskQuery(ids, createdBefore), opts)
 	if err != nil {
 		return nil, err

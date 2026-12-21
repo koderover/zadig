@@ -6,24 +6,17 @@ import (
 	"math"
 	"time"
 
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 )
 
-// valueRelease 是一次生产环境发布：一次工作流执行或一个发布计划。
-type valueRelease struct {
-	// Time 是发布时间，决定发布属于哪一年、哪个月：工作流取第一次生产部署的开始时间，发布计划取执行成功的时间。
-	Time int64
-	// Duration 是执行耗时，单位秒：工作流取整次执行的耗时，发布计划取从开始执行到执行成功的耗时。
-	Duration int64
-}
-
 type ValueReleaseOverview struct {
 	// Total 是发布次数，口径与价值测算中的发布次数一致。
 	Total int64 `json:"total"`
-	// AverageDuration 是平均执行耗时，单位秒；没有发布时为 0。
+	// AverageDuration 是统计期间内执行成功的生产部署任务的平均耗时，单位秒；没有任务时为 0。
 	AverageDuration int64                `json:"average_duration"`
 	Monthly         []*ValueReleaseMonth `json:"monthly"`
 }
@@ -45,13 +38,26 @@ func GetValueReleaseOverview(ctx context.Context, year int) (*ValueReleaseOvervi
 		log.Errorf("统计 %d 年发布概况失败: %v", year, err)
 		return nil, e.NewWithDesc(e.ErrInternalError, "发布概况统计失败，请稍后重试")
 	}
-	return summarizeValueReleases(period, releases), nil
+	production := true
+	duration, err := averageJobDuration(ctx, &commonrepo.JobDurationStatOption{
+		StartTime:  period.Start.Unix(),
+		EndTime:    period.End.Unix(),
+		Types:      valueDeployJobTypes,
+		Statuses:   []string{string(config.StatusPassed)},
+		Production: &production,
+	}, 1, 0)
+	if err != nil {
+		log.Errorf("统计 %d 年生产部署耗时失败: %v", year, err)
+		return nil, e.NewWithDesc(e.ErrInternalError, "发布概况统计失败，请稍后重试")
+	}
+	resp := summarizeValueReleases(period, releases)
+	resp.AverageDuration = int64(math.Round(duration))
+	return resp, nil
 }
 
-// summarizeValueReleases 汇总发布次数、平均执行耗时和每月发布次数。
-//   - 平均执行耗时只取耗时大于 0 的发布，缺少起止时间的记录不参与平均。
-//   - 每月发布次数包含统计期间内的每个月，没有发布的月份为 0，按月份从早到晚排列；当年只到当前月份。
-func summarizeValueReleases(period *ValuePeriod, releases []*valueRelease) *ValueReleaseOverview {
+// summarizeValueReleases 根据发布时间汇总发布次数和每月发布次数。
+// 包含统计期间内的每个月，没有发布的月份为 0，按月份从早到晚排列；当年只到当前月份。
+func summarizeValueReleases(period *ValuePeriod, releases []int64) *ValueReleaseOverview {
 	monthly := make([]*ValueReleaseMonth, 0, 12)
 	monthIndex := make(map[string]*ValueReleaseMonth, 12)
 	lastDay := period.End.Add(-time.Second)
@@ -61,22 +67,13 @@ func summarizeValueReleases(period *ValuePeriod, releases []*valueRelease) *Valu
 		monthIndex[item.Month] = item
 	}
 
-	var durationCount, totalDuration int64
-	for _, release := range releases {
-		if item, ok := monthIndex[time.Unix(release.Time, 0).In(period.Start.Location()).Format("2006-01")]; ok {
+	for _, releaseTime := range releases {
+		if item, ok := monthIndex[time.Unix(releaseTime, 0).In(period.Start.Location()).Format("2006-01")]; ok {
 			item.Count++
-		}
-		if release.Duration > 0 {
-			durationCount++
-			totalDuration += release.Duration
 		}
 	}
 
-	resp := &ValueReleaseOverview{Total: int64(len(releases)), Monthly: monthly}
-	if durationCount > 0 {
-		resp.AverageDuration = int64(math.Round(float64(totalDuration) / float64(durationCount)))
-	}
-	return resp
+	return &ValueReleaseOverview{Total: int64(len(releases)), Monthly: monthly}
 }
 
 // 统计期间内的生产环境发布包括两部分：
@@ -113,8 +110,9 @@ func batchReleaseTaskIDs(tasks []*commonrepo.ProductionDeployTask) [][]commonrep
 	return batches
 }
 
-// listValueReleases 列出统计期间内的生产环境发布，供发布概况使用。
-func listValueReleases(ctx context.Context, period *ValuePeriod) ([]*valueRelease, error) {
+// listValueReleases 列出统计期间内的生产环境发布时间，供发布概况使用。
+// 工作流取第一次生产部署的开始时间，发布计划取执行成功的时间。
+func listValueReleases(ctx context.Context, period *ValuePeriod) ([]int64, error) {
 	start, end := period.Start.Unix(), period.End.Unix()
 	candidates, err := commonrepo.NewJobInfoColl().ListProductionDeployTasks(ctx, start, end, valueDeployJobTypes)
 	if err != nil {
@@ -147,16 +145,13 @@ func listValueReleases(ctx context.Context, period *ValuePeriod) ([]*valueReleas
 		deployTime[commonrepo.WorkflowNameAndID{WorkflowName: task.WorkflowName, TaskID: task.TaskID}] = task.DeployTime
 	}
 
-	releases := make([]*valueRelease, 0, len(tasks))
+	releases := make([]int64, 0, len(tasks))
 	for _, task := range tasks {
 		key := commonrepo.WorkflowNameAndID{WorkflowName: task.WorkflowName, TaskID: task.TaskID}
 		if _, ok := deployedBefore[key]; ok {
 			continue
 		}
-		releases = append(releases, &valueRelease{
-			Time:     deployTime[key],
-			Duration: positiveDuration(task.StartTime, task.EndTime),
-		})
+		releases = append(releases, deployTime[key])
 	}
 
 	plans, err := commonrepo.NewReleasePlanColl().ListSucceeded(ctx, start, end)
@@ -164,10 +159,7 @@ func listValueReleases(ctx context.Context, period *ValuePeriod) ([]*valueReleas
 		return nil, fmt.Errorf("查询发布计划失败: %w", err)
 	}
 	for _, plan := range plans {
-		releases = append(releases, &valueRelease{
-			Time:     plan.SuccessTime,
-			Duration: positiveDuration(plan.ExecutingTime, plan.SuccessTime),
-		})
+		releases = append(releases, plan.SuccessTime)
 	}
 	return releases, nil
 }
@@ -237,12 +229,4 @@ func productionDeployedBefore(ctx context.Context, tasks []*commonmodels.Workflo
 		resp[key] = struct{}{}
 	}
 	return resp, nil
-}
-
-// positiveDuration 返回 end - start，时间缺失或异常时返回 0。
-func positiveDuration(start, end int64) int64 {
-	if start <= 0 || end <= start {
-		return 0
-	}
-	return end - start
 }
