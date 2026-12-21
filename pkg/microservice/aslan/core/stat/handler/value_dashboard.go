@@ -74,7 +74,6 @@ type ValueDeliveryRequest struct {
 	NonProdDeploy  *ValuePairRequest `json:"non_prod_deploy" binding:"required"`
 	Test           *ValuePairRequest `json:"test"            binding:"required"`
 	ReleasePrepare *ValuePairRequest `json:"release_prepare" binding:"required"`
-	Approval       *ValuePairRequest `json:"approval"        binding:"required"`
 	ProdDeploy     *ValuePairRequest `json:"prod_deploy"     binding:"required"`
 	Change         *ValuePairRequest `json:"change"          binding:"required"`
 	FirstRelease   *ValuePairRequest `json:"first_release"   binding:"required"`
@@ -104,7 +103,6 @@ func (r *ValueConfigRequest) toModel() *models.ValueConfig {
 			NonProdDeploy:  r.Delivery.NonProdDeploy.toModel(),
 			Test:           r.Delivery.Test.toModel(),
 			ReleasePrepare: r.Delivery.ReleasePrepare.toModel(),
-			Approval:       r.Delivery.Approval.toModel(),
 			ProdDeploy:     r.Delivery.ProdDeploy.toModel(),
 			Change:         r.Delivery.Change.toModel(),
 			FirstRelease:   r.Delivery.FirstRelease.toModel(),

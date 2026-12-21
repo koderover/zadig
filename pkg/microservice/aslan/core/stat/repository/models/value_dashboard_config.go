@@ -47,7 +47,6 @@ type ValueDeliveryConfig struct {
 	NonProdDeploy  ValuePair `bson:"non_prod_deploy" json:"non_prod_deploy"` // 非生产部署平均耗时，分钟
 	Test           ValuePair `bson:"test"            json:"test"`            // 自动化测试平均耗时，分钟
 	ReleasePrepare ValuePair `bson:"release_prepare" json:"release_prepare"` // 上线前人工准备耗时，小时
-	Approval       ValuePair `bson:"approval"        json:"approval"`        // 发布审批平均耗时，小时
 	ProdDeploy     ValuePair `bson:"prod_deploy"     json:"prod_deploy"`     // 生产部署平均耗时，小时
 	Change         ValuePair `bson:"change"          json:"change"`          // 配置/数据变更平均耗时，小时
 	FirstRelease   ValuePair `bson:"first_release"   json:"first_release"`   // 从建项到首次上线周期，天

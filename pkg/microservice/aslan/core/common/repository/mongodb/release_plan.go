@@ -304,8 +304,6 @@ func (c *ReleasePlanColl) ListPlanningFinished(ctx context.Context, startTime, e
 	opts := options.Find().SetProjection(bson.M{
 		"planning_time":        1,
 		"finish_planning_time": 1,
-		"approval_time":        1,
-		"approval.enabled":     1,
 	})
 
 	cursor, err := c.Collection.Find(ctx, query, opts)

@@ -15,7 +15,7 @@ import (
 )
 
 // 系统统计不到数据时使用的「当前」值，取自价值大盘原型。
-// 发布审批平均耗时和年故障次数统计不到时为 0，不在这里。
+// 年故障次数统计不到时为 0，不在这里。
 const (
 	defaultBuildMinutes         = 0.3
 	defaultNonProdDeployMinutes = 1
@@ -127,7 +127,6 @@ func validateValueConfig(cfg *models.ValueConfig) error {
 		{"delivery.non_prod_deploy", cfg.Delivery.NonProdDeploy},
 		{"delivery.test", cfg.Delivery.Test},
 		{"delivery.release_prepare", cfg.Delivery.ReleasePrepare},
-		{"delivery.approval", cfg.Delivery.Approval},
 		{"delivery.prod_deploy", cfg.Delivery.ProdDeploy},
 		{"delivery.change", cfg.Delivery.Change},
 		{"delivery.first_release", cfg.Delivery.FirstRelease},
@@ -157,7 +156,7 @@ func validateValueConfig(cfg *models.ValueConfig) error {
 }
 
 // buildDefaultValueConfig 计算某一年的系统默认值：
-//   - 「当前」值尽量从该年的数据统计，统计不到时使用原型默认值；发布审批平均耗时和年故障次数统计不到时为 0。
+//   - 「当前」值尽量从该年的数据统计，统计不到时使用原型默认值；年故障次数统计不到时为 0。
 //   - 「引入 Zadig 前」值为「当前」值增加 30%，年故障次数四舍五入取整。
 //   - 耗时不做舍入，保留原始精度参与计算，由前端展示时舍入。以小时为单位的短任务如果提前保留两位小数，
 //     例如 30 秒约为 0.0083 小时，会变成 0.01，再乘以 1.3 仍是 0.01，节省时间被算成 0。
@@ -198,7 +197,7 @@ func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod) (*models.
 	if err != nil {
 		return nil, fmt.Errorf("统计配置/数据变更耗时失败: %w", err)
 	}
-	releasePrepare, approval, err := releasePlanDurations(ctx, start, end)
+	releasePrepare, err := releasePrepareDuration(ctx, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +212,6 @@ func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod) (*models.
 			NonProdDeploy:  increasedPair(nonProdDeploy),
 			Test:           increasedPair(test),
 			ReleasePrepare: increasedPair(releasePrepare),
-			Approval:       increasedPair(approval),
 			ProdDeploy:     increasedPair(prodDeploy),
 			Change:         increasedPair(change),
 			FirstRelease:   increasedPair(defaultFirstReleaseDays),
@@ -242,48 +240,25 @@ func averageJobDuration(ctx context.Context, opt *commonrepo.JobDurationStatOpti
 	return float64(stat.TotalDuration) / float64(stat.Count) / unitSeconds, nil
 }
 
-// releasePlanDurations 返回上线前人工准备耗时和发布审批平均耗时，单位为小时。
-//   - 上线前人工准备耗时：发布计划结束规划时间减去开始规划时间。
-//   - 发布审批平均耗时：工作流中审批任务的耗时，加上发布计划从结束规划到审批完成的等待时长，合并求平均。
-func releasePlanDurations(ctx context.Context, start, end int64) (prepare, approval float64, err error) {
+// releasePrepareDuration 返回发布计划结束规划时间减去开始规划时间的平均值，单位为小时。
+func releasePrepareDuration(ctx context.Context, start, end int64) (float64, error) {
 	plans, err := commonrepo.NewReleasePlanColl().ListPlanningFinished(ctx, start, end)
 	if err != nil {
-		return 0, 0, fmt.Errorf("统计发布计划耗时失败: %w", err)
+		return 0, fmt.Errorf("统计发布计划耗时失败: %w", err)
 	}
 
-	var prepareCount, prepareSeconds, approvalCount, approvalSeconds int64
+	var prepareCount, prepareSeconds int64
 	for _, plan := range plans {
 		if plan.PlanningTime > 0 && plan.FinishPlanningTime >= plan.PlanningTime {
 			prepareCount++
 			prepareSeconds += plan.FinishPlanningTime - plan.PlanningTime
 		}
-		if plan.Approval != nil && plan.Approval.Enabled && plan.ApprovalTime > 0 && plan.ApprovalTime >= plan.FinishPlanningTime {
-			approvalCount++
-			approvalSeconds += plan.ApprovalTime - plan.FinishPlanningTime
-		}
 	}
 
-	// 审批通过和被拒绝都计入，两者都是等待审批的时长。
-	jobStat, err := commonrepo.NewJobInfoColl().GetJobDurationStat(ctx, &commonrepo.JobDurationStatOption{
-		StartTime: start,
-		EndTime:   end,
-		Types:     []string{string(config.JobApproval)},
-		Statuses:  []string{string(config.StatusPassed), string(config.StatusReject)},
-	})
-	if err != nil {
-		return 0, 0, fmt.Errorf("统计工作流审批耗时失败: %w", err)
+	if prepareCount == 0 {
+		return defaultReleasePrepareHours, nil
 	}
-	approvalCount += jobStat.Count
-	approvalSeconds += jobStat.TotalDuration
-
-	prepare = defaultReleasePrepareHours
-	if prepareCount > 0 {
-		prepare = float64(prepareSeconds) / float64(prepareCount) / secondsPerHour
-	}
-	if approvalCount > 0 {
-		approval = float64(approvalSeconds) / float64(approvalCount) / secondsPerHour
-	}
-	return prepare, approval, nil
+	return float64(prepareSeconds) / float64(prepareCount) / secondsPerHour, nil
 }
 
 // productionRollbackCount 以生产环境的回滚次数作为年故障次数，非生产环境的回滚不算故障。

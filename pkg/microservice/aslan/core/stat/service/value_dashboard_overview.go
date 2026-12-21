@@ -148,7 +148,7 @@ func calculateValueOverview(period *ValuePeriod, workdays float64, stats *ValueS
 	// 自动化流程提效释放产能
 	nonProdHours := (savedDiff(d.Build)*float64(stats.BuildCount) + savedDiff(d.NonProdDeploy)*float64(stats.NonProdDeployCount)) / minutesPerHour
 	testHours := savedDiff(d.Test) * float64(stats.TestCount) / minutesPerHour
-	releaseHours := (savedDiff(d.Approval) + savedDiff(d.ProdDeploy) + savedDiff(d.ReleasePrepare) + savedDiff(d.Change)) * float64(stats.ReleaseCount)
+	releaseHours := (savedDiff(d.ProdDeploy) + savedDiff(d.ReleasePrepare) + savedDiff(d.Change)) * float64(stats.ReleaseCount)
 	newProjectDays := savedDiff(d.FirstRelease) * float64(stats.NewProjectCount)
 	automationDays := (nonProdHours+releaseHours+testHours)/valueHoursPerDay + newProjectDays
 
