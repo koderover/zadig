@@ -79,12 +79,22 @@ func (ns *RegistryNamespace) Validate() error {
 	return ns.ValidateAuth()
 }
 
+func (ns *RegistryNamespace) HasCredentials() bool {
+	return ns.AccessKey != "" && ns.SecretKey != ""
+}
+
 // ValidateAuth checks the auth type and the credential it requires.
 func (ns *RegistryNamespace) ValidateAuth() error {
 	switch ns.AuthType {
 	case "", config.RegistryAuthTypeAccessKey:
-		if ns.RegProvider == config.RegistryTypeAWS && (ns.AccessKey == "" || ns.SecretKey == "") {
+		if ns.RegProvider == config.RegistryTypeAWS && !ns.HasCredentials() {
 			return errors.New("access_key and secret_key are required for ECR with access_key auth type")
+		}
+		if ns.RegProvider == config.RegistryTypeSWR && !ns.HasCredentials() {
+			return fmt.Errorf("access_key and secret_key are required for %s", ns.RegProvider)
+		}
+		if !ns.HasCredentials() && (ns.AccessKey != "" || ns.SecretKey != "") {
+			return errors.New("access_key and secret_key must be provided together")
 		}
 	case config.RegistryAuthTypeIAMRole:
 		if ns.RegProvider != config.RegistryTypeAWS {

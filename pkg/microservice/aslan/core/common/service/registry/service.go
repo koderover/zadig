@@ -570,7 +570,9 @@ func (c *authClient) getAuthToken(authHeader string) (string, error) {
 	}
 
 	// 使用 Basic Auth
-	req.SetBasicAuth(c.endpoint.Ak, c.endpoint.Sk)
+	if c.endpoint.Ak != "" && c.endpoint.Sk != "" {
+		req.SetBasicAuth(c.endpoint.Ak, c.endpoint.Sk)
+	}
 
 	client := &http.Client{
 		Transport: c.tr,

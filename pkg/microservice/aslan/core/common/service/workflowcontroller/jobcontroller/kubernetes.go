@@ -729,6 +729,9 @@ func getImagePullSecrets(registries []*commonmodels.RegistryNamespace) ([]corev1
 	ImagePullSecrets := make([]corev1.LocalObjectReference, 0, len(registries))
 	seen := make(map[string]struct{}, len(registries))
 	for _, reg := range registries {
+		if !reg.HasCredentials() {
+			continue
+		}
 		secretName, err := kube.GenRegistrySecretName(reg)
 		if err != nil {
 			return ImagePullSecrets, fmt.Errorf("failed to generate registry secret name: %s", err)
@@ -1333,7 +1336,7 @@ func waitDeploymentReady(ctx context.Context, deploymentName, namespace string, 
 
 func createOrUpdateRegistrySecrets(namespace, clusterID string, registries []*commonmodels.RegistryNamespace) error {
 	for _, reg := range registries {
-		if reg.AccessKey == "" {
+		if !reg.HasCredentials() {
 			continue
 		}
 

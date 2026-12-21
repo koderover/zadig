@@ -177,6 +177,9 @@ func (s *DistributeImageStep) Run(ctx context.Context) error {
 }
 
 func (s *DistributeImageStep) loginSourceRegistry() error {
+	if s.spec.SourceRegistry.AccessKey == "" && s.spec.SourceRegistry.SecretKey == "" {
+		return nil
+	}
 	log.Info("Logging in Docker Source Registry.")
 	startTimeDockerLogin := time.Now()
 	loginCmd := dockerLogin(s.spec.SourceRegistry.AccessKey, s.spec.SourceRegistry.SecretKey, s.spec.SourceRegistry.RegAddr)
@@ -191,6 +194,9 @@ func (s *DistributeImageStep) loginSourceRegistry() error {
 }
 
 func (s *DistributeImageStep) loginTargetRegistry() error {
+	if s.spec.TargetRegistry.AccessKey == "" && s.spec.TargetRegistry.SecretKey == "" {
+		return nil
+	}
 	log.Info("Logging in Docker Target Registry.")
 	startTimeDockerLogin := time.Now()
 	loginCmd := dockerLogin(s.spec.TargetRegistry.AccessKey, s.spec.TargetRegistry.SecretKey, s.spec.TargetRegistry.RegAddr)
