@@ -40,9 +40,8 @@ type ValueOverview struct {
 }
 
 type ValueTotalResult struct {
-	SavedCost      int64   `json:"saved_cost"`
-	LaborSavedCost int64   `json:"labor_saved_cost"`
-	FTE            float64 `json:"fte"`
+	SavedCost      int64 `json:"saved_cost"`
+	LaborSavedCost int64 `json:"labor_saved_cost"`
 }
 
 type ValueLaborResult struct {
@@ -178,7 +177,6 @@ func calculateValueOverview(period *ValuePeriod, workdays float64, stats *ValueS
 		Total: ValueTotalResult{
 			SavedCost:      laborCost + incidentCost + resourceCost,
 			LaborSavedCost: laborCost,
-			FTE:            roundOneDecimal(fte(automationDays+aiDays, workdays)),
 		},
 		Automation: automation,
 		AI: ValueAIResult{
