@@ -28,6 +28,14 @@ import (
 
 func init() {
 	viper.SetDefault(setting.ENVUserPort, "80")
+	viper.SetDefault(setting.ENVLarkConnectorID, "lark")
+}
+
+func LarkDefaultGroupID(connectorID string) string {
+	if connectorID == "" || connectorID != viper.GetString(setting.ENVLarkConnectorID) {
+		return ""
+	}
+	return strings.TrimSpace(viper.GetString(setting.ENVLarkDefaultGroupID))
 }
 
 func IssuerURL() string {
