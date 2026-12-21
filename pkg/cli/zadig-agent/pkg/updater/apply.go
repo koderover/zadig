@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,24 +51,12 @@ func copyFile(from, to string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-	if err != nil {
+	if _, err := os.Lstat(to); err == nil {
+		return &os.PathError{Op: "copy", Path: to, Err: os.ErrExist}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	_, err = io.Copy(out, in)
-	if err == nil {
-		err = out.Sync()
-	}
-	closeErr := out.Close()
-	if err != nil {
-		os.Remove(to)
-		return err
-	}
-	if closeErr != nil {
-		os.Remove(to)
-		return closeErr
-	}
-	return syncDirectory(filepath.Dir(to))
+	return atomicWriteFrom(to, in, mode)
 }
 
 func validateState(s *state) error {
@@ -258,8 +245,7 @@ func replaceExecutable(s *state) error {
 	if err := os.Chmod(s.candidate(), info.Mode().Perm()); err != nil {
 		return fmt.Errorf("preserve agent executable permissions: %w", err)
 	}
-	// Copy the current executable to backup before replacing it so an
-	// interruption between steps never leaves s.Executable missing.
+	// Recovery treats the backup's existence as proof that the copy is complete.
 	if err := copyFile(s.Executable, s.backup(), info.Mode().Perm()); err != nil {
 		return err
 	}

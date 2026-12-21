@@ -1,10 +1,12 @@
 package updater
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,6 +211,10 @@ func changeState(update func(*state) (*state, error)) error {
 }
 
 func atomicWrite(path string, data []byte, mode os.FileMode) error {
+	return atomicWriteFrom(path, bytes.NewReader(data), mode)
+}
+
+func atomicWriteFrom(path string, src io.Reader, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".upgrade-write-*")
 	if err != nil {
 		return err
@@ -218,7 +224,7 @@ func atomicWrite(path string, data []byte, mode os.FileMode) error {
 		f.Close()
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
+	if _, err := io.Copy(f, src); err != nil {
 		f.Close()
 		return err
 	}
