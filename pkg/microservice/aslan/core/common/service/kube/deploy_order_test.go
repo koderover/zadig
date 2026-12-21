@@ -464,3 +464,28 @@ func TestWaitForDeletedResourcesDetectsDeletionWithinWindow(t *testing.T) {
 		t.Fatalf("expected repeated checks before timeout, got %d", checks)
 	}
 }
+
+func TestAPIVersionChangePreservesResource(t *testing.T) {
+	for _, tc := range []struct{ kind, before, after string }{
+		{"HorizontalPodAutoscaler", "autoscaling/v1", "autoscaling/v2"},
+		{"ApisixRoute", "apisix.apache.org/v2beta3", "apisix.apache.org/v2"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			old := &unstructured.Unstructured{}
+			old.SetAPIVersion(tc.before)
+			old.SetKind(tc.kind)
+			old.SetName("example")
+			next := old.DeepCopy()
+			next.SetAPIVersion(tc.after)
+			current := []*unstructured.Unstructured{old}
+			desired := []*unstructured.Unstructured{next}
+			if removed := orderedResourcesToRemove(current, desired); len(removed) != 0 {
+				t.Fatalf("version change scheduled deletion: %v", removed)
+			}
+			next.SetAPIVersion("other.example.org/v2")
+			if removed := orderedResourcesToRemove(current, desired); len(removed) != 1 || removed[0] != old {
+				t.Fatal("a different API group must not retain the old resource")
+			}
+		})
+	}
+}

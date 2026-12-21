@@ -651,7 +651,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 	}
 
 	// calc resources to be removed and resources to be created or updated
-	removeRes := []*unstructured.Unstructured{}
 	unchangedResources := []*unstructured.Unstructured{}
 	for _, u := range curResources {
 		GVKN := resourceGVKNKey(u)
@@ -660,18 +659,14 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 			continue
 		}
 		r, ok := updateResourceMap[GVKN]
-		if !ok {
-			removeRes = append(removeRes, cr.Unstructured)
-		} else {
-			if r.Manifest == cr.Manifest && !applyParam.ForceUpdateYaml {
-				unchangedResources = append(unchangedResources, cr.Unstructured)
-				delete(updateResourceMap, GVKN)
-			}
+		if ok && r.Manifest == cr.Manifest && !applyParam.ForceUpdateYaml {
+			unchangedResources = append(unchangedResources, cr.Unstructured)
+			delete(updateResourceMap, GVKN)
 		}
 	}
 	updateResources = orderedResourcesToUpdate(updateResources, updateResourceMap)
 
-	err = removeResources(removeRes, nil, namespace, applyParam.WaitForUninstall, applyParam.KubeClient, applyParam.JobLogContext, log)
+	err = removeResources(curResources, allUpdateResources, namespace, applyParam.WaitForUninstall, applyParam.KubeClient, applyParam.JobLogContext, log)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to remove old resources")
 	}
