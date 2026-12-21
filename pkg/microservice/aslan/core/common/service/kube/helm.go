@@ -121,6 +121,8 @@ func InstallOrUpgradeHelmChartWithValuesWithContext(ctx context.Context, param *
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Helm can continue in the background after cancellation. Only cancel while queued.
+	ctx = context.WithoutCancel(ctx)
 
 	namespace, valuesYaml, renderChart, serviceObj := param.Namespace, param.MergedValues, param.RenderChart, param.ServiceObj
 	chartPath, err := PreLoadHelmServiceChart(serviceObj, param.Production, &chartInstantiateDeploy{
@@ -155,17 +157,11 @@ func InstallOrUpgradeHelmChartWithValuesWithContext(ctx context.Context, param *
 	}
 
 	// If the target environment is a shared environment and a sub env, we need to clear the deployed K8s Service.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	err = EnsureDeletePreCreatedServices(ctx, param.ProductName, param.Namespace, chartSpec, helmClient)
 	if err != nil {
 		return fmt.Errorf("failed to ensure deleting pre-created K8s Services for product %q in namespace %q: %s", param.ProductName, param.Namespace, err)
 	}
 
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	var release *release.Release
 	release, err = helmClient.InstallOrUpgradeChart(ctx, chartSpec, nil)
 	if err != nil {
@@ -175,8 +171,7 @@ func InstallOrUpgradeHelmChartWithValuesWithContext(ctx context.Context, param *
 			namespace, serviceObj.ServiceName)
 		return err
 	} else {
-		// Finish reconciling a successful release even if the workflow has stopped waiting.
-		err = EnsureZadigServiceByManifest(context.WithoutCancel(ctx), param.ProductName, param.Namespace, release.Manifest)
+		err = EnsureZadigServiceByManifest(ctx, param.ProductName, param.Namespace, release.Manifest)
 		if err != nil {
 			err = errors.WithMessagef(err, "failed to ensure Zadig Service, err: %s", err)
 			return err
