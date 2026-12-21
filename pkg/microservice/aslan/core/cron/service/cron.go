@@ -52,19 +52,26 @@ func CleanJobCronJob(log *zap.SugaredLogger) {
 	defer lock.Unlock()
 
 	log.Infof("start clean job...")
-	kubeClient, err := clientmanager.NewKubeClientManager().GetControllerRuntimeClient("")
+	manager := clientmanager.NewKubeClientManager()
+	kubeClient, err := manager.GetControllerRuntimeClient("")
 	if err != nil {
 		log.Errorf("failed to create kubernetes client, error: %s", err)
 		return
 	}
+	apiReader, err := manager.GetControllerRuntimeAPIReader("")
+	if err != nil {
+		log.Errorf("failed to get kubernetes API reader: %s", err)
+		return
+	}
+
 	workflowSelector := labels.Set{"p-type": "workflow"}.AsSelector()
 	singleSelector := labels.Set{"p-type": "single"}.AsSelector()
 	testSelector := labels.Set{"p-type": "test"}.AsSelector()
 	artifactSelector := labels.Set{"p-type": "artifact"}.AsSelector()
-	cleanJob(config.Namespace(), workflowSelector, "", kubeClient, log)
-	cleanJob(config.Namespace(), singleSelector, "", kubeClient, log)
-	cleanJob(config.Namespace(), testSelector, "", kubeClient, log)
-	cleanJob(config.Namespace(), artifactSelector, "", kubeClient, log)
+	cleanJob(config.Namespace(), workflowSelector, "", apiReader, log)
+	cleanJob(config.Namespace(), singleSelector, "", apiReader, log)
+	cleanJob(config.Namespace(), testSelector, "", apiReader, log)
+	cleanJob(config.Namespace(), artifactSelector, "", apiReader, log)
 	cleanServiceJob("", kubeClient, log)
 	log.Infof("finnish clean job...")
 }
@@ -78,24 +85,31 @@ func CleanConfigmapCronJob(log *zap.SugaredLogger) {
 	defer lock.Unlock()
 
 	log.Infof("start clean configmap...")
-	kubeClient, err := clientmanager.NewKubeClientManager().GetControllerRuntimeClient("")
+	manager := clientmanager.NewKubeClientManager()
+	kubeClient, err := manager.GetControllerRuntimeClient("")
 	if err != nil {
 		log.Errorf("failed to create kubernetes client, error: %s", err)
 		return
 	}
+	apiReader, err := manager.GetControllerRuntimeAPIReader("")
+	if err != nil {
+		log.Errorf("failed to get kubernetes API reader: %s", err)
+		return
+	}
+
 	workflowSelector := labels.Set{"p-type": "workflow"}.AsSelector()
 	singleSelector := labels.Set{"p-type": "single"}.AsSelector()
 	testSelector := labels.Set{"p-type": "test"}.AsSelector()
 	artifactSelector := labels.Set{"p-type": "artifact"}.AsSelector()
-	cleanConfigmap(config.Namespace(), "", workflowSelector, kubeClient, log)
-	cleanConfigmap(config.Namespace(), "", singleSelector, kubeClient, log)
-	cleanConfigmap(config.Namespace(), "", testSelector, kubeClient, log)
-	cleanConfigmap(config.Namespace(), "", artifactSelector, kubeClient, log)
+	cleanConfigmap(config.Namespace(), "", workflowSelector, apiReader, kubeClient, log)
+	cleanConfigmap(config.Namespace(), "", singleSelector, apiReader, kubeClient, log)
+	cleanConfigmap(config.Namespace(), "", testSelector, apiReader, kubeClient, log)
+	cleanConfigmap(config.Namespace(), "", artifactSelector, apiReader, kubeClient, log)
 	cleanServiceConfigmap("", kubeClient, log)
 	log.Infof("finnish clean configmap...")
 }
 
-func cleanJob(namespace string, selector labels.Selector, clusterID string, cl client.Client, log *zap.SugaredLogger) {
+func cleanJob(namespace string, selector labels.Selector, clusterID string, apiReader client.Reader, log *zap.SugaredLogger) {
 	cutoff := time.Now().Unix() - 60*60*24
 	continueToken := ""
 	for {
@@ -108,7 +122,7 @@ func cleanJob(namespace string, selector labels.Selector, clusterID string, cl c
 		if continueToken != "" {
 			opts = append(opts, client.Continue(continueToken))
 		}
-		if err := cl.List(context.TODO(), jobList, opts...); err != nil {
+		if err := apiReader.List(context.TODO(), jobList, opts...); err != nil {
 			log.Infof("[%s]list jobs error: %v", namespace, err)
 			return
 		}
@@ -132,7 +146,7 @@ func cleanJob(namespace string, selector labels.Selector, clusterID string, cl c
 	}
 }
 
-func cleanConfigmap(namespace, clusterID string, selector labels.Selector, cl client.Client, log *zap.SugaredLogger) {
+func cleanConfigmap(namespace, clusterID string, selector labels.Selector, apiReader client.Reader, cl client.Client, log *zap.SugaredLogger) {
 	cutoff := time.Now().Unix() - 60*60*24*7
 	continueToken := ""
 	for {
@@ -145,7 +159,7 @@ func cleanConfigmap(namespace, clusterID string, selector labels.Selector, cl cl
 		if continueToken != "" {
 			opts = append(opts, client.Continue(continueToken))
 		}
-		if err := cl.List(context.TODO(), cmList, opts...); err != nil {
+		if err := apiReader.List(context.TODO(), cmList, opts...); err != nil {
 			log.Infof("[%s]list configmaps error: %v", namespace, err)
 			return
 		}

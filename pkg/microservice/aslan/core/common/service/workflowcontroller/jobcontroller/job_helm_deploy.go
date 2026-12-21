@@ -19,14 +19,13 @@ package jobcontroller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
 
 	helmclient "github.com/mittwald/go-helm-client"
-	"github.com/pkg/errors"
-	"github.com/samber/lo"
 	"go.uber.org/zap"
 	"golang.org/x/exp/slices"
 	"gopkg.in/yaml.v3"
@@ -300,60 +299,76 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 		}
 	}
 
-	// deploy helm chart
-	done := make(chan bool)
-	util.Go(func() {
-		if err = kube.DeploySingleHelmRelease(productInfo, newEnvService, latestTmplSvc, nil, c.jobTaskSpec.MaxHistory, c.jobTaskSpec.Timeout, c.workflowCtx.WorkflowTaskCreatorUsername, c.jobTaskSpec.SkipUpgradeCRDs); err != nil {
-			err = errors.WithMessagef(err,
-				"failed to upgrade helm chart %s/%s",
-				c.namespace, c.jobTaskSpec.ServiceName)
-			done <- false
-		} else {
-			done <- true
+	deployTimeout := time.Duration(timeOut)*time.Second + time.Minute
+	target := c.namespace + "/" + c.jobTaskSpec.ServiceName
+	maxHistory := c.jobTaskSpec.MaxHistory
+	user := c.workflowCtx.WorkflowTaskCreatorUsername
+	skipCRDs := c.jobTaskSpec.SkipUpgradeCRDs
+
+	if c.jobTaskSpec.SkipCheckRunStatus {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			msg := fmt.Sprintf("failed to upgrade helm chart %s: %v", target, ctxErr)
+			jobLogManager.SaveJobLog(msg)
+			logError(c.job, msg, c.logger)
+			if ctxErr == context.DeadlineExceeded {
+				c.job.Status = config.StatusTimeout
+			} else {
+				c.job.Status = config.StatusCancelled
+			}
+			return
 		}
+
+		util.Go(func() {
+			deployCtx, cancel := context.WithTimeout(context.Background(), deployTimeout)
+			defer cancel()
+			if err := kube.DeploySingleHelmReleaseWithContext(deployCtx, productInfo, newEnvService, latestTmplSvc, nil, maxHistory, timeOut, user, skipCRDs); err != nil {
+				c.logger.Errorf("failed to upgrade helm chart %s: %v", target, err)
+			}
+		})
+		c.job.Status = config.StatusPassed
+		return
+	}
+
+	deadline := time.Now().Add(deployTimeout)
+	deployCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	done := make(chan error, 1)
+	util.Go(func() {
+		done <- kube.DeploySingleHelmReleaseWithContext(deployCtx, productInfo, newEnvService, latestTmplSvc, nil, maxHistory, timeOut, user, skipCRDs)
 	})
 
-	timeout := time.After(time.Second*time.Duration(timeOut) + time.Minute)
-	if !c.jobTaskSpec.SkipCheckRunStatus {
-		jobLogManager.SaveJobLog("Checking helm release status ...")
-
-		// we add timeout check here in case helm stuck in pending status
-		select {
-		case result := <-done:
-			if !result {
-				jobLogManager.SaveJobLog(fmt.Sprintf("Deploy helm chart %s/%s failed, err: %v", c.namespace, c.jobTaskSpec.ServiceName, err))
-				logError(c.job, err.Error(), c.logger)
-				return
-			}
-			jobLogManager.SaveJobLog("Helm release is ready")
-
-			if !c.jobTaskSpec.SkipCheckHelmWorkfloadStatus {
-				jobLogManager.SaveJobLog("Checking helm release's workload status ...")
-
-				c.job.Status, err = c.checkWorkloadStatus(ctx, productInfo, newEnvService, latestTmplSvc, timeout)
-				if err != nil {
-					logError(c.job, err.Error(), c.logger)
-					return
-				}
-
-				if lo.Contains(config.FailedStatus(), c.job.Status) {
-					return
-				}
-			}
-			break
-		case <-timeout:
-			jobLogManager.SaveJobLog(fmt.Sprintf("Deploy helm chart %s/%s timeout", c.namespace, c.jobTaskSpec.ServiceName))
-
-			logError(c.job, fmt.Sprintf("failed to upgrade helm chart %s/%s, timeout", c.namespace, c.jobTaskSpec.ServiceName), c.logger)
+	jobLogManager.SaveJobLog("Checking helm release status ...")
+	select {
+	case err = <-done:
+		if err != nil && deployCtx.Err() != nil {
+			err = deployCtx.Err()
+		}
+	case <-deployCtx.Done():
+		err = deployCtx.Err()
+	}
+	if err != nil {
+		msg := fmt.Sprintf("failed to upgrade helm chart %s: %v", target, err)
+		jobLogManager.SaveJobLog(msg)
+		logError(c.job, msg, c.logger)
+		switch {
+		case errors.Is(err, context.Canceled):
+			c.job.Status = config.StatusCancelled
+		case errors.Is(err, context.DeadlineExceeded):
 			c.job.Status = config.StatusTimeout
-			return
 		}
+		return
+	}
+	jobLogManager.SaveJobLog("Helm release is ready")
+	if !c.jobTaskSpec.SkipCheckHelmWorkfloadStatus {
+		jobLogManager.SaveJobLog("Checking helm release's workload status ...")
+		timer := time.NewTimer(time.Until(deadline))
+		defer timer.Stop()
+		c.job.Status, err = c.checkWorkloadStatus(ctx, productInfo, newEnvService, latestTmplSvc, timer.C)
 		if err != nil {
-			jobLogManager.SaveJobLog(fmt.Sprintf("Deploy helm chart %s/%s failed, err: %v", c.namespace, c.jobTaskSpec.ServiceName, err))
-
 			logError(c.job, err.Error(), c.logger)
-			return
 		}
+		return
 	}
 
 	c.job.Status = config.StatusPassed

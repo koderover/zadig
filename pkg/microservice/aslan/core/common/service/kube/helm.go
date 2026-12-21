@@ -102,8 +102,25 @@ const maxGlobalHelmUpgradeConcurrency = 6
 var globalHelmUpgradeSem = make(chan struct{}, maxGlobalHelmUpgradeConcurrency)
 
 func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry bool, helmClient *helmtool.HelmClient) error {
-	globalHelmUpgradeSem <- struct{}{}
-	defer func() { <-globalHelmUpgradeSem }()
+	return InstallOrUpgradeHelmChartWithValuesWithContext(context.Background(), param, isRetry, helmClient)
+}
+
+func InstallOrUpgradeHelmChartWithValuesWithContext(ctx context.Context, param *ReleaseInstallParam, isRetry bool, helmClient *helmtool.HelmClient) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case globalHelmUpgradeSem <- struct{}{}:
+		defer func() { <-globalHelmUpgradeSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	namespace, valuesYaml, renderChart, serviceObj := param.Namespace, param.MergedValues, param.RenderChart, param.ServiceObj
 	chartPath, err := PreLoadHelmServiceChart(serviceObj, param.Production, &chartInstantiateDeploy{
@@ -138,12 +155,17 @@ func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry boo
 	}
 
 	// If the target environment is a shared environment and a sub env, we need to clear the deployed K8s Service.
-	ctx := context.TODO()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	err = EnsureDeletePreCreatedServices(ctx, param.ProductName, param.Namespace, chartSpec, helmClient)
 	if err != nil {
 		return fmt.Errorf("failed to ensure deleting pre-created K8s Services for product %q in namespace %q: %s", param.ProductName, param.Namespace, err)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var release *release.Release
 	release, err = helmClient.InstallOrUpgradeChart(ctx, chartSpec, nil)
 	if err != nil {
@@ -153,7 +175,8 @@ func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry boo
 			namespace, serviceObj.ServiceName)
 		return err
 	} else {
-		err = EnsureZadigServiceByManifest(ctx, param.ProductName, param.Namespace, release.Manifest)
+		// Finish reconciling a successful release even if the workflow has stopped waiting.
+		err = EnsureZadigServiceByManifest(context.WithoutCancel(ctx), param.ProductName, param.Namespace, release.Manifest)
 		if err != nil {
 			err = errors.WithMessagef(err, "failed to ensure Zadig Service, err: %s", err)
 			return err
@@ -688,6 +711,17 @@ func EnsureDeleteZadigServiceBySvcName(ctx context.Context, env *commonmodels.Pr
 }
 func DeploySingleHelmRelease(product *commonmodels.Product, productSvc *commonmodels.ProductService,
 	svcTemp *commonmodels.Service, images []string, maxHistory, timeout int, user string, skipUpgradeCRDs bool) error {
+	return DeploySingleHelmReleaseWithContext(context.Background(), product, productSvc, svcTemp, images, maxHistory, timeout, user, skipUpgradeCRDs)
+}
+
+func DeploySingleHelmReleaseWithContext(ctx context.Context, product *commonmodels.Product, productSvc *commonmodels.ProductService,
+	svcTemp *commonmodels.Service, images []string, maxHistory, timeout int, user string, skipUpgradeCRDs bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	chartInfo := productSvc.GetServiceRender()
 
 	var (
@@ -781,7 +815,7 @@ func DeploySingleHelmRelease(product *commonmodels.Product, productSvc *commonmo
 	}
 
 	// when replace image, should not wait
-	err = InstallOrUpgradeHelmChartWithValues(param, false, helmClient)
+	err = InstallOrUpgradeHelmChartWithValuesWithContext(ctx, param, false, helmClient)
 	if err != nil {
 		return err
 	}
