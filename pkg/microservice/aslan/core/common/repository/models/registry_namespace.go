@@ -93,9 +93,6 @@ func (ns *RegistryNamespace) ValidateAuth() error {
 		if ns.RegProvider == config.RegistryTypeSWR && !ns.HasCredentials() {
 			return fmt.Errorf("access_key and secret_key are required for %s", ns.RegProvider)
 		}
-		if !ns.HasCredentials() && (ns.AccessKey != "" || ns.SecretKey != "") {
-			return errors.New("access_key and secret_key must be provided together")
-		}
 	case config.RegistryAuthTypeIAMRole:
 		if ns.RegProvider != config.RegistryTypeAWS {
 			return errors.New("iam_role auth type is only supported by ECR")

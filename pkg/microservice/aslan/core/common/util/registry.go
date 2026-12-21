@@ -67,6 +67,10 @@ func DecodeRegistry(resp *models.RegistryNamespace) (*models.RegistryNamespace, 
 		}
 		resp.AccessKey = realAK
 		resp.SecretKey = realSK
+	default:
+		if !resp.HasCredentials() {
+			resp.AccessKey, resp.SecretKey = "", ""
+		}
 	}
 	return resp, nil
 }
