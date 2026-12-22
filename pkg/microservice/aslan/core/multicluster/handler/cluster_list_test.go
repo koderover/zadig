@@ -2,17 +2,20 @@ package handler
 
 import (
 	"encoding/base64"
-	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
-	"go.mongodb.org/mongo-driver/bson/primitive"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/multicluster/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	fsutil "github.com/koderover/zadig/v2/pkg/util/fs"
-	"github.com/stretchr/testify/require"
 )
 
 func setupClusterKey(t *testing.T) {
@@ -25,12 +28,14 @@ func setupClusterKey(t *testing.T) {
 }
 func TestClusterListResponse(t *testing.T) {
 	setupClusterKey(t)
+	core, logs := observer.New(zap.WarnLevel)
+	logger := zap.New(core).Sugar()
 	const plain = "apiVersion: v1\nkind: Config"
 	sealed, err := crypto.SealKubeConfig("a", plain)
 	require.NoError(t, err)
 	for _, value := range []string{sealed, plain} {
 		for _, allowed := range []bool{true, false} {
-			items := clusterListResponse([]*service.K8SCluster{{ID: "a", Type: setting.KubeConfigClusterType, KubeConfig: value}}, allowed)
+			items := clusterListResponse(logger, []*service.K8SCluster{{ID: "a", Type: setting.KubeConfigClusterType, KubeConfig: value}}, allowed)
 			if allowed {
 				require.Equal(t, plain, items[0].KubeConfig)
 			} else {
@@ -38,9 +43,12 @@ func TestClusterListResponse(t *testing.T) {
 			}
 		}
 	}
-	items := clusterListResponse([]*service.K8SCluster{{ID: "b", Type: setting.KubeConfigClusterType, KubeConfig: sealed}, {ID: "a", Type: setting.KubeConfigClusterType, KubeConfig: sealed}}, true)
+	items := clusterListResponse(logger, []*service.K8SCluster{{ID: "b", Type: setting.KubeConfigClusterType, KubeConfig: sealed}, {ID: "a", Type: setting.KubeConfigClusterType, KubeConfig: sealed}}, true)
 	require.Empty(t, items[0].KubeConfig)
 	require.Equal(t, plain, items[1].KubeConfig)
+	require.Equal(t, 1, logs.Len())
+	require.Contains(t, logs.All()[0].Message, "cluster b")
+	require.NotContains(t, logs.All()[0].Message, sealed)
 }
 
 func TestClusterResponse(t *testing.T) {

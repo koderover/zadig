@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strings"
 	"sync"
@@ -27,11 +28,14 @@ func CheckKubeConfigKey() error {
 func loadKubeConfigCipher() (cipher.AEAD, error) {
 	data, err := fs.ReadFile(fsutil.Root(), kubeConfigKeyFile)
 	if err != nil {
-		return nil, errors.New("cannot read kubeconfig encryption key")
+		return nil, fmt.Errorf("read kubeconfig encryption key: %w", err)
 	}
 	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data)))
-	if err != nil || len(key) != 32 {
-		return nil, errors.New("expected a base64-encoded 32-byte kubeconfig key")
+	if err != nil {
+		return nil, fmt.Errorf("decode base64 key %q: %w", kubeConfigKeyFile, err)
+	}
+	if len(key) != 32 {
+		return nil, fmt.Errorf("kubeconfig key %q: expected 32 bytes, got %d", kubeConfigKeyFile, len(key))
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {

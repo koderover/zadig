@@ -51,6 +51,13 @@ func TestKubeConfigMigration(t *testing.T) {
 		require.NoError(t, (&K8SClusterColl{Collection: mt.Coll}).EncryptKubeConfigs(mt.Context()))
 		require.Len(t, mt.GetAllStartedEvents(), 1)
 	})
+	mt.Run("write error preserves cluster and cause", func(mt *mtest.T) {
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, mt.DB.Name()+"."+mt.Coll.Name(), mtest.FirstBatch, row), mtest.CreateCommandErrorResponse(mtest.CommandError{Code: 13, Message: "write denied"}))
+		err := (&K8SClusterColl{Collection: mt.Coll}).EncryptKubeConfigs(mt.Context())
+		require.ErrorContains(t, err, id.Hex())
+		require.ErrorContains(t, err, "write denied")
+		require.True(t, kubeConfigWritesBlocked.Load())
+	})
 	mt.Run("verified migration compares original and seals value", func(mt *mtest.T) {
 		mt.AddMockResponses(mtest.CreateCursorResponse(0, mt.DB.Name()+"."+mt.Coll.Name(), mtest.FirstBatch, row), mtest.CreateSuccessResponse(bson.E{Key: "n", Value: int32(1)}))
 		require.NoError(t, (&K8SClusterColl{Collection: mt.Coll}).EncryptKubeConfigs(mt.Context()))

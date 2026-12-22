@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
@@ -80,7 +81,7 @@ func ListClusters(c *gin.Context) {
 	// Only the cluster editor needs credentials. Project and workflow selectors
 	// share this endpoint and must not receive plaintext or stored ciphertext.
 	c.Header("Cache-Control", "no-store")
-	ctx.Resp = clusterListResponse(items, projectName == "" && resourceType == "environment" && canEditClusters(ctx))
+	ctx.Resp = clusterListResponse(ctx.Logger, items, projectName == "" && resourceType == "environment" && canEditClusters(ctx))
 }
 
 func canEditClusters(ctx *internalhandler.Context) bool {
@@ -95,10 +96,14 @@ func responseKubeConfig(id, clusterType, value string, allowed bool) (string, er
 	return crypto.OpenKubeConfig(id, value)
 }
 
-func clusterListResponse(items []*service.K8SCluster, includeConfig bool) []*service.K8SCluster {
+func clusterListResponse(logger *zap.SugaredLogger, items []*service.K8SCluster, includeConfig bool) []*service.K8SCluster {
 	for _, item := range items {
 		// Decryption errors yield an empty field without hiding healthy clusters.
-		item.KubeConfig, _ = responseKubeConfig(item.ID, item.Type, item.KubeConfig, includeConfig)
+		var err error
+		item.KubeConfig, err = responseKubeConfig(item.ID, item.Type, item.KubeConfig, includeConfig)
+		if err != nil {
+			logger.Warnf("failed to decrypt kubeconfig for cluster %s: %v", item.ID, err)
+		}
 	}
 	return items
 }

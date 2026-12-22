@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -60,22 +62,41 @@ func createJobKubeConfig(ctx context.Context, cl client.Client, job *batchv1.Job
 	}
 	secret.Namespace = job.Namespace
 	secret.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID}}
-	failure := "failed to create kubeconfig Secret"
-	if err := cl.Create(ctx, secret); err == nil {
-		failure = "failed to start Job after creating kubeconfig Secret"
-		patch, err := json.Marshal([]map[string]any{
-			{"op": "test", "path": "/metadata/uid", "value": job.UID},
-			{"op": "test", "path": "/spec/parallelism", "value": 0},
-			{"op": "replace", "path": "/spec/parallelism", "value": 1},
-		})
-		if err == nil && cl.Patch(ctx, job, client.RawPatch(types.JSONPatchType, patch)) == nil {
-			return nil
-		}
+	failure := startKubeConfigJob(ctx, cl, job, secret)
+	if failure == nil {
+		return nil
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := cl.Delete(cleanup, job, client.Preconditions{UID: &job.UID}); err != nil {
-		return errors.New(failure + "; failed to remove pending Job")
+		return fmt.Errorf("%w; remove pending Job: %w", failure, err)
 	}
-	return errors.New(failure)
+	return failure
+}
+
+// Admission errors may quote Secret data. Expose the Kubernetes reason in
+// workflow logs while keeping the original error available to errors.As.
+type secretCreateError struct{ cause error }
+
+func (e secretCreateError) Error() string {
+	return fmt.Sprintf("create kubeconfig Secret: %s (%T)", apierrors.ReasonForError(e.cause), e.cause)
+}
+func (e secretCreateError) Unwrap() error { return e.cause }
+
+func startKubeConfigJob(ctx context.Context, cl client.Client, job *batchv1.Job, secret *corev1.Secret) error {
+	if err := cl.Create(ctx, secret); err != nil {
+		return secretCreateError{err}
+	}
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": job.UID},
+		{"op": "test", "path": "/spec/parallelism", "value": 0},
+		{"op": "replace", "path": "/spec/parallelism", "value": 1},
+	})
+	if err != nil {
+		return fmt.Errorf("encode Job start patch: %w", err)
+	}
+	if err := cl.Patch(ctx, job, client.RawPatch(types.JSONPatchType, patch)); err != nil {
+		return fmt.Errorf("start Job after creating kubeconfig Secret: %w", err)
+	}
+	return nil
 }

@@ -452,6 +452,9 @@ func UpdateCluster(ctx *handler.Context, id string, args *K8SCluster) (*commonmo
 	if clusterArgs.KubeConfig != "" {
 		old := cluster.KubeConfig
 		plain, openErr := crypto.OpenKubeConfig(cluster.ID.Hex(), old)
+		if openErr != nil {
+			ctx.Logger.Warnf("cannot decrypt existing kubeconfig for cluster %s before credential replacement: %v", cluster.ID.Hex(), openErr)
+		}
 		if openErr != nil || plain != clusterArgs.KubeConfig {
 			previous = &old
 			cluster.KubeConfig = clusterArgs.KubeConfig

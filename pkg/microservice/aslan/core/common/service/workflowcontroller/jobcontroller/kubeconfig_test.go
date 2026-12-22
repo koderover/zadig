@@ -18,20 +18,17 @@ import (
 
 type kubeConfigTestClient struct {
 	client.Client
-	fail, failPatch bool
-	patch           string
-	deleted         client.Object
+	createErr, patchErr, deleteErr error
+	patch                          string
+	deleted                        client.Object
 }
 
 func (c *kubeConfigTestClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	if c.fail {
-		return errors.New("sensitive credential")
-	}
-	return nil
+	return c.createErr
 }
 func (c *kubeConfigTestClient) Patch(ctx context.Context, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
-	if c.failPatch {
-		return errors.New("patch failed")
+	if c.patchErr != nil {
+		return c.patchErr
 	}
 	raw, err := p.Data(obj)
 	c.patch = string(raw)
@@ -39,7 +36,7 @@ func (c *kubeConfigTestClient) Patch(ctx context.Context, obj client.Object, p c
 }
 func (c *kubeConfigTestClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	c.deleted = obj
-	return nil
+	return c.deleteErr
 }
 
 func TestKubeConfigJob(t *testing.T) {
@@ -71,13 +68,16 @@ func TestKubeConfigJob(t *testing.T) {
 	require.Equal(t, j.UID, secret.OwnerReferences[0].UID)
 	require.Contains(t, cl.patch, `"path":"/metadata/uid"`)
 	require.Contains(t, cl.patch, `"path":"/spec/parallelism","value":1`)
-	cl.failPatch = true
-	require.Error(t, createJobKubeConfig(t.Context(), cl, j, secret))
+	cl.patchErr = errors.New("patch failed")
+	require.ErrorIs(t, createJobKubeConfig(t.Context(), cl, j, secret), cl.patchErr)
 	require.Same(t, j, cl.deleted)
 	cl.deleted = nil
-	cl.fail = true
+	cl.createErr = errors.New(cluster.KubeConfig)
+	cl.deleteErr = errors.New("delete denied")
 	err = createJobKubeConfig(t.Context(), cl, j, secret)
-	require.Error(t, err)
+	require.ErrorIs(t, err, cl.createErr)
+	require.ErrorIs(t, err, cl.deleteErr)
+	require.ErrorContains(t, err, "delete denied")
 	require.NotContains(t, err.Error(), cluster.KubeConfig)
 	require.Same(t, j, cl.deleted)
 }
