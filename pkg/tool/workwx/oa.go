@@ -24,13 +24,9 @@ import (
 )
 
 func BuildApprovalSummary(lines ...string) []*ApprovalSummary {
-	const maxLineLength = 20
 	var summaries []*ApprovalSummary
 	for _, line := range lines {
 		text := strings.Join(strings.Fields(line), " ")
-		if chars := []rune(text); len(chars) > maxLineLength {
-			text = string(chars[:maxLineLength-1]) + "…"
-		}
 		summaries = append(summaries, &ApprovalSummary{
 			SummaryInfo: []*GeneralText{{Text: text, Lang: LanguageCN}},
 		})
