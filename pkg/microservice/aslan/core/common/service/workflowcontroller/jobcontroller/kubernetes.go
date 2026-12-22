@@ -390,7 +390,7 @@ sleep 1
 	return job, nil
 }
 
-func buildJobWithFiles(jobType, jobImage, jobName, clusterID, currentNamespace string, resReq setting.Request, resReqSpec setting.RequestSpec, jobTask *commonmodels.JobTask, jobTaskSpec *commonmodels.JobTaskFreestyleSpec, workflowCtx *commonmodels.WorkflowTaskCtx, customLabels, customAnnotations map[string]string, filesPVCNames map[string]string, hasFileTypes bool) (*batchv1.Job, error) {
+func buildJobWithFiles(jobType, jobImage, jobName, clusterID, currentNamespace string, resReq setting.Request, resReqSpec setting.RequestSpec, jobTask *commonmodels.JobTask, jobTaskSpec *commonmodels.JobTaskFreestyleSpec, workflowCtx *commonmodels.WorkflowTaskCtx, customLabels, customAnnotations map[string]string, filesPVCNames map[string]string, hasFileTypes bool) (*batchv1.Job, *corev1.Secret, error) {
 	var (
 		jobExecutorBootingScript string
 		jobExecutorBinaryFile    = JobExecutorFile
@@ -402,10 +402,10 @@ func buildJobWithFiles(jobType, jobImage, jobName, clusterID, currentNamespace s
 	// fetch cluster to get nodeAffinity and tolerations
 	targetCluster, err := service.GetCluster(clusterID, log.SugaredLogger())
 	if err != nil {
-		return nil, fmt.Errorf("failed to find target cluster %s, err: %s", clusterID, err)
+		return nil, nil, fmt.Errorf("failed to find target cluster %s, err: %s", clusterID, err)
 	}
 	if !targetCluster.CanScheduleWorkflow(workflowCtx.ProjectName) {
-		return nil, fmt.Errorf("project %s is not allowed to run workflows on cluster %s", workflowCtx.ProjectName, clusterID)
+		return nil, nil, fmt.Errorf("project %s is not allowed to run workflows on cluster %s", workflowCtx.ProjectName, clusterID)
 	}
 
 	jobExecutorBootingScript = fmt.Sprintf("mkdir %sdebug;", ZadigContextDir)
@@ -428,30 +428,15 @@ func buildJobWithFiles(jobType, jobImage, jobName, clusterID, currentNamespace s
 
 	ImagePullSecrets, err := getImagePullSecrets(jobTaskSpec.Properties.Registries)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	var commands []string
-	var serviceAccountName string
-
-	if targetCluster.Type == setting.AgentClusterType || targetCluster.Type == "" {
-		commands = []string{"/bin/sh", "-c", fmt.Sprintf("cp /app/* %s", ExecutorVolumePath)}
-
-		serviceAccountName = workflowConfigMapRoleSA
-	} else {
-		commands = []string{"/bin/sh", "-c", fmt.Sprintf(
-			`cp /app/* %s &&
-cat <<EOF > /root/.kube/config
-%s
-EOF`,
-			ExecutorVolumePath,
-			targetCluster.KubeConfig)}
-		serviceAccountName = workflowConfigMapRoleSA
-	}
+	commands := []string{"/bin/sh", "-c", fmt.Sprintf("cp /app/* %s", ExecutorVolumePath)}
 
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        jobName,
+			Namespace:   currentNamespace,
 			Labels:      labels,
 			Annotations: customAnnotations,
 		},
@@ -471,7 +456,7 @@ EOF`,
 				Spec: corev1.PodSpec{
 					RestartPolicy:      corev1.RestartPolicyNever,
 					ImagePullSecrets:   ImagePullSecrets,
-					ServiceAccountName: serviceAccountName,
+					ServiceAccountName: workflowConfigMapRoleSA,
 					InitContainers: []corev1.Container{
 						{
 							ImagePullPolicy: corev1.PullIfNotPresent,
@@ -576,7 +561,8 @@ EOF`,
 	}
 
 	ensureVolumeMounts(job)
-	return job, nil
+	secret, err := prepareJobKubeConfig(job, targetCluster)
+	return job, secret, err
 }
 
 // generateVolumeNameFromPath generates a safe volume name from mount path
@@ -836,7 +822,7 @@ func getVolumes(jobName string, userHostDockerDaemon bool, dockerHost string) []
 	resp = append(resp, corev1.Volume{
 		Name: ExecutorKubeConfigVolume,
 		VolumeSource: corev1.VolumeSource{
-			EmptyDir: &corev1.EmptyDirVolumeSource{},
+			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory},
 		},
 	})
 

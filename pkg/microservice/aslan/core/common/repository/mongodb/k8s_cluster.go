@@ -18,6 +18,7 @@ package mongodb
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	"go.mongodb.org/mongo-driver/bson"
@@ -84,7 +85,16 @@ func (c *K8SClusterColl) Create(cluster *models.K8SCluster, id string) error {
 			return nil
 		}
 	}
+	if cluster.ID.IsZero() {
+		cluster.ID = primitive.NewObjectID()
+	}
+	if err := protectKubeConfig(cluster); err != nil {
+		return err
+	}
 	res, err := c.InsertOne(context.TODO(), cluster)
+	if err != nil {
+		return err
+	}
 	if oid, ok := res.InsertedID.(primitive.ObjectID); ok {
 		cluster.ID = oid
 	}
@@ -94,6 +104,9 @@ func (c *K8SClusterColl) Create(cluster *models.K8SCluster, id string) error {
 
 // Update ...
 func (c *K8SClusterColl) Update(cluster *models.K8SCluster) error {
+	if err := protectKubeConfig(cluster); err != nil {
+		return err
+	}
 	_, err := c.UpdateOne(context.TODO(), bson.M{"_id": cluster.ID}, bson.M{"$set": cluster})
 	return err
 }
@@ -265,6 +278,9 @@ func (c *K8SClusterColl) UpdateMutableFields(cluster *models.K8SCluster, id stri
 	if err != nil {
 		return err
 	}
+	if err := protectKubeConfig(cluster); err != nil {
+		return err
+	}
 	_, err = c.UpdateOne(context.TODO(),
 		bson.M{"_id": cluster.ID}, bson.M{"$set": bson.M{
 			"name":            cluster.Name,
@@ -372,4 +388,41 @@ func (c *K8SClusterColl) FindActiveClusters() ([]*models.K8SCluster, error) {
 	}
 
 	return activeClusters, nil
+}
+
+func protectKubeConfig(cluster *models.K8SCluster) error {
+	sealed, err := crypto.SealKubeConfig(cluster.ID.Hex(), cluster.KubeConfig)
+	if err != nil {
+		return err
+	}
+	cluster.KubeConfig = sealed
+	return nil
+}
+
+// EncryptKubeConfigs is safe to repeat across replicas. Compare the old value
+// so a concurrent edit can never be replaced with a stale credential.
+func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
+	cur, err := c.Collection.Find(ctx, bson.M{"kube_config": bson.M{"$type": "string", "$ne": ""}}, options.Find().SetProjection(bson.M{"kube_config": 1}))
+	if err != nil {
+		return err
+	}
+	defer cur.Close(ctx)
+	for cur.Next(ctx) {
+		var cluster models.K8SCluster
+		if err := cur.Decode(&cluster); err != nil {
+			return err
+		}
+		original := cluster.KubeConfig
+		if err := protectKubeConfig(&cluster); err != nil {
+			return fmt.Errorf("cluster %s: %w", cluster.ID.Hex(), err)
+		}
+		if original == cluster.KubeConfig {
+			continue
+		}
+		_, err = c.UpdateOne(ctx, bson.M{"_id": cluster.ID, "kube_config": original}, bson.M{"$set": bson.M{"kube_config": cluster.KubeConfig}})
+		if err != nil {
+			return fmt.Errorf("failed to migrate kubeconfig for cluster %s", cluster.ID.Hex())
+		}
+	}
+	return cur.Err()
 }

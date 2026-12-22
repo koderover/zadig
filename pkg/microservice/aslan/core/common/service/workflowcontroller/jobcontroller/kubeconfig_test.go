@@ -1,0 +1,66 @@
+package jobcontroller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	"github.com/koderover/zadig/v2/pkg/setting"
+)
+
+type kubeConfigTestClient struct {
+	client.Client
+	fail    bool
+	deleted client.Object
+}
+
+func (c *kubeConfigTestClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if c.fail {
+		return errors.New("sensitive credential")
+	}
+	return nil
+}
+func (c *kubeConfigTestClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	c.deleted = obj
+	return nil
+}
+
+func TestKubeConfigJob(t *testing.T) {
+	j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "job", UID: "uid"}}
+	pod := &j.Spec.Template.Spec
+	pod.InitContainers = []corev1.Container{{Command: []string{"/bin/sh", "-c", "cp /app/* /executor"}}}
+	cluster := &commonmodels.K8SCluster{KubeConfig: "sensitive credential"}
+	for _, typ := range []string{"", setting.AgentClusterType} {
+		cluster.Type = typ
+		secret, err := prepareJobKubeConfig(j, cluster)
+		require.NoError(t, err)
+		require.Nil(t, secret)
+		require.Empty(t, pod.Volumes)
+	}
+	cluster.Type = setting.KubeConfigClusterType
+	secret, err := prepareJobKubeConfig(j, cluster)
+	require.NoError(t, err)
+	require.Equal(t, cluster.KubeConfig, string(secret.Data["config"]))
+	require.Equal(t, j.Namespace, secret.Namespace)
+	require.Equal(t, secret.Name, pod.Volumes[0].Secret.SecretName)
+	require.True(t, pod.InitContainers[0].VolumeMounts[0].ReadOnly)
+	raw, err := json.Marshal(j)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), cluster.KubeConfig)
+	cl := &kubeConfigTestClient{}
+	require.NoError(t, createJobKubeConfig(t.Context(), cl, j, secret))
+	require.Equal(t, j.UID, secret.OwnerReferences[0].UID)
+	cl.fail = true
+	err = createJobKubeConfig(t.Context(), cl, j, secret)
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), cluster.KubeConfig)
+	require.Same(t, j, cl.deleted)
+}
