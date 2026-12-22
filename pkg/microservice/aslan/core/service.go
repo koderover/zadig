@@ -34,6 +34,7 @@ import (
 	commonconfig "github.com/koderover/zadig/v2/pkg/config"
 	configbase "github.com/koderover/zadig/v2/pkg/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
+	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/kube"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/webhook"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/workflowcontroller"
@@ -226,7 +227,7 @@ func initResourcesForExternalClusters() {
 		client, err = clientmanager.NewKubeClientManager().GetControllerRuntimeClient(cluster.ID.Hex())
 		if err != nil {
 			logger.Errorf("GetKubeClient id-%s err: %v", cluster.ID.Hex(), err)
-			return
+			continue
 		}
 
 		// create role
@@ -363,6 +364,20 @@ func initDatabaseConnection() {
 	mongotool.Init(ctx, config.MongoURI())
 	if err := mongotool.Ping(ctx); err != nil {
 		panic(fmt.Errorf("failed to connect to mongo, error: %s", err))
+	}
+	// A bad cluster credential must not take unrelated Aslan services offline.
+	migrationCtx, stop := context.WithTimeout(context.Background(), 25*time.Second)
+	defer stop()
+	for attempt := 1; attempt <= 3; attempt++ {
+		err := commonrepo.NewK8SClusterColl().EncryptKubeConfigs(migrationCtx)
+		if err == nil {
+			break
+		}
+		log.Errorf("kubeconfig migration attempt %d failed: %v", attempt, err)
+		if attempt == 3 || migrationCtx.Err() != nil {
+			break
+		}
+		time.Sleep(time.Second)
 	}
 }
 

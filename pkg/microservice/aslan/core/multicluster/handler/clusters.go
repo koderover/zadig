@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
@@ -32,6 +33,7 @@ import (
 	userpermission "github.com/koderover/zadig/v2/pkg/microservice/user/core/service/permission"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
+	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 	"github.com/koderover/zadig/v2/pkg/types"
@@ -70,7 +72,62 @@ func ListClusters(c *gin.Context) {
 		}
 	}
 
-	ctx.Resp, ctx.RespErr = service.ListClusters(clusters, projectName, ctx.Logger)
+	resourceType := c.DefaultQuery("resourceType", "environment")
+	items, err := service.ListClusters(clusters, projectName, ctx.Logger)
+	if err != nil {
+		ctx.RespErr = err
+		return
+	}
+	// Only the cluster editor needs credentials. Project and workflow selectors
+	// share this endpoint and must not receive plaintext or stored ciphertext.
+	c.Header("Cache-Control", "no-store")
+	ctx.Resp = clusterListResponse(ctx.Logger, items, projectName == "" && resourceType == "environment" && canEditClusters(ctx))
+}
+
+func canEditClusters(ctx *internalhandler.Context) bool {
+	actions := ctx.Resources.SystemActions
+	return ctx.Resources.IsSystemAdmin || (actions != nil && actions.ClusterManagement != nil && actions.ClusterManagement.Edit)
+}
+
+func responseKubeConfig(id, clusterType, value string, allowed bool) (string, error) {
+	if !allowed || clusterType != setting.KubeConfigClusterType {
+		return "", nil
+	}
+	return crypto.OpenKubeConfig(id, value)
+}
+
+func clusterListResponse(logger *zap.SugaredLogger, items []*service.K8SCluster, includeConfig bool) []*service.K8SCluster {
+	for _, item := range items {
+		// Decryption errors yield an empty field without hiding healthy clusters.
+		var err error
+		item.KubeConfig, err = responseKubeConfig(item.ID, item.Type, item.KubeConfig, includeConfig)
+		if err != nil {
+			logger.Warnf("failed to decrypt kubeconfig for cluster %s: %v", item.ID, err)
+		}
+	}
+	return items
+}
+
+func clusterResponse(cluster *commonmodels.K8SCluster, allowed bool) (*commonmodels.K8SCluster, error) {
+	if cluster == nil {
+		return nil, nil
+	}
+	result := *cluster
+	plain, err := responseKubeConfig(cluster.ID.Hex(), cluster.Type, cluster.KubeConfig, allowed)
+	if err != nil {
+		return nil, err
+	}
+	result.KubeConfig = plain
+	return &result, nil
+}
+
+func writeClusterResponse(c *gin.Context, ctx *internalhandler.Context, cluster *commonmodels.K8SCluster, err error) {
+	if err != nil {
+		ctx.RespErr = err
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
 }
 
 func GetCluster(c *gin.Context) {
@@ -85,13 +142,20 @@ func GetCluster(c *gin.Context) {
 
 	// authorization check
 	if !ctx.Resources.IsSystemAdmin {
-		if !ctx.Resources.SystemActions.ClusterManagement.View {
+		if ctx.Resources.SystemActions == nil || ctx.Resources.SystemActions.ClusterManagement == nil || !ctx.Resources.SystemActions.ClusterManagement.View {
 			ctx.UnAuthorized = true
 			return
 		}
 	}
 
-	ctx.Resp, ctx.RespErr = service.GetCluster(c.Param("id"), ctx.Logger)
+	cluster, err := service.GetCluster(c.Param("id"), ctx.Logger)
+	// Authenticated service clients decrypt locally.
+	if ctx.UserID == "" {
+		c.Header("Cache-Control", "no-store")
+		ctx.Resp, ctx.RespErr = cluster, err
+		return
+	}
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 func CreateCluster(c *gin.Context) {
@@ -131,7 +195,8 @@ func CreateCluster(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.CreateCluster(args, ctx.Logger)
+	cluster, err := service.CreateCluster(args, ctx.Logger)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 func UpdateCluster(c *gin.Context) {
@@ -171,7 +236,8 @@ func UpdateCluster(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateCluster(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateCluster(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 添加/更新集群调度策略
@@ -214,7 +280,8 @@ func AddOrUpdateClusterStrategy(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.AddOrUpdateClusterStrategy(ctx, c.Param("id"), args)
+	cluster, err := service.AddOrUpdateClusterStrategy(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 删除集群调度策略
@@ -244,7 +311,8 @@ func DeleteClusterStrategy(c *gin.Context) {
 		}
 	}
 
-	ctx.Resp, ctx.RespErr = service.DeleteClusterStrategy(ctx, c.Param("id"), c.Query("strategyID"))
+	cluster, err := service.DeleteClusterStrategy(ctx, c.Param("id"), c.Query("strategyID"))
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 更新集群缓存
@@ -281,7 +349,8 @@ func UpdateClusterCache(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateClusterCache(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateClusterCache(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 更新集群共享存储
@@ -318,7 +387,8 @@ func UpdateClusterStorage(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateClusterStorage(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateClusterStorage(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 更新集群Dind配置
@@ -355,7 +425,8 @@ func UpdateClusterDind(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateClusterDind(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateClusterDind(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 func GetDeletionInfo(c *gin.Context) {

@@ -21,10 +21,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"sync"
 	"time"
 
+	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 	kruise "github.com/openkruise/kruise-api/apps/v1alpha1"
 	"github.com/pkg/errors"
@@ -157,7 +157,7 @@ func (cm *KubeClientManager) GetKubernetesClientSet(clusterID string) (*kubernet
 	case setting.AgentClusterType, "":
 		cfg = generateAgentRestConfig(clusterID, config.HubServerServiceAddress())
 	case setting.KubeConfigClusterType:
-		cfg, err = generateRestConfigFromKubeConfig(clusterInfo.KubeConfig)
+		cfg, err = generateRestConfigFromKubeConfig(clusterID, clusterInfo.KubeConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -212,7 +212,7 @@ func (cm *KubeClientManager) GetKruiseClient(clusterID string) (kruiseclientset.
 	case setting.AgentClusterType, "":
 		cfg = generateAgentRestConfig(clusterID, config.HubServerServiceAddress())
 	case setting.KubeConfigClusterType:
-		cfg, err = generateRestConfigFromKubeConfig(clusterInfo.KubeConfig)
+		cfg, err = generateRestConfigFromKubeConfig(clusterID, clusterInfo.KubeConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -268,7 +268,7 @@ func (cm *KubeClientManager) GetKubernetesMetricsClient(clusterID string) (*metr
 	case setting.AgentClusterType, "":
 		cfg = generateAgentRestConfig(clusterID, config.HubServerServiceAddress())
 	case setting.KubeConfigClusterType:
-		cfg, err = generateRestConfigFromKubeConfig(clusterInfo.KubeConfig)
+		cfg, err = generateRestConfigFromKubeConfig(clusterID, clusterInfo.KubeConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -324,7 +324,7 @@ func (cm *KubeClientManager) GetIstioClientSet(clusterID string) (*istioClient.C
 	case setting.AgentClusterType, "":
 		cfg = generateAgentRestConfig(clusterID, config.HubServerServiceAddress())
 	case setting.KubeConfigClusterType:
-		cfg, err = generateRestConfigFromKubeConfig(clusterInfo.KubeConfig)
+		cfg, err = generateRestConfigFromKubeConfig(clusterID, clusterInfo.KubeConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -502,7 +502,7 @@ func (cm *KubeClientManager) GetSPDYExecutor(clusterID string, URL *url.URL) (re
 		case setting.AgentClusterType, "":
 			cfg = generateAgentRestConfig(clusterID, config.HubServerServiceAddress())
 		case setting.KubeConfigClusterType:
-			cfg, err = generateRestConfigFromKubeConfig(clusterInfo.KubeConfig)
+			cfg, err = generateRestConfigFromKubeConfig(clusterID, clusterInfo.KubeConfig)
 			if err != nil {
 				return nil, err
 			}
@@ -546,7 +546,7 @@ func (cm *KubeClientManager) GetRestConfig(clusterID string) (*rest.Config, erro
 	case setting.AgentClusterType, "":
 		cfg = generateAgentRestConfig(clusterID, config.HubServerServiceAddress())
 	case setting.KubeConfigClusterType:
-		cfg, err = generateRestConfigFromKubeConfig(clusterInfo.KubeConfig)
+		cfg, err = generateRestConfigFromKubeConfig(clusterID, clusterInfo.KubeConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -633,7 +633,7 @@ func (cm *KubeClientManager) getControllerRuntimeCluster(clusterID string) (cont
 	case setting.AgentClusterType, "":
 		cfg = generateAgentRestConfig(clusterID, config.HubServerServiceAddress())
 	case setting.KubeConfigClusterType:
-		cfg, err = generateRestConfigFromKubeConfig(clusterInfo.KubeConfig)
+		cfg, err = generateRestConfigFromKubeConfig(clusterID, clusterInfo.KubeConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -676,20 +676,12 @@ func generateAgentRestConfig(clusterID, hubServerAddr string) *rest.Config {
 	}
 }
 
-func generateRestConfigFromKubeConfig(kubeConfig string) (*rest.Config, error) {
-	tmpFile, err := os.CreateTemp("", "")
+func generateRestConfigFromKubeConfig(id, kubeConfig string) (*rest.Config, error) {
+	plain, err := crypto.OpenKubeConfig(id, kubeConfig)
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(tmpFile.Name())
-
-	kubeConfigByte := []byte(kubeConfig)
-	err = os.WriteFile(tmpFile.Name(), kubeConfigByte, 0777)
-	if err != nil {
-		return nil, err
-	}
-
-	return clientcmd.BuildConfigFromFlags("", tmpFile.Name())
+	return clientcmd.RESTConfigFromKubeConfig([]byte(plain))
 }
 
 func createControllerRuntimeCluster(restConfig *rest.Config) (controllerRuntimeCluster.Cluster, error) {
