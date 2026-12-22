@@ -81,6 +81,8 @@ func getIAMRoleCredentials(region string) (*credentials.Credentials, error) {
 	return creds, nil
 }
 
+// newIAMRoleCredentials constructs refreshable IRSA or EKS Pod Identity credentials from environment variables.
+// Caching is handled by getIAMRoleCredentials.
 func newIAMRoleCredentials(region string) (*credentials.Credentials, error) {
 	if roleARN, tokenFile := os.Getenv(envRoleARN), os.Getenv(envWebIdentityTokenFile); roleARN != "" && tokenFile != "" {
 		if envRegion := os.Getenv("AWS_REGION"); envRegion != "" {
