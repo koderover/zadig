@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"strings"
+	"sync"
 
 	fsutil "github.com/koderover/zadig/v2/pkg/util/fs"
 )
@@ -14,7 +15,10 @@ import (
 const kubeConfigKeyFile = "etc/zadig/kubeconfig/key"
 const kubeConfigPrefix = "ENC(kubeconfig:v1:"
 
-func kubeConfigCipher() (cipher.AEAD, error) {
+// Pin one key per process. Rotation requires an explicit migration and restart.
+var kubeConfigCipher = sync.OnceValues(loadKubeConfigCipher)
+
+func loadKubeConfigCipher() (cipher.AEAD, error) {
 	data, err := fs.ReadFile(fsutil.Root(), kubeConfigKeyFile)
 	if err != nil {
 		return nil, errors.New("cannot read kubeconfig encryption key")

@@ -39,9 +39,10 @@ func TestClusterListResponse(t *testing.T) {
 			}
 		}
 	}
-	items, err := clusterListResponse([]*service.K8SCluster{{ID: "b", Type: setting.KubeConfigClusterType, KubeConfig: sealed}}, true)
-	require.Error(t, err)
-	require.Nil(t, items)
+	items, err := clusterListResponse([]*service.K8SCluster{{ID: "b", Type: setting.KubeConfigClusterType, KubeConfig: sealed}, {ID: "a", Type: setting.KubeConfigClusterType, KubeConfig: sealed}}, true)
+	require.NoError(t, err)
+	require.Empty(t, items[0].KubeConfig)
+	require.Equal(t, plain, items[1].KubeConfig)
 }
 
 func TestClusterResponse(t *testing.T) {
