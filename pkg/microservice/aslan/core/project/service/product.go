@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1141,21 +1140,10 @@ func reParseServices(userName, requestID string, serviceList []*commonmodels.Ser
 
 		serviceTmpl.CreateBy = userName
 
-		var chartDir string
-		chartDir, err = os.MkdirTemp("", "zadig-reparse-chart-")
-		if err != nil {
-			break
-		}
-		defer os.RemoveAll(chartDir)
-
-		// Image rules change metadata, not Chart contents. Read the exact source
+		// Image rules change metadata, not Chart contents. Copy the exact source
 		// revision instead of latest, which may already contain another Chart.
 		sourceName := config.ServiceNameWithRevision(serviceTmpl.ServiceName, serviceTmpl.Revision)
 		s3Base := config.ObjectStorageServicePath(serviceTmpl.ProductName, serviceTmpl.ServiceName, production)
-		if err = fsservice.DownloadAndExtractFilesFromS3(sourceName, chartDir, s3Base, log.SugaredLogger()); err != nil {
-			err = fmt.Errorf("failed to load chart for service %s/%s: %w", serviceTmpl.ProductName, sourceName, err)
-			break
-		}
 
 		rev, errRevision := commonutil.GenerateServiceNextRevision(production, serviceTmpl.ServiceName, serviceTmpl.ProductName)
 		if errRevision != nil {
@@ -1176,12 +1164,12 @@ func reParseServices(userName, requestID string, serviceList []*commonmodels.Ser
 			}
 		}
 
-		// Track this revision before uploading so a failed upload or insert also
+		// Track this revision before copying so a failed copy or insert also
 		// cleans up its archive. Never write the unversioned Chart archive here.
 		updatedServiceTmpls = append(updatedServiceTmpls, serviceTmpl)
 		archiveName := config.ServiceNameWithRevision(serviceTmpl.ServiceName, rev)
-		if err = fsservice.ArchiveAndUploadFilesToS3(os.DirFS(chartDir), []string{archiveName}, s3Base, log.SugaredLogger()); err != nil {
-			err = fmt.Errorf("failed to archive chart for service %s/%s: %w", serviceTmpl.ProductName, archiveName, err)
+		if err = fsservice.CopyArchivedFileInS3(sourceName, archiveName, s3Base); err != nil {
+			err = fmt.Errorf("failed to copy chart for service %s from %s to %s: %w", serviceTmpl.ProductName, sourceName, archiveName, err)
 			break
 		}
 
