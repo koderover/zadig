@@ -1113,10 +1113,6 @@ func UpdateCustomMatchRules(productName, userName, requestID string, matchRules 
 func reParseServices(userName, requestID string, serviceList []*commonmodels.Service, matchRules []*template.ImageSearchingRule, production bool) error {
 	updatedServiceTmpls := make([]*commonmodels.Service, 0)
 	createdServiceCount := 0
-	serviceType := setting.HelmDeployType
-	if production {
-		serviceType = ""
-	}
 
 	var err error
 	var projectName string
@@ -1168,8 +1164,16 @@ func reParseServices(userName, requestID string, serviceList []*commonmodels.Ser
 		}
 		serviceTmpl.Revision = rev
 
-		if err = repository.Delete(serviceTmpl.ServiceName, serviceType, serviceTmpl.ProductName, setting.ProductStatusDeleting, rev, production); err != nil {
-			break
+		if !production {
+			if err = commonrepo.NewServiceColl().Delete(serviceTmpl.ServiceName, setting.HelmDeployType, serviceTmpl.ProductName, setting.ProductStatusDeleting, serviceTmpl.Revision); err != nil {
+				log.Errorf("helmService.update delete %s error: %v", serviceTmpl.ServiceName, err)
+				break
+			}
+		} else {
+			if err = commonrepo.NewProductionServiceColl().Delete(serviceTmpl.ServiceName, "", serviceTmpl.ProductName, setting.ProductStatusDeleting, serviceTmpl.Revision); err != nil {
+				log.Errorf("helmService.update delete production service %s error: %v", serviceTmpl.ServiceName, err)
+				break
+			}
 		}
 
 		// Track this revision before uploading so a failed upload or insert also
@@ -1182,6 +1186,11 @@ func reParseServices(userName, requestID string, serviceList []*commonmodels.Ser
 		}
 
 		if err = repository.Create(serviceTmpl, production); err != nil {
+			if !production {
+				log.Errorf("helmService.update serviceName:%s error:%v", serviceTmpl.ServiceName, err)
+			} else {
+				log.Errorf("helmService.update production service, serviceName:%s error:%v", serviceTmpl.ServiceName, err)
+			}
 			err = e.ErrUpdateTemplate.AddDesc(err.Error())
 			break
 		}
@@ -1190,6 +1199,10 @@ func reParseServices(userName, requestID string, serviceList []*commonmodels.Ser
 
 	// roll back all template services if error occurs
 	if err != nil {
+		serviceType := setting.HelmDeployType
+		if production {
+			serviceType = ""
+		}
 		for i, serviceTmpl := range updatedServiceTmpls {
 			if i < createdServiceCount {
 				if rollbackErr := repository.Delete(serviceTmpl.ServiceName, serviceType, serviceTmpl.ProductName, "", serviceTmpl.Revision, production); rollbackErr != nil {
