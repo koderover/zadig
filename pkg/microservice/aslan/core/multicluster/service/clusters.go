@@ -56,6 +56,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/shared/client/plutusenterprise"
 	"github.com/koderover/zadig/v2/pkg/shared/handler"
 	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
+	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/kube/serializer"
 	"github.com/koderover/zadig/v2/pkg/tool/kube/updater"
@@ -426,6 +427,9 @@ func UpdateCluster(ctx *handler.Context, id string, args *K8SCluster) (*commonmo
 	if clusterArgs.KubeConfig != "" {
 		old := cluster.KubeConfig
 		plain, openErr := crypto.OpenKubeConfig(cluster.ID.Hex(), old)
+		if openErr != nil {
+			ctx.Logger.Warnf("cannot decrypt existing kubeconfig for cluster %s before credential replacement: %v", cluster.ID.Hex(), openErr)
+		}
 		if openErr != nil || plain != clusterArgs.KubeConfig {
 			previous = &old
 			cluster.KubeConfig = clusterArgs.KubeConfig

@@ -26,7 +26,14 @@ func TestKubeConfigEncryption(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, v)
 	_, err = SealKubeConfig("a", plain)
-	require.Error(t, err)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, os.WriteFile(file, []byte("!!!"), 0600))
+	_, err = loadKubeConfigCipher()
+	var invalid base64.CorruptInputError
+	require.ErrorAs(t, err, &invalid)
+	require.NoError(t, os.WriteFile(file, []byte("YWJj"), 0600))
+	_, err = loadKubeConfigCipher()
+	require.ErrorContains(t, err, "got 3")
 	write := func(b string) {
 		require.NoError(t, os.WriteFile(file, []byte(base64.StdEncoding.EncodeToString([]byte(strings.Repeat(b, 32)))+"\n"), 0600))
 	}

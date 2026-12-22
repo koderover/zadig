@@ -467,7 +467,7 @@ func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
 		}
 		result, err := c.UpdateOne(ctx, bson.M{"_id": row.ID, "kube_config": row.Value}, bson.M{"$set": bson.M{"kube_config": sealed}})
 		if err != nil {
-			return fmt.Errorf("failed to migrate kubeconfig for cluster %s", row.ID.Hex())
+			return fmt.Errorf("failed to migrate kubeconfig for cluster %s: %w", row.ID.Hex(), err)
 		}
 		if result.MatchedCount != 0 {
 			continue
