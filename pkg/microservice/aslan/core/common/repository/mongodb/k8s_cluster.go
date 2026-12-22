@@ -424,46 +424,44 @@ func protectKubeConfig(cluster *models.K8SCluster) error {
 	return nil
 }
 
-// Verify all existing ciphertext before the first write. Keep only plaintext
-// candidates in memory. A failed preflight leaves the database unchanged.
+// EncryptKubeConfigs validates all ciphertext before writing any migration updates.
 func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
 	kubeConfigWritesBlocked.Store(true)
-	cur, err := c.Collection.Find(ctx, bson.M{"kube_config": bson.M{"$type": "string", "$ne": ""}}, options.Find().SetProjection(bson.M{"kube_config": 1}))
+	if err := crypto.CheckKubeConfigKey(); err != nil {
+		return err
+	}
+	// Use the same first CAS candidate on every replica. A lost race forces
+	// a fresh scan and authentication of the winning ciphertext.
+	opts := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetProjection(bson.M{"kube_config": 1})
+	cur, err := c.Collection.Find(ctx, bson.M{"kube_config": bson.M{"$type": "string", "$ne": ""}}, opts)
 	if err != nil {
 		return err
 	}
-	defer cur.Close(ctx)
-	var pending []credentialRecord
+	var rows []credentialRecord
+	if err := cur.All(ctx, &rows); err != nil {
+		return err
+	}
 	var invalid []string
-	for cur.Next(ctx) {
-		var row credentialRecord
-		if err := cur.Decode(&row); err != nil {
-			return err
-		}
+	verified := false
+	for _, row := range rows {
 		if !strings.HasPrefix(row.Value, "ENC(") {
-			pending = append(pending, row)
 			continue
 		}
 		if _, err := crypto.OpenKubeConfig(row.ID.Hex(), row.Value); err != nil {
 			invalid = append(invalid, row.ID.Hex())
+		} else {
+			verified = true
 		}
 	}
-	if err := cur.Err(); err != nil {
-		return err
-	}
-	// Never pin a new key if any ciphertext failed verification. An existing
-	// key check can still authenticate the key and permit an explicit repair.
 	if len(invalid) > 0 {
-		if err := c.verifyKubeConfigKey(ctx, false); err != nil {
-			return fmt.Errorf("kubeconfig validation failed for clusters %v; writes blocked: %w", invalid, err)
+		// Allow repairs only when another credential authenticated this key.
+		kubeConfigWritesBlocked.Store(!verified)
+		return fmt.Errorf("invalid kubeconfigs %v (key verified: %t)", invalid, verified)
+	}
+	for _, row := range rows {
+		if strings.HasPrefix(row.Value, "ENC(") {
+			continue
 		}
-		kubeConfigWritesBlocked.Store(false)
-		return fmt.Errorf("repair kubeconfigs for clusters %v and restart to finish migration", invalid)
-	}
-	if err := c.verifyKubeConfigKey(ctx, true); err != nil {
-		return err
-	}
-	for _, row := range pending {
 		sealed, err := crypto.SealKubeConfig(row.ID.Hex(), row.Value)
 		if err != nil {
 			return err
@@ -483,34 +481,4 @@ func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
 type credentialRecord struct {
 	ID    primitive.ObjectID `bson:"_id"`
 	Value string             `bson:"kube_config"`
-}
-
-func (c *K8SClusterColl) verifyKubeConfigKey(ctx context.Context, initialize bool) error {
-	const id = "kubeconfig-v1"
-	var check struct {
-		Proof string `bson:"proof"`
-	}
-	checks := c.Database().Collection("kubeconfig_key_check")
-	filter := bson.M{"_id": id}
-	if initialize {
-		// Atomic first-use key binding across concurrently starting replicas.
-		proof, err := crypto.SealKubeConfig(id, id)
-		if err != nil {
-			return err
-		}
-		err = checks.FindOneAndUpdate(ctx, filter, bson.M{"$setOnInsert": bson.M{"proof": proof}}, options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&check)
-		if err != nil {
-			return err
-		}
-	} else if err := checks.FindOne(ctx, filter).Decode(&check); err != nil {
-		return err
-	}
-	if !strings.HasPrefix(check.Proof, "ENC(") {
-		return errors.New("invalid kubeconfig key check")
-	}
-	value, err := crypto.OpenKubeConfig(id, check.Proof)
-	if err != nil || value != id {
-		return errors.New("kubeconfig key does not match database")
-	}
-	return nil
 }

@@ -80,7 +80,7 @@ func ListClusters(c *gin.Context) {
 	// Only the cluster editor needs credentials. Project and workflow selectors
 	// share this endpoint and must not receive plaintext or stored ciphertext.
 	c.Header("Cache-Control", "no-store")
-	ctx.Resp, ctx.RespErr = clusterListResponse(items, projectName == "" && resourceType == "environment" && canEditClusters(ctx))
+	ctx.Resp = clusterListResponse(items, projectName == "" && resourceType == "environment" && canEditClusters(ctx))
 }
 
 func canEditClusters(ctx *internalhandler.Context) bool {
@@ -95,17 +95,12 @@ func responseKubeConfig(id, clusterType, value string, allowed bool) (string, er
 	return crypto.OpenKubeConfig(id, value)
 }
 
-func clusterListResponse(items []*service.K8SCluster, includeConfig bool) ([]*service.K8SCluster, error) {
+func clusterListResponse(items []*service.K8SCluster, includeConfig bool) []*service.K8SCluster {
 	for _, item := range items {
-		plain, err := responseKubeConfig(item.ID, item.Type, item.KubeConfig, includeConfig)
-		if err != nil {
-			// A damaged record must not hide all healthy clusters.
-			item.KubeConfig = ""
-			continue
-		}
-		item.KubeConfig = plain
+		// Decryption errors yield an empty field without hiding healthy clusters.
+		item.KubeConfig, _ = responseKubeConfig(item.ID, item.Type, item.KubeConfig, includeConfig)
 	}
-	return items, nil
+	return items
 }
 
 func clusterResponse(cluster *commonmodels.K8SCluster, allowed bool) (*commonmodels.K8SCluster, error) {
@@ -149,17 +144,13 @@ func GetCluster(c *gin.Context) {
 	}
 
 	cluster, err := service.GetCluster(c.Param("id"), ctx.Logger)
-	if err != nil {
-		ctx.RespErr = err
-		return
-	}
-	c.Header("Cache-Control", "no-store")
-	// Authenticated service clients decrypt locally. Keep credentials encrypted in transit.
+	// Authenticated service clients decrypt locally.
 	if ctx.UserID == "" {
-		ctx.Resp = cluster
+		c.Header("Cache-Control", "no-store")
+		ctx.Resp, ctx.RespErr = cluster, err
 		return
 	}
-	writeClusterResponse(c, ctx, cluster, nil)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 func CreateCluster(c *gin.Context) {
