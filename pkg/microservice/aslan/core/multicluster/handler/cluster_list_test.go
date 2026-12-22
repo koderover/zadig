@@ -2,6 +2,8 @@ package handler
 
 import (
 	"encoding/base64"
+	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,13 +15,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestClusterListResponse(t *testing.T) {
+func setupClusterKey(t *testing.T) {
 	root := t.TempDir()
 	fsutil.Chroot(root)
 	t.Cleanup(func() { fsutil.Chroot("/") })
 	key := filepath.Join(root, "etc/zadig/kubeconfig/key")
 	require.NoError(t, os.MkdirAll(filepath.Dir(key), 0700))
 	require.NoError(t, os.WriteFile(key, []byte(base64.StdEncoding.EncodeToString(make([]byte, 32))), 0600))
+}
+func TestClusterListResponse(t *testing.T) {
+	setupClusterKey(t)
 	const plain = "apiVersion: v1\nkind: Config"
 	sealed, err := crypto.SealKubeConfig("a", plain)
 	require.NoError(t, err)
@@ -37,4 +42,28 @@ func TestClusterListResponse(t *testing.T) {
 	items, err := clusterListResponse([]*service.K8SCluster{{ID: "b", Type: setting.KubeConfigClusterType, KubeConfig: sealed}}, true)
 	require.Error(t, err)
 	require.Nil(t, items)
+}
+
+func TestClusterResponse(t *testing.T) {
+	setupClusterKey(t)
+	cluster := &commonmodels.K8SCluster{ID: primitive.NewObjectID(), Type: setting.KubeConfigClusterType}
+	const plain = "apiVersion: v1"
+	sealed, err := crypto.SealKubeConfig(cluster.ID.Hex(), plain)
+	require.NoError(t, err)
+	cluster.KubeConfig = sealed
+	result, err := clusterResponse(cluster, true)
+	require.NoError(t, err)
+	require.Equal(t, plain, result.KubeConfig)
+	require.Equal(t, sealed, cluster.KubeConfig)
+	result, err = clusterResponse(cluster, false)
+	require.NoError(t, err)
+	require.Empty(t, result.KubeConfig)
+	cluster.ID = primitive.NewObjectID()
+	result, err = clusterResponse(cluster, true)
+	require.Error(t, err)
+	require.Nil(t, result)
+	cluster.Type = setting.AgentClusterType
+	result, err = clusterResponse(cluster, true)
+	require.NoError(t, err)
+	require.Empty(t, result.KubeConfig)
 }

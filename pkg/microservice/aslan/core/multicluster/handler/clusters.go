@@ -79,24 +79,44 @@ func ListClusters(c *gin.Context) {
 	}
 	// Only the cluster editor needs credentials. Project and workflow selectors
 	// share this endpoint and must not receive plaintext or stored ciphertext.
+	c.Header("Cache-Control", "no-store")
+	ctx.Resp, ctx.RespErr = clusterListResponse(items, projectName == "" && resourceType == "environment" && canEditClusters(ctx))
+}
+
+func canEditClusters(ctx *internalhandler.Context) bool {
 	actions := ctx.Resources.SystemActions
-	canEdit := ctx.Resources.IsSystemAdmin || (actions != nil && actions.ClusterManagement != nil && actions.ClusterManagement.Edit)
-	ctx.Resp, ctx.RespErr = clusterListResponse(items, projectName == "" && resourceType == "environment" && canEdit)
+	return ctx.Resources.IsSystemAdmin || (actions != nil && actions.ClusterManagement != nil && actions.ClusterManagement.Edit)
+}
+
+func responseKubeConfig(id, clusterType, value string, allowed bool) (string, error) {
+	if !allowed || clusterType != setting.KubeConfigClusterType {
+		return "", nil
+	}
+	return crypto.OpenKubeConfig(id, value)
 }
 
 func clusterListResponse(items []*service.K8SCluster, includeConfig bool) ([]*service.K8SCluster, error) {
 	for _, item := range items {
-		if !includeConfig || item.Type != setting.KubeConfigClusterType {
-			item.KubeConfig = ""
-			continue
-		}
-		plain, err := crypto.OpenKubeConfig(item.ID, item.KubeConfig)
+		plain, err := responseKubeConfig(item.ID, item.Type, item.KubeConfig, includeConfig)
 		if err != nil {
 			return nil, err
 		}
 		item.KubeConfig = plain
 	}
 	return items, nil
+}
+
+func clusterResponse(cluster *commonmodels.K8SCluster, allowed bool) (*commonmodels.K8SCluster, error) {
+	if cluster == nil {
+		return nil, nil
+	}
+	result := *cluster
+	plain, err := responseKubeConfig(cluster.ID.Hex(), cluster.Type, cluster.KubeConfig, allowed)
+	if err != nil {
+		return nil, err
+	}
+	result.KubeConfig = plain
+	return &result, nil
 }
 
 func GetCluster(c *gin.Context) {
@@ -111,13 +131,24 @@ func GetCluster(c *gin.Context) {
 
 	// authorization check
 	if !ctx.Resources.IsSystemAdmin {
-		if !ctx.Resources.SystemActions.ClusterManagement.View {
+		if ctx.Resources.SystemActions == nil || ctx.Resources.SystemActions.ClusterManagement == nil || !ctx.Resources.SystemActions.ClusterManagement.View {
 			ctx.UnAuthorized = true
 			return
 		}
 	}
 
-	ctx.Resp, ctx.RespErr = service.GetCluster(c.Param("id"), ctx.Logger)
+	cluster, err := service.GetCluster(c.Param("id"), ctx.Logger)
+	if err != nil {
+		ctx.RespErr = err
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	// Authenticated service clients decrypt locally. Keep credentials encrypted in transit.
+	if ctx.UserID == "" {
+		ctx.Resp = cluster
+		return
+	}
+	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
 }
 
 func CreateCluster(c *gin.Context) {
@@ -158,7 +189,13 @@ func CreateCluster(c *gin.Context) {
 	}
 
 	internalhandler.InsertOperationLog(c, ctx.UserName, "", "新增", "资源配置-集群管理", args.Name, args.Name, "", types.RequestBodyTypeJSON, ctx.Logger)
-	ctx.Resp, ctx.RespErr = service.CreateCluster(args, ctx.Logger)
+	cluster, err := service.CreateCluster(args, ctx.Logger)
+	if err != nil {
+		ctx.RespErr = err
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
 }
 
 func UpdateCluster(c *gin.Context) {
@@ -199,7 +236,13 @@ func UpdateCluster(c *gin.Context) {
 	}
 
 	internalhandler.InsertOperationLog(c, ctx.UserName, "", "更新", "资源配置-集群管理", c.Param("id"), c.Param("id"), "", types.RequestBodyTypeJSON, ctx.Logger)
-	ctx.Resp, ctx.RespErr = service.UpdateCluster(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateCluster(ctx, c.Param("id"), args)
+	if err != nil {
+		ctx.RespErr = err
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
 }
 
 // @Summary 添加/更新集群调度策略
