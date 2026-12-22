@@ -8,7 +8,7 @@ Aslan 启动时扫描 MongoDB 的 `k8s_cluster.kube_config`，用独立的 AES-2
 
 ```bash
 set -eo pipefail
-openssl rand -base64 32 | kubectl -n zadig create secret generic zadig-kubeconfig-key --from-file=key=/dev/stdin
+openssl rand -base64 32 | kubectl -n zadig create secret generic zadig-runtime-key --from-file=key=/dev/stdin
 ```
 
 - 将 Secret 独立安全备份，限制读取权限。文件 `/etc/zadig/kubeconfig/key` 内容是 32 字节随机密钥的 Base64 文本。
@@ -27,7 +27,7 @@ spec:
       volumes:
         - name: kubeconfig-key
           secret:
-            secretName: zadig-kubeconfig-key
+            secretName: zadig-runtime-key
             items:
               - key: key
                 path: key
