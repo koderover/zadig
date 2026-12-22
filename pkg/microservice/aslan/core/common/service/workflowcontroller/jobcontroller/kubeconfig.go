@@ -31,7 +31,7 @@ func prepareJobKubeConfig(job *batchv1.Job, cluster *commonmodels.K8SCluster) (*
 		return nil, errors.New("missing direct cluster kubeconfig")
 	}
 	name := "zadig-kubeconfig-" + strings.ToLower(rand.Text())
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: job.Namespace},
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name},
 		Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"config": []byte(plain)}}
 	pod := &job.Spec.Template.Spec
 	mode := int32(0400)
@@ -50,6 +50,7 @@ func createJobKubeConfig(ctx context.Context, cl client.Client, job *batchv1.Job
 	if secret == nil {
 		return nil
 	}
+	secret.Namespace = job.Namespace
 	secret.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: job.UID}}
 	if err := cl.Create(ctx, secret); err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

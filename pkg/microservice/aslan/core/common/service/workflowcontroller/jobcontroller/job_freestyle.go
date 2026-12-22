@@ -282,12 +282,14 @@ func (c *FreestyleJobCtl) run(ctx context.Context) error {
 		customAnnotation[annotate.Key] = annotate.Value.(string)
 	}
 
-	job, kubeSecret, err := buildJobWithFiles(c.job.JobType, jobImage, c.job.K8sJobName, c.jobTaskSpec.Properties.ClusterID, c.jobTaskSpec.Properties.Namespace, c.jobTaskSpec.Properties.ResourceRequest, c.jobTaskSpec.Properties.ResReqSpec, c.job, c.jobTaskSpec, c.workflowCtx, customLabel, customAnnotation, c.filesPVCNames, c.hasFileTypes)
+	job, kubeSecret, err := buildJobWithFiles(c.job.JobType, jobImage, c.job.K8sJobName, c.jobTaskSpec.Properties.ClusterID, c.jobTaskSpec.Properties.ResourceRequest, c.jobTaskSpec.Properties.ResReqSpec, c.job, c.jobTaskSpec, c.workflowCtx, customLabel, customAnnotation, c.filesPVCNames, c.hasFileTypes)
 	if err != nil {
 		msg := fmt.Sprintf("create job context error: %v", err)
 		logError(c.job, msg, c.logger)
 		return errors.New(msg)
 	}
+
+	job.Namespace = c.jobTaskSpec.Properties.Namespace
 
 	if err := ensureDeleteJob(c.jobTaskSpec.Properties.Namespace, jobLabel, c.jobTaskSpec.Properties.ClusterID); err != nil {
 		msg := fmt.Sprintf("delete job error: %v", err)
