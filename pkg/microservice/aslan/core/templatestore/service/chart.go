@@ -346,7 +346,8 @@ func GetChartTemplateReference(name string, logger *zap.SugaredLogger) ([]*templ
 
 	productionReferenceList, err := commonrepo.NewProductionServiceColl().GetChartTemplateReference(name)
 	if err != nil {
-		log.Errorf("Failed to get chart reference of production services for template name: %s, the error is: %s", name, err)
+		logger.Errorf("Failed to get chart reference of production services for template name: %s, the error is: %s", name, err)
+		return nil, err
 	}
 	for _, reference := range productionReferenceList {
 		ret = append(ret, &template.ServiceReference{
@@ -408,7 +409,14 @@ func UpdateChartTemplateVariables(name string, args []*commonmodels.Variable, lo
 }
 
 func RemoveChartTemplate(name string, logger *zap.SugaredLogger) error {
-	err := mongodb.NewChartColl().Delete(name)
+	ref, err := GetChartTemplateReference(name, logger)
+	if err != nil {
+		return err
+	}
+	if len(ref) > 0 {
+		return errors.New("this template is in use")
+	}
+	err = mongodb.NewChartColl().Delete(name)
 	if err != nil {
 		logger.Errorf("Failed to delete chart template %s, err: %s", name, err)
 		return err

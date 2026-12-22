@@ -79,6 +79,14 @@ func DeleteDockerfileTemplate(id string, logger *zap.SugaredLogger) error {
 	if len(ref) > 0 {
 		return errors.New("this template is in use")
 	}
+	buildTemplateReferences, err := commonrepo.NewBuildTemplateColl().GetDockerfileTemplateReference(id)
+	if err != nil {
+		logger.Errorf("Failed to get build template reference for dockerfile template id: %s, the error is: %s", id, err)
+		return err
+	}
+	if len(buildTemplateReferences) > 0 {
+		return errors.New("this template is in use")
+	}
 	err = commonrepo.NewDockerfileTemplateColl().DeleteByID(id)
 	if err != nil {
 		logger.Errorf("Failed to delete dockerfile template of id: %s, the error is: %s", id, err)
