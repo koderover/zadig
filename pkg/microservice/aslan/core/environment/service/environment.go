@@ -1807,7 +1807,7 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 			}
 
 			helmDeploySvc := helmservice.NewHelmDeployService()
-			mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+			mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, currentChartValuesYaml, prod.DefaultValues, nil)
 			if err != nil {
 				return nil, fmt.Errorf("failed to merge override values, err: %s", err)
 			}
@@ -1839,7 +1839,7 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 			currentReleaseName = util.GeneReleaseName(envTemplateServiceRevision.GetReleaseNaming(), projectName, prod.Namespace, envName, envTemplateServiceRevision.ServiceName)
 
 			helmDeploySvc := helmservice.NewHelmDeployService()
-			yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+			yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, envTemplateServiceRevision.HelmChart.ValuesYaml, prod.DefaultValues, nil)
 			if err != nil {
 				return nil, fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 			}
@@ -1889,7 +1889,7 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 		prodSvc.GetServiceRender().OverrideValues = overrideValues
 
 		helmDeploySvc := helmservice.NewHelmDeployService()
-		mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+		mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, latestChartValuesYaml, prod.DefaultValues, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to merge override values, err: %s", err)
 		}
@@ -1951,7 +1951,7 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 		prodSvc.GetServiceRender().OverrideValues = overrideValues
 
 		helmDeploySvc := helmservice.NewHelmDeployService()
-		yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+		yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, latestTmplSvc.HelmChart.ValuesYaml, prod.DefaultValues, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 		}

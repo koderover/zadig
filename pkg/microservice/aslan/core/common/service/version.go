@@ -189,7 +189,7 @@ func GetEnvServiceVersionYaml(ctx *internalhandler.Context, projectName, envName
 		}
 
 		helmDeploySvc := helmservice.NewHelmDeployService()
-		resp.VariableYaml, err = helmDeploySvc.GenMergedValues(envSvcRevision.Service, envSvcRevision.DefaultValues, nil)
+		resp.VariableYaml, err = helmDeploySvc.GenMergedValues(envSvcRevision.Service, tmplSvc.HelmChart.ValuesYaml, envSvcRevision.DefaultValues, nil)
 		if err != nil {
 			return resp, fmt.Errorf("failed to merged values for %s/%s/%s service for version %d, isProduction %v, error: %v", projectName, envName, serviceName, revision, isProduction, err)
 		}
@@ -224,7 +224,7 @@ func GetEnvServiceVersionYaml(ctx *internalhandler.Context, projectName, envName
 		}
 
 		helmDeploySvc := helmservice.NewHelmDeployService()
-		mergedValues, err := helmDeploySvc.GenMergedValues(envSvcRevision.Service, envSvcRevision.DefaultValues, nil)
+		mergedValues, err := helmDeploySvc.GenMergedValues(envSvcRevision.Service, valuesYaml, envSvcRevision.DefaultValues, nil)
 		if err != nil {
 			return resp, fmt.Errorf("failed to merge values, err %s", err)
 		}

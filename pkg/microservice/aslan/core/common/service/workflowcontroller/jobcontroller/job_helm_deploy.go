@@ -168,7 +168,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 	finalValuesYaml := ""
 	if len(c.jobTaskSpec.DeployContents) == 1 && slices.Contains(c.jobTaskSpec.DeployContents, config.DeployImage) {
 		// only deploy image
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, productInfo.DefaultValues, c.jobTaskSpec.GetDeployImages())
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, latestTmplSvc.HelmChart.ValuesYaml, productInfo.DefaultValues, c.jobTaskSpec.GetDeployImages())
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -176,7 +176,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 		}
 	} else if len(c.jobTaskSpec.DeployContents) == 1 && slices.Contains(c.jobTaskSpec.DeployContents, config.DeployConfig) {
 		// only deploy config
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, productInfo.DefaultValues, nil)
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, latestTmplSvc.HelmChart.ValuesYaml, productInfo.DefaultValues, nil)
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -219,7 +219,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 			newEnvService.GetServiceRender().SetOverrideYaml(finalValuesYaml)
 		}
 
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, productInfo.DefaultValues, images)
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, latestTmplSvc.HelmChart.ValuesYaml, productInfo.DefaultValues, images)
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -365,7 +365,7 @@ type ManifestStruct struct {
 }
 
 func genHelmResourceMap(helmDeploySvc *helmservice.HelmDeployService, env *commonmodels.Product, envSvc *commonmodels.ProductService, tmplSvc *commonmodels.Service, helmClient *helmtool.HelmClient) (map[string]*kube.Resource, error) {
-	yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, env.DefaultValues, nil)
+	yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, tmplSvc.HelmChart.ValuesYaml, env.DefaultValues, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 	}

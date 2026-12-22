@@ -485,7 +485,7 @@ func OpenAPICreateHelmDeliveryVersion(openAPIReq *OpenAPICreateHelmDeliveryVersi
 			}
 
 			helmDeploySvc := helmservice.NewHelmDeployService()
-			yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, env.DefaultValues, nil)
+			yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, envTemplateService.HelmChart.ValuesYaml, env.DefaultValues, nil)
 			if err != nil {
 				return fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 			}
