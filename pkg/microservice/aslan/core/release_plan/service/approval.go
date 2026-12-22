@@ -137,7 +137,7 @@ func createApprovalInstance(plan *models.ReleasePlan, phone string) error {
 	case config.DingTalkApproval:
 		return createDingTalkApproval(plan.Approval.DingTalkApproval, plan.Manager, phone, formContent, language)
 	case config.WorkWXApproval:
-		return createWorkWXApproval(plan.Approval.WorkWXApproval, plan.Manager, phone, formContent, language)
+		return createWorkWXApproval(plan, phone, formContent, language)
 	default:
 		return errors.New("invalid approval type")
 	}
@@ -462,7 +462,21 @@ func getApprovalMailTemplate(language string) string {
 	return string(approvalHTML)
 }
 
-func createWorkWXApproval(approval *models.WorkWXApproval, manager, phone, content, language string) error {
+func workWXReleasePlanSummary(plan *models.ReleasePlan) []*workwx.ApprovalSummary {
+	window := "-"
+	if plan.StartTime != 0 && plan.EndTime != 0 {
+		start, end := time.Unix(plan.StartTime, 0), time.Unix(plan.EndTime, 0)
+		if start.Format(time.DateOnly) == end.Format(time.DateOnly) {
+			window = start.Format("01/02 1504") + "-" + end.Format("1504")
+		} else {
+			window = start.Format("01/02") + "-" + end.Format("01/02")
+		}
+	}
+	return workwx.BuildApprovalSummary("发布计划："+plan.Name, "发布窗口："+window)
+}
+
+func createWorkWXApproval(plan *models.ReleasePlan, phone, content, language string) error {
+	approval := plan.Approval.WorkWXApproval
 	if approval == nil {
 		return errors.New("waitForApprove: workwx approval data not found")
 	}
@@ -481,7 +495,7 @@ func createWorkWXApproval(approval *models.WorkWXApproval, manager, phone, conte
 			return errors.New("审批发起人手机号码未找到，请正确配置您的手机号码")
 		}
 
-		content = fmt.Sprintf("%s: %s\n%s", getText("approvalTextApprovalInitiator", language), manager, content)
+		content = fmt.Sprintf("%s: %s\n%s", getText("approvalTextApprovalInitiator", language), plan.Manager, content)
 		phoneInt, err := strconv.Atoi(phone)
 		if err != nil {
 			return errors.Wrap(err, "get applicant phone")
@@ -515,7 +529,7 @@ func createWorkWXApproval(approval *models.WorkWXApproval, manager, phone, conte
 		false,
 		applydata,
 		approval.ApprovalNodes,
-		make([]*workwx.ApprovalSummary, 0),
+		workWXReleasePlanSummary(plan),
 	)
 	if err != nil {
 		log.Errorf("create workwx approval instance failed: %v", err)
