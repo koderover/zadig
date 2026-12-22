@@ -389,7 +389,7 @@ sleep 1
 	return job, nil
 }
 
-func buildJobWithFiles(jobType, jobImage, jobName, clusterID, currentNamespace string, resReq setting.Request, resReqSpec setting.RequestSpec, jobTask *commonmodels.JobTask, jobTaskSpec *commonmodels.JobTaskFreestyleSpec, workflowCtx *commonmodels.WorkflowTaskCtx, customLabels, customAnnotations map[string]string, filesPVCNames map[string]string, hasFileTypes bool) (*batchv1.Job, *corev1.Secret, error) {
+func buildJobWithFiles(jobType, jobImage, jobName, clusterID string, resReq setting.Request, resReqSpec setting.RequestSpec, jobTask *commonmodels.JobTask, jobTaskSpec *commonmodels.JobTaskFreestyleSpec, workflowCtx *commonmodels.WorkflowTaskCtx, customLabels, customAnnotations map[string]string, filesPVCNames map[string]string, hasFileTypes bool) (*batchv1.Job, *corev1.Secret, error) {
 	var (
 		jobExecutorBootingScript string
 		jobExecutorBinaryFile    = JobExecutorFile
@@ -428,7 +428,6 @@ func buildJobWithFiles(jobType, jobImage, jobName, clusterID, currentNamespace s
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        jobName,
-			Namespace:   currentNamespace,
 			Labels:      labels,
 			Annotations: customAnnotations,
 		},

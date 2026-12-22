@@ -34,7 +34,7 @@ func (c *kubeConfigTestClient) Delete(ctx context.Context, obj client.Object, op
 }
 
 func TestKubeConfigJob(t *testing.T) {
-	j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "job", UID: "uid"}}
+	j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "job", UID: "uid"}}
 	pod := &j.Spec.Template.Spec
 	pod.InitContainers = []corev1.Container{{Command: []string{"/bin/sh", "-c", "cp /app/* /executor"}}}
 	cluster := &commonmodels.K8SCluster{KubeConfig: "sensitive credential"}
@@ -49,7 +49,7 @@ func TestKubeConfigJob(t *testing.T) {
 	secret, err := prepareJobKubeConfig(j, cluster)
 	require.NoError(t, err)
 	require.Equal(t, cluster.KubeConfig, string(secret.Data["config"]))
-	require.Equal(t, j.Namespace, secret.Namespace)
+	j.Namespace = "test"
 	require.Equal(t, secret.Name, pod.Volumes[0].Secret.SecretName)
 	require.True(t, pod.InitContainers[0].VolumeMounts[0].ReadOnly)
 	raw, err := json.Marshal(j)
@@ -57,6 +57,7 @@ func TestKubeConfigJob(t *testing.T) {
 	require.NotContains(t, string(raw), cluster.KubeConfig)
 	cl := &kubeConfigTestClient{}
 	require.NoError(t, createJobKubeConfig(t.Context(), cl, j, secret))
+	require.Equal(t, j.Namespace, secret.Namespace)
 	require.Equal(t, j.UID, secret.OwnerReferences[0].UID)
 	cl.fail = true
 	err = createJobKubeConfig(t.Context(), cl, j, secret)
