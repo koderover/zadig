@@ -99,7 +99,9 @@ func clusterListResponse(items []*service.K8SCluster, includeConfig bool) ([]*se
 	for _, item := range items {
 		plain, err := responseKubeConfig(item.ID, item.Type, item.KubeConfig, includeConfig)
 		if err != nil {
-			return nil, err
+			// A damaged record must not hide all healthy clusters.
+			item.KubeConfig = ""
+			continue
 		}
 		item.KubeConfig = plain
 	}
@@ -117,6 +119,15 @@ func clusterResponse(cluster *commonmodels.K8SCluster, allowed bool) (*commonmod
 	}
 	result.KubeConfig = plain
 	return &result, nil
+}
+
+func writeClusterResponse(c *gin.Context, ctx *internalhandler.Context, cluster *commonmodels.K8SCluster, err error) {
+	if err != nil {
+		ctx.RespErr = err
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
 }
 
 func GetCluster(c *gin.Context) {
@@ -148,7 +159,7 @@ func GetCluster(c *gin.Context) {
 		ctx.Resp = cluster
 		return
 	}
-	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
+	writeClusterResponse(c, ctx, cluster, nil)
 }
 
 func CreateCluster(c *gin.Context) {
@@ -189,12 +200,7 @@ func CreateCluster(c *gin.Context) {
 	}
 
 	cluster, err := service.CreateCluster(args, ctx.Logger)
-	if err != nil {
-		ctx.RespErr = err
-		return
-	}
-	c.Header("Cache-Control", "no-store")
-	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 func UpdateCluster(c *gin.Context) {
@@ -235,12 +241,7 @@ func UpdateCluster(c *gin.Context) {
 	}
 
 	cluster, err := service.UpdateCluster(ctx, c.Param("id"), args)
-	if err != nil {
-		ctx.RespErr = err
-		return
-	}
-	c.Header("Cache-Control", "no-store")
-	ctx.Resp, ctx.RespErr = clusterResponse(cluster, canEditClusters(ctx))
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 添加/更新集群调度策略
@@ -283,7 +284,8 @@ func AddOrUpdateClusterStrategy(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.AddOrUpdateClusterStrategy(ctx, c.Param("id"), args)
+	cluster, err := service.AddOrUpdateClusterStrategy(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 删除集群调度策略
@@ -313,7 +315,8 @@ func DeleteClusterStrategy(c *gin.Context) {
 		}
 	}
 
-	ctx.Resp, ctx.RespErr = service.DeleteClusterStrategy(ctx, c.Param("id"), c.Query("strategyID"))
+	cluster, err := service.DeleteClusterStrategy(ctx, c.Param("id"), c.Query("strategyID"))
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 更新集群缓存
@@ -350,7 +353,8 @@ func UpdateClusterCache(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateClusterCache(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateClusterCache(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 更新集群共享存储
@@ -387,7 +391,8 @@ func UpdateClusterStorage(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateClusterStorage(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateClusterStorage(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 // @Summary 更新集群Dind配置
@@ -424,7 +429,8 @@ func UpdateClusterDind(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateClusterDind(ctx, c.Param("id"), args)
+	cluster, err := service.UpdateClusterDind(ctx, c.Param("id"), args)
+	writeClusterResponse(c, ctx, cluster, err)
 }
 
 func GetDeletionInfo(c *gin.Context) {

@@ -227,7 +227,7 @@ func initResourcesForExternalClusters() {
 		client, err = clientmanager.NewKubeClientManager().GetControllerRuntimeClient(cluster.ID.Hex())
 		if err != nil {
 			logger.Errorf("GetKubeClient id-%s err: %v", cluster.ID.Hex(), err)
-			return
+			continue
 		}
 
 		// create role
@@ -365,8 +365,19 @@ func initDatabaseConnection() {
 	if err := mongotool.Ping(ctx); err != nil {
 		panic(fmt.Errorf("failed to connect to mongo, error: %s", err))
 	}
-	if err := commonrepo.NewK8SClusterColl().EncryptKubeConfigs(ctx); err != nil {
-		panic(fmt.Errorf("kubeconfig migration: %w", err))
+	// A bad cluster credential must not take unrelated Aslan services offline.
+	migrationCtx, stop := context.WithTimeout(context.Background(), 25*time.Second)
+	defer stop()
+	for attempt := 1; attempt <= 3; attempt++ {
+		err := commonrepo.NewK8SClusterColl().EncryptKubeConfigs(migrationCtx)
+		if err == nil {
+			break
+		}
+		log.Errorf("kubeconfig migration attempt %d failed: %v", attempt, err)
+		if attempt == 3 || migrationCtx.Err() != nil {
+			break
+		}
+		time.Sleep(time.Second)
 	}
 }
 

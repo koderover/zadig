@@ -422,8 +422,14 @@ func UpdateCluster(ctx *handler.Context, id string, args *K8SCluster) (*commonmo
 	cluster.Description = clusterArgs.Description
 	cluster.Provider = clusterArgs.Provider
 	cluster.Production = clusterArgs.Production
+	var previous *string
 	if clusterArgs.KubeConfig != "" {
-		cluster.KubeConfig = clusterArgs.KubeConfig
+		old := cluster.KubeConfig
+		plain, openErr := crypto.OpenKubeConfig(cluster.ID.Hex(), old)
+		if openErr != nil || plain != clusterArgs.KubeConfig {
+			previous = &old
+			cluster.KubeConfig = clusterArgs.KubeConfig
+		}
 	}
 	cluster.AdvancedConfig.ClusterAccessYaml = clusterArgs.AdvancedConfig.ClusterAccessYaml
 	cluster.AdvancedConfig.ScheduleWorkflow = clusterArgs.AdvancedConfig.ScheduleWorkflow
@@ -458,7 +464,7 @@ func UpdateCluster(ctx *handler.Context, id string, args *K8SCluster) (*commonmo
 		cluster.AdvancedConfig.ProjectNames = GetProjectNames(id, ctx.Logger)
 	}
 
-	cluster, err = s.UpdateCluster(id, cluster, ctx.Logger)
+	cluster, err = s.UpdateClusterWithCredential(id, cluster, previous, ctx.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update cluster %q: %s", id, err)
 	}

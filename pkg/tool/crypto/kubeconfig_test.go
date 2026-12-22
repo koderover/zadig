@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	fsutil "github.com/koderover/zadig/v2/pkg/util/fs"
@@ -12,6 +13,9 @@ import (
 )
 
 func TestKubeConfigEncryption(t *testing.T) {
+	old := kubeConfigCipher
+	t.Cleanup(func() { kubeConfigCipher = old })
+	kubeConfigCipher = sync.OnceValues(loadKubeConfigCipher)
 	root := t.TempDir()
 	fsutil.Chroot(root)
 	t.Cleanup(func() { fsutil.Chroot("/") })
@@ -27,6 +31,7 @@ func TestKubeConfigEncryption(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte(base64.StdEncoding.EncodeToString([]byte(strings.Repeat(b, 32)))+"\n"), 0600))
 	}
 	write("a")
+	kubeConfigCipher = sync.OnceValues(loadKubeConfigCipher)
 	sealed, err := SealKubeConfig("a", plain)
 	require.NoError(t, err)
 	require.NotContains(t, sealed, plain)
@@ -48,6 +53,10 @@ func TestKubeConfigEncryption(t *testing.T) {
 		require.Error(t, err)
 	}
 	write("b")
+	got, err := OpenKubeConfig("a", sealed)
+	require.NoError(t, err)
+	require.Equal(t, plain, got)
+	kubeConfigCipher = sync.OnceValues(loadKubeConfigCipher)
 	_, err = OpenKubeConfig("a", sealed)
 	require.Error(t, err)
 }
