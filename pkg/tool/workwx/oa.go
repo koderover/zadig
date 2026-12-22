@@ -18,9 +18,25 @@ package workwx
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/koderover/zadig/v2/pkg/tool/httpclient"
 )
+
+func BuildApprovalSummary(lines ...string) []*ApprovalSummary {
+	const maxLineLength = 20
+	var summaries []*ApprovalSummary
+	for _, line := range lines {
+		text := strings.Join(strings.Fields(line), " ")
+		if chars := []rune(text); len(chars) > maxLineLength {
+			text = string(chars[:maxLineLength-1]) + "…"
+		}
+		summaries = append(summaries, &ApprovalSummary{
+			SummaryInfo: []*GeneralText{{Text: text, Lang: LanguageCN}},
+		})
+	}
+	return summaries
+}
 
 type createApprovalTemplateReq struct {
 	TemplateName    []*GeneralText           `json:"template_name"`
@@ -72,6 +88,18 @@ func (c *Client) CreateApprovalInstance(templateID, applicant string, useTemplat
 
 	if len(summary) > 3 {
 		return "", fmt.Errorf("maximum summary length supported is 3")
+	}
+
+	hasApprover := false
+	for _, node := range approveNodes {
+		if node.Type == ApprovalTypeCC {
+			node.ApvRel = 0
+		} else if node.Type == ApprovalTypeApprove {
+			hasApprover = true
+		}
+	}
+	if len(approveNodes) > 0 && !hasApprover {
+		return "", fmt.Errorf("workwx approval requires at least one approver")
 	}
 
 	url := fmt.Sprintf("%s/%s", c.Host, createApprovalInstanceAPI)

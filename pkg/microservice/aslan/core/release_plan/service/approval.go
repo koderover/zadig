@@ -34,6 +34,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/setting"
 	util2 "github.com/koderover/zadig/v2/pkg/util"
 	"github.com/pkg/errors"
+	"github.com/samber/lo"
 
 	configbase "github.com/koderover/zadig/v2/pkg/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
@@ -211,7 +212,11 @@ func updateWorkWXApproval(ctx context.Context, approvalInfo *models.Approval) er
 		return fmt.Errorf("updateWorkWXApproval: failed to handle workwx approval event, error: %s", err)
 	}
 
-	approvalInfo.WorkWXApproval.ApprovalNodeDetails = userApprovalResult.ProcessList.NodeList
+	if userApprovalResult.ProcessList != nil {
+		approval.ApprovalNodeDetails = lo.Filter(userApprovalResult.ProcessList.NodeList, func(node *workwx.ApprovalNode, _ int) bool {
+			return node != nil && node.Type != workwx.ApprovalTypeCC
+		})
+	}
 	switch userApprovalResult.Status {
 	case workwx.ApprovalStatusApproved:
 		approvalInfo.Status = config.StatusPassed

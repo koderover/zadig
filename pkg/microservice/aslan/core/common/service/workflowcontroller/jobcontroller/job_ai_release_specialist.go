@@ -2094,7 +2094,7 @@ func getApprovalDecision(spec *commonmodels.JobTaskApprovalSpec) string {
 		if spec.WorkWXApproval != nil {
 			decisions := make([]string, 0, len(spec.WorkWXApproval.ApprovalNodeDetails))
 			for _, node := range spec.WorkWXApproval.ApprovalNodeDetails {
-				if node == nil {
+				if node == nil || node.Type == workwx.ApprovalTypeCC {
 					continue
 				}
 				switch node.Status {
@@ -2193,7 +2193,7 @@ func getApprovalApprovers(spec *commonmodels.JobTaskApprovalSpec) []string {
 	case config.WorkWXApproval:
 		if spec.WorkWXApproval != nil {
 			for _, node := range spec.WorkWXApproval.ApprovalNodes {
-				if node == nil {
+				if node == nil || node.Type == workwx.ApprovalTypeCC {
 					continue
 				}
 				for _, user := range node.Users {

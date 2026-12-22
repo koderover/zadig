@@ -17,6 +17,7 @@
 package jobcontroller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -685,6 +686,28 @@ func waitForDingTalkApprove(ctx context.Context, spec *commonmodels.JobTaskAppro
 	}
 }
 
+func workWXWorkflowSummary(task *commonmodels.WorkflowTask) []*workwx.ApprovalSummary {
+	var services []string
+	for _, stage := range task.Stages {
+		if stage == nil || stage.Status == config.StatusSkipped {
+			continue
+		}
+		for _, job := range stage.Jobs {
+			if job == nil || job.Status == config.StatusSkipped || job.JobInfo == nil {
+				continue
+			}
+			var info commonmodels.TaskJobInfo
+			if err := commonmodels.IToi(job.JobInfo, &info); err == nil && info.ServiceName != "" {
+				services = append(services, info.ServiceName)
+			}
+		}
+	}
+	return workwx.BuildApprovalSummary(
+		"项目名称："+cmp.Or(task.ProjectDisplayName, task.ProjectName),
+		"服务名称："+cmp.Or(strings.Join(uniqueSortedStrings(services), "、"), "-"),
+	)
+}
+
 func waitForWorkWXApprove(ctx context.Context, spec *commonmodels.JobTaskApprovalSpec, workflowCtx *commonmodels.WorkflowTaskCtx, jobDisplayName string, ack func()) (config.Status, error) {
 	log.Infof("waitForWorkWXApprove start...")
 	approval := spec.WorkWXApproval
@@ -775,7 +798,7 @@ func waitForWorkWXApprove(ctx context.Context, spec *commonmodels.JobTaskApprova
 		false,
 		applydata,
 		approval.ApprovalNodes,
-		make([]*workwx.ApprovalSummary, 0),
+		workWXWorkflowSummary(task),
 	)
 	if err != nil {
 		log.Errorf("waitForWorkWXApprove: create instance failed: %v", err)
