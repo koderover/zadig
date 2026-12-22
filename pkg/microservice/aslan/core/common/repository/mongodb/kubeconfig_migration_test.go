@@ -63,6 +63,32 @@ func TestKubeConfigMigration(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, plain, got)
 	})
+	mt.Run("another replica wins repeated races without restarting migration", func(mt *mtest.T) {
+		ns := mt.DB.Name() + "." + mt.Coll.Name()
+		var records []bson.D
+		for range 4 {
+			records = append(records, bson.D{{Key: "_id", Value: primitive.NewObjectID()}, {Key: "kube_config", Value: plain}})
+		}
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, ns, mtest.FirstBatch, records...))
+		for _, record := range records {
+			winner, err := crypto.SealKubeConfig(record[0].Value.(primitive.ObjectID).Hex(), plain)
+			require.NoError(t, err)
+			mt.AddMockResponses(mtest.CreateSuccessResponse(bson.E{Key: "n", Value: int32(0)}), mtest.CreateCursorResponse(0, ns, mtest.FirstBatch, bson.D{record[0], {Key: "kube_config", Value: winner}}))
+		}
+		require.NoError(t, (&K8SClusterColl{Collection: mt.Coll}).EncryptKubeConfigs(mt.Context()))
+		require.False(t, kubeConfigWritesBlocked.Load())
+		events := mt.GetAllStartedEvents()
+		require.Len(t, events, 9)
+		for i, record := range records {
+			require.Equal(t, record[0].Value, events[2*i+2].Command.Lookup("filter", "_id").ObjectID())
+		}
+	})
+	mt.Run("cannot authenticate concurrent write", func(mt *mtest.T) {
+		ns := mt.DB.Name() + "." + mt.Coll.Name()
+		mt.AddMockResponses(mtest.CreateCursorResponse(0, ns, mtest.FirstBatch, row), mtest.CreateSuccessResponse(bson.E{Key: "n", Value: int32(0)}), mtest.CreateCursorResponse(0, ns, mtest.FirstBatch, bson.D{row[0], {Key: "kube_config", Value: "ENC(bad)"}}))
+		require.Error(t, (&K8SClusterColl{Collection: mt.Coll}).EncryptKubeConfigs(mt.Context()))
+		require.True(t, kubeConfigWritesBlocked.Load())
+	})
 	mt.Run("metadata update cannot overwrite newer credentials", func(mt *mtest.T) {
 		c := &models.K8SCluster{ID: id, KubeConfig: "stale"}
 		mt.AddMockResponses(mtest.CreateSuccessResponse(bson.E{Key: "value", Value: bson.M{"kube_config": "new"}}))

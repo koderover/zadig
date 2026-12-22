@@ -438,8 +438,8 @@ func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
 	if err := crypto.CheckKubeConfigKey(); err != nil {
 		return err
 	}
-	// Use the same first CAS candidate on every replica. A lost race forces
-	// a fresh scan and authentication of the winning ciphertext.
+	// Start with the same record so replicas authenticate the first winning
+	// write before migrating any subsequent plaintext.
 	opts := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetProjection(bson.M{"kube_config": 1})
 	cur, err := c.Collection.Find(ctx, bson.M{"kube_config": bson.M{"$type": "string", "$ne": ""}}, opts)
 	if err != nil {
@@ -449,10 +449,12 @@ func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
 	if err := cur.All(ctx, &rows); err != nil {
 		return err
 	}
+	pending := rows[:0]
 	var invalid []string
 	verified := false
 	for _, row := range rows {
 		if !strings.HasPrefix(row.Value, "ENC(") {
+			pending = append(pending, row)
 			continue
 		}
 		if _, err := crypto.OpenKubeConfig(row.ID.Hex(), row.Value); err != nil {
@@ -466,10 +468,7 @@ func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
 		kubeConfigWritesBlocked.Store(!verified)
 		return fmt.Errorf("invalid kubeconfigs %v (key verified: %t)", invalid, verified)
 	}
-	for _, row := range rows {
-		if strings.HasPrefix(row.Value, "ENC(") {
-			continue
-		}
+	for _, row := range pending {
 		sealed, err := crypto.SealKubeConfig(row.ID.Hex(), row.Value)
 		if err != nil {
 			return err
@@ -478,8 +477,23 @@ func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to migrate kubeconfig for cluster %s", row.ID.Hex())
 		}
-		if result.MatchedCount == 0 {
+		if result.MatchedCount != 0 {
+			continue
+		}
+		// Another replica may have already migrated this record.
+		var current credentialRecord
+		err = c.FindOne(ctx, bson.M{"_id": row.ID}, options.FindOne().SetProjection(opts.Projection)).Decode(&current)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(current.Value, "ENC(") {
 			return errors.New("cluster changed during migration; retry verification")
+		}
+		if _, err := crypto.OpenKubeConfig(row.ID.Hex(), current.Value); err != nil {
+			return fmt.Errorf("cluster %s: %w", row.ID.Hex(), err)
 		}
 	}
 	kubeConfigWritesBlocked.Store(false)
