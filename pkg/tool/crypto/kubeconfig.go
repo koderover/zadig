@@ -18,6 +18,12 @@ const kubeConfigPrefix = "ENC(kubeconfig:v1:"
 // Pin one key per process. Rotation requires an explicit migration and restart.
 var kubeConfigCipher = sync.OnceValues(loadKubeConfigCipher)
 
+// CheckKubeConfigKey loads the process key even when there are no records yet.
+func CheckKubeConfigKey() error {
+	_, err := kubeConfigCipher()
+	return err
+}
+
 func loadKubeConfigCipher() (cipher.AEAD, error) {
 	data, err := fs.ReadFile(fsutil.Root(), kubeConfigKeyFile)
 	if err != nil {
