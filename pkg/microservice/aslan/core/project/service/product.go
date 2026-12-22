@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -46,6 +47,7 @@ import (
 	templaterepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/template"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/collaboration"
+	fsservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/fs"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/kube"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/render"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/repository"
@@ -1110,6 +1112,11 @@ func UpdateCustomMatchRules(productName, userName, requestID string, matchRules 
 // reparse values.yaml for each service
 func reParseServices(userName, requestID string, serviceList []*commonmodels.Service, matchRules []*template.ImageSearchingRule, production bool) error {
 	updatedServiceTmpls := make([]*commonmodels.Service, 0)
+	createdServiceCount := 0
+	serviceType := setting.HelmDeployType
+	if production {
+		serviceType = ""
+	}
 
 	var err error
 	var projectName string
@@ -1138,7 +1145,22 @@ func reParseServices(userName, requestID string, serviceList []*commonmodels.Ser
 
 		serviceTmpl.CreateBy = userName
 
-		// TODO optimize me: use common function to generate nex service revision
+		var chartDir string
+		chartDir, err = os.MkdirTemp("", "zadig-reparse-chart-")
+		if err != nil {
+			break
+		}
+		defer os.RemoveAll(chartDir)
+
+		// Image rules change metadata, not Chart contents. Read the exact source
+		// revision instead of latest, which may already contain another Chart.
+		sourceName := config.ServiceNameWithRevision(serviceTmpl.ServiceName, serviceTmpl.Revision)
+		s3Base := config.ObjectStorageServicePath(serviceTmpl.ProductName, serviceTmpl.ServiceName, production)
+		if err = fsservice.DownloadAndExtractFilesFromS3(sourceName, chartDir, s3Base, log.SugaredLogger()); err != nil {
+			err = fmt.Errorf("failed to load chart for service %s/%s: %w", serviceTmpl.ProductName, sourceName, err)
+			break
+		}
+
 		rev, errRevision := commonutil.GenerateServiceNextRevision(production, serviceTmpl.ServiceName, serviceTmpl.ProductName)
 		if errRevision != nil {
 			err = fmt.Errorf("get next helm service revision error: %v", errRevision)
@@ -1146,46 +1168,39 @@ func reParseServices(userName, requestID string, serviceList []*commonmodels.Ser
 		}
 		serviceTmpl.Revision = rev
 
-		if !production {
-			if err = commonrepo.NewServiceColl().Delete(serviceTmpl.ServiceName, setting.HelmDeployType, serviceTmpl.ProductName, setting.ProductStatusDeleting, serviceTmpl.Revision); err != nil {
-				log.Errorf("helmService.update delete %s error: %v", serviceTmpl.ServiceName, err)
-				break
-			}
-
-			if err = repository.Create(serviceTmpl, production); err != nil {
-				log.Errorf("helmService.update serviceName:%s error:%v", serviceTmpl.ServiceName, err)
-				err = e.ErrUpdateTemplate.AddDesc(err.Error())
-				break
-			}
-		} else {
-			if err = commonrepo.NewProductionServiceColl().Delete(serviceTmpl.ServiceName, "", serviceTmpl.ProductName, setting.ProductStatusDeleting, serviceTmpl.Revision); err != nil {
-				log.Errorf("helmService.update delete production service %s error: %v", serviceTmpl.ServiceName, err)
-				break
-			}
-
-			if err = repository.Create(serviceTmpl, production); err != nil {
-				log.Errorf("helmService.update production service, serviceName:%s error:%v", serviceTmpl.ServiceName, err)
-				err = e.ErrUpdateTemplate.AddDesc(err.Error())
-				break
-			}
+		if err = repository.Delete(serviceTmpl.ServiceName, serviceType, serviceTmpl.ProductName, setting.ProductStatusDeleting, rev, production); err != nil {
+			break
 		}
 
+		// Track this revision before uploading so a failed upload or insert also
+		// cleans up its archive. Never write the unversioned Chart archive here.
 		updatedServiceTmpls = append(updatedServiceTmpls, serviceTmpl)
+		archiveName := config.ServiceNameWithRevision(serviceTmpl.ServiceName, rev)
+		if err = fsservice.ArchiveAndUploadFilesToS3(os.DirFS(chartDir), []string{archiveName}, s3Base, log.SugaredLogger()); err != nil {
+			err = fmt.Errorf("failed to archive chart for service %s/%s: %w", serviceTmpl.ProductName, archiveName, err)
+			break
+		}
+
+		if err = repository.Create(serviceTmpl, production); err != nil {
+			err = e.ErrUpdateTemplate.AddDesc(err.Error())
+			break
+		}
+		createdServiceCount++
 	}
 
 	// roll back all template services if error occurs
 	if err != nil {
-		for _, serviceTmpl := range updatedServiceTmpls {
-			if !production {
-				if err = commonrepo.NewServiceColl().Delete(serviceTmpl.ServiceName, setting.HelmDeployType, serviceTmpl.ProductName, "", serviceTmpl.Revision); err != nil {
-					log.Errorf("helmService.update delete %s error: %v", serviceTmpl.ServiceName, err)
+		for i, serviceTmpl := range updatedServiceTmpls {
+			if i < createdServiceCount {
+				if rollbackErr := repository.Delete(serviceTmpl.ServiceName, serviceType, serviceTmpl.ProductName, "", serviceTmpl.Revision, production); rollbackErr != nil {
+					log.Errorf("helmService.update delete %s error: %v", serviceTmpl.ServiceName, rollbackErr)
 					continue
 				}
-			} else {
-				if err = commonrepo.NewProductionServiceColl().Delete(serviceTmpl.ServiceName, "", serviceTmpl.ProductName, "", serviceTmpl.Revision); err != nil {
-					log.Errorf("helmService.update delete %s error: %v", serviceTmpl.ServiceName, err)
-					continue
-				}
+			}
+			archiveName := config.ServiceNameWithRevision(serviceTmpl.ServiceName, serviceTmpl.Revision)
+			s3Base := config.ObjectStorageServicePath(serviceTmpl.ProductName, serviceTmpl.ServiceName, production)
+			if rollbackErr := fsservice.DeleteArchivedFileFromS3([]string{archiveName}, s3Base, log.SugaredLogger()); rollbackErr != nil {
+				log.Errorf("helmService.update delete chart %s error: %v", archiveName, rollbackErr)
 			}
 		}
 		return err
