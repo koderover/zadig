@@ -32,6 +32,7 @@ import (
 	userpermission "github.com/koderover/zadig/v2/pkg/microservice/user/core/service/permission"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
+	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 	"github.com/koderover/zadig/v2/pkg/types"
@@ -70,7 +71,32 @@ func ListClusters(c *gin.Context) {
 		}
 	}
 
-	ctx.Resp, ctx.RespErr = service.ListClusters(clusters, projectName, ctx.Logger)
+	resourceType := c.DefaultQuery("resourceType", "environment")
+	items, err := service.ListClusters(clusters, projectName, ctx.Logger)
+	if err != nil {
+		ctx.RespErr = err
+		return
+	}
+	// Only the cluster editor needs credentials. Project and workflow selectors
+	// share this endpoint and must not receive plaintext or stored ciphertext.
+	actions := ctx.Resources.SystemActions
+	canEdit := ctx.Resources.IsSystemAdmin || (actions != nil && actions.ClusterManagement != nil && actions.ClusterManagement.Edit)
+	ctx.Resp, ctx.RespErr = clusterListResponse(items, projectName == "" && resourceType == "environment" && canEdit)
+}
+
+func clusterListResponse(items []*service.K8SCluster, includeConfig bool) ([]*service.K8SCluster, error) {
+	for _, item := range items {
+		if !includeConfig || item.Type != setting.KubeConfigClusterType {
+			item.KubeConfig = ""
+			continue
+		}
+		plain, err := crypto.OpenKubeConfig(item.ID, item.KubeConfig)
+		if err != nil {
+			return nil, err
+		}
+		item.KubeConfig = plain
+	}
+	return items, nil
 }
 
 func GetCluster(c *gin.Context) {
