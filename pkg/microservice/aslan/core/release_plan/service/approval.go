@@ -463,16 +463,7 @@ func getApprovalMailTemplate(language string) string {
 }
 
 func workWXReleasePlanSummary(plan *models.ReleasePlan) []*workwx.ApprovalSummary {
-	window := "-"
-	if plan.StartTime != 0 && plan.EndTime != 0 {
-		start, end := time.Unix(plan.StartTime, 0), time.Unix(plan.EndTime, 0)
-		if start.Format(time.DateOnly) == end.Format(time.DateOnly) {
-			window = start.Format("01/02 1504") + "-" + end.Format("1504")
-		} else {
-			window = start.Format("01/02") + "-" + end.Format("01/02")
-		}
-	}
-	return workwx.BuildApprovalSummary("发布计划："+plan.Name, "发布窗口："+window)
+	return workwx.BuildApprovalSummary("发布计划："+plan.Name, "发布负责人："+plan.Manager)
 }
 
 func createWorkWXApproval(plan *models.ReleasePlan, phone, content, language string) error {
