@@ -105,10 +105,14 @@ func (a *buildStatDayAccumulator) addTask(taskP *commonmodels.WorkflowTask) {
 }
 
 func GetAllPipelineTask(log *zap.SugaredLogger) error {
-	lock := cache.NewRedisLockWithExpiry(initBuildStatLockKey, 30*time.Minute)
+	lock := cache.NewRedisTryLock(initBuildStatLockKey, 30*time.Minute)
 	if err := lock.TryLock(); err != nil {
-		log.Infof("initBuildStat is already running, skip duplicate trigger")
-		return nil
+		if cache.IsLockTaken(err) {
+			log.Infof("initBuildStat is already running, skip duplicate trigger")
+			return nil
+		}
+		log.Errorf("failed to acquire initBuildStat lock: %v", err)
+		return fmt.Errorf("failed to acquire initBuildStat lock: %w", err)
 	}
 	defer lock.Unlock()
 

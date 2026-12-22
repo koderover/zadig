@@ -22,17 +22,22 @@ import (
 	"sort"
 	"time"
 
-	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
 	"go.uber.org/zap"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/tool/cache"
+	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
 	"github.com/koderover/zadig/v2/pkg/tool/kube/getter"
 	"github.com/koderover/zadig/v2/pkg/tool/kube/updater"
 )
@@ -44,9 +49,13 @@ const (
 )
 
 func CleanJobCronJob(log *zap.SugaredLogger) {
-	lock := cache.NewRedisLockWithExpiry(cleanJobCronLockKey, 30*time.Minute)
+	lock := cache.NewRedisTryLock(cleanJobCronLockKey, 30*time.Minute)
 	if err := lock.TryLock(); err != nil {
-		log.Infof("clean job cron is already running, skip duplicate trigger")
+		if cache.IsLockTaken(err) {
+			log.Infof("clean job cron is already running, skip duplicate trigger")
+			return
+		}
+		log.Errorf("failed to acquire clean job cron lock: %v", err)
 		return
 	}
 	defer lock.Unlock()
@@ -64,22 +73,19 @@ func CleanJobCronJob(log *zap.SugaredLogger) {
 		return
 	}
 
-	workflowSelector := labels.Set{"p-type": "workflow"}.AsSelector()
-	singleSelector := labels.Set{"p-type": "single"}.AsSelector()
-	testSelector := labels.Set{"p-type": "test"}.AsSelector()
-	artifactSelector := labels.Set{"p-type": "artifact"}.AsSelector()
-	cleanJob(config.Namespace(), workflowSelector, "", apiReader, log)
-	cleanJob(config.Namespace(), singleSelector, "", apiReader, log)
-	cleanJob(config.Namespace(), testSelector, "", apiReader, log)
-	cleanJob(config.Namespace(), artifactSelector, "", apiReader, log)
+	cleanExpiredResources(config.Namespace(), batchv1.SchemeGroupVersion.WithKind("Job"), 24*time.Hour, time.Minute, apiReader, kubeClient, log)
 	cleanServiceJob("", kubeClient, log)
 	log.Infof("finnish clean job...")
 }
 
 func CleanConfigmapCronJob(log *zap.SugaredLogger) {
-	lock := cache.NewRedisLockWithExpiry(cleanConfigmapCronLockKey, 30*time.Minute)
+	lock := cache.NewRedisTryLock(cleanConfigmapCronLockKey, 30*time.Minute)
 	if err := lock.TryLock(); err != nil {
-		log.Infof("clean configmap cron is already running, skip duplicate trigger")
+		if cache.IsLockTaken(err) {
+			log.Infof("clean configmap cron is already running, skip duplicate trigger")
+			return
+		}
+		log.Errorf("failed to acquire clean configmap cron lock: %v", err)
 		return
 	}
 	defer lock.Unlock()
@@ -97,90 +103,98 @@ func CleanConfigmapCronJob(log *zap.SugaredLogger) {
 		return
 	}
 
-	workflowSelector := labels.Set{"p-type": "workflow"}.AsSelector()
-	singleSelector := labels.Set{"p-type": "single"}.AsSelector()
-	testSelector := labels.Set{"p-type": "test"}.AsSelector()
-	artifactSelector := labels.Set{"p-type": "artifact"}.AsSelector()
-	cleanConfigmap(config.Namespace(), "", workflowSelector, apiReader, kubeClient, log)
-	cleanConfigmap(config.Namespace(), "", singleSelector, apiReader, kubeClient, log)
-	cleanConfigmap(config.Namespace(), "", testSelector, apiReader, kubeClient, log)
-	cleanConfigmap(config.Namespace(), "", artifactSelector, apiReader, kubeClient, log)
+	cleanExpiredResources(config.Namespace(), corev1.SchemeGroupVersion.WithKind("ConfigMap"), 7*24*time.Hour, 20*time.Second, apiReader, kubeClient, log)
 	cleanServiceConfigmap("", kubeClient, log)
 	log.Infof("finnish clean configmap...")
 }
 
-func cleanJob(namespace string, selector labels.Selector, clusterID string, apiReader client.Reader, log *zap.SugaredLogger) {
-	cutoff := time.Now().Unix() - 60*60*24
-	continueToken := ""
-	for {
-		jobList := &batchv1.JobList{}
-		opts := []client.ListOption{
-			client.InNamespace(namespace),
-			client.MatchingLabelsSelector{Selector: selector},
-			client.Limit(cronCleanListPageSize),
+type expiredResource struct {
+	name string
+	uid  types.UID
+}
+
+func cleanExpiredResources(namespace string, gvk schema.GroupVersionKind, retention, deleteTimeout time.Duration, apiReader client.Reader, cl client.Client, log *zap.SugaredLogger) {
+	ctx := context.Background()
+	cutoff := time.Now().Add(-retention).Unix()
+	for _, pType := range []string{"workflow", "single", "test", "artifact"} {
+		// Finish paging before waiting for deletions so the continue token stays valid.
+		resources, err := listExpiredResources(ctx, apiReader, namespace, gvk, pType, cutoff)
+		if apierrors.IsResourceExpired(err) {
+			log.Warnf("[%s] %s list expired for p-type=%s, restarting once", namespace, gvk.Kind, pType)
+			resources, err = listExpiredResources(ctx, apiReader, namespace, gvk, pType, cutoff)
 		}
-		if continueToken != "" {
-			opts = append(opts, client.Continue(continueToken))
+		if err != nil {
+			log.Errorf("[%s] failed to list %s for p-type=%s: %v", namespace, gvk.Kind, pType, err)
+			continue
 		}
-		if err := apiReader.List(context.TODO(), jobList, opts...); err != nil {
-			log.Infof("[%s]list jobs error: %v", namespace, err)
-			return
-		}
-		for i := range jobList.Items {
-			job := &jobList.Items[i]
-			if job.CreationTimestamp.Unix() < cutoff {
-				name := job.Name
-				log.Infof("[%s][%s]deleting job", namespace, name)
-				err := ensureDeleteJob(namespace, name, clusterID, log)
-				if err != nil {
-					log.Infof("[%s][%s]delete job error: %v", namespace, name, err)
-				} else {
-					log.Infof("[%s][%s]deleted job", namespace, name)
-				}
+
+		for _, resource := range resources {
+			obj := &metav1.PartialObjectMetadata{}
+			obj.SetGroupVersionKind(gvk)
+			obj.Namespace, obj.Name = namespace, resource.name
+			err := cl.Delete(ctx, obj, client.Preconditions{UID: &resource.uid}, client.PropagationPolicy(metav1.DeletePropagationForeground))
+			if apierrors.IsNotFound(err) {
+				continue
 			}
-		}
-		continueToken = jobList.Continue
-		if continueToken == "" {
-			break
+			if apierrors.IsConflict(err) {
+				log.Debugf("[%s][%s] skip deleting %s due to conflict: %v", namespace, resource.name, gvk.Kind, err)
+				continue
+			}
+			if err != nil {
+				log.Errorf("[%s][%s] delete %s error: %v", namespace, resource.name, gvk.Kind, err)
+				continue
+			}
+
+			key := client.ObjectKeyFromObject(obj)
+			var lastGetErr error
+			err = wait.PollUntilContextTimeout(ctx, time.Second, deleteTimeout, true, func(ctx context.Context) (bool, error) {
+				err := apiReader.Get(ctx, key, obj)
+				if apierrors.IsNotFound(err) {
+					return true, nil
+				}
+				if err != nil {
+					if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+						return false, err
+					}
+					lastGetErr = err
+					return false, nil
+				}
+				lastGetErr = nil
+				return obj.UID != resource.uid, nil
+			})
+			if err != nil {
+				if lastGetErr != nil {
+					log.Errorf("[%s][%s] wait for %s deletion failed: %v (last get error: %v)", namespace, resource.name, gvk.Kind, err, lastGetErr)
+				} else {
+					log.Errorf("[%s][%s] wait for %s deletion failed: %v", namespace, resource.name, gvk.Kind, err)
+				}
+				continue
+			}
+			log.Infof("[%s][%s] deleted %s", namespace, resource.name, gvk.Kind)
 		}
 	}
 }
 
-func cleanConfigmap(namespace, clusterID string, selector labels.Selector, apiReader client.Reader, cl client.Client, log *zap.SugaredLogger) {
-	cutoff := time.Now().Unix() - 60*60*24*7
-	continueToken := ""
+func listExpiredResources(ctx context.Context, apiReader client.Reader, namespace string, gvk schema.GroupVersionKind, pType string, cutoff int64) ([]expiredResource, error) {
+	var resources []expiredResource
+	var token string
 	for {
-		cmList := &corev1.ConfigMapList{}
-		opts := []client.ListOption{
-			client.InNamespace(namespace),
-			client.MatchingLabelsSelector{Selector: selector},
-			client.Limit(cronCleanListPageSize),
+		page := &metav1.PartialObjectMetadataList{}
+		page.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+		err := apiReader.List(ctx, page, client.InNamespace(namespace), client.MatchingLabels{"p-type": pType},
+			client.Limit(cronCleanListPageSize), client.Continue(token))
+		if err != nil {
+			return nil, err
 		}
-		if continueToken != "" {
-			opts = append(opts, client.Continue(continueToken))
-		}
-		if err := apiReader.List(context.TODO(), cmList, opts...); err != nil {
-			log.Infof("[%s]list configmaps error: %v", namespace, err)
-			return
-		}
-
-		for i := range cmList.Items {
-			configmap := &cmList.Items[i]
-			// configmap 保留七天
-			if configmap.CreationTimestamp.Unix() < cutoff {
-				name := configmap.Name
-				log.Infof("[%s][%s]deleting configmap", namespace, name)
-				err := ensureDeleteConfigmap(namespace, name, clusterID, cl, log)
-				if err != nil {
-					log.Infof("[%s][%s]delete configmap error: %v", namespace, name, err)
-				} else {
-					log.Infof("[%s][%s]delete configmap", namespace, name)
-				}
+		for i := range page.Items {
+			item := &page.Items[i]
+			if item.CreationTimestamp.Unix() < cutoff {
+				resources = append(resources, expiredResource{name: item.Name, uid: item.UID})
 			}
 		}
-		continueToken = cmList.Continue
-		if continueToken == "" {
-			break
+		token = page.Continue
+		if token == "" {
+			return resources, nil
 		}
 	}
 }

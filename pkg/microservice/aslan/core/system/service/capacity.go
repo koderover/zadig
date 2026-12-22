@@ -70,10 +70,14 @@ func GetCapacityStrategy(target commonmodels.CapacityTarget) (*commonmodels.Capa
 }
 
 func HandleSystemGC(dryRun bool) error {
-	lock := cache.NewRedisLockWithExpiry(systemCapacityGCLockKey, 60*time.Minute)
+	lock := cache.NewRedisTryLock(systemCapacityGCLockKey, 60*time.Minute)
 	if err := lock.TryLock(); err != nil {
-		log.Infof("system capacity GC is already running, skip duplicate trigger")
-		return nil
+		if cache.IsLockTaken(err) {
+			log.Infof("system capacity GC is already running, skip duplicate trigger")
+			return nil
+		}
+		log.Errorf("failed to acquire system capacity GC lock: %v", err)
+		return fmt.Errorf("failed to acquire system capacity GC lock: %w", err)
 	}
 	defer lock.Unlock()
 

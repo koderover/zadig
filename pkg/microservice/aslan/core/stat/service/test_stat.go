@@ -131,10 +131,14 @@ func (a *testStatDayAccumulator) addTask(taskP *commonmodels.WorkflowTask, fetch
 }
 
 func InitTestStat(log *zap.SugaredLogger) error {
-	lock := cache.NewRedisLockWithExpiry(initTestStatLockKey, 30*time.Minute)
+	lock := cache.NewRedisTryLock(initTestStatLockKey, 30*time.Minute)
 	if err := lock.TryLock(); err != nil {
-		log.Infof("initTestStat is already running, skip duplicate trigger")
-		return nil
+		if cache.IsLockTaken(err) {
+			log.Infof("initTestStat is already running, skip duplicate trigger")
+			return nil
+		}
+		log.Errorf("failed to acquire initTestStat lock: %v", err)
+		return fmt.Errorf("failed to acquire initTestStat lock: %w", err)
 	}
 	defer lock.Unlock()
 
