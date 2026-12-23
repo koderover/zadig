@@ -227,6 +227,25 @@ type CodeRepoScanning struct {
 	// Envs        []*commonmodels.KeyVal `json:"key_vals"`
 }
 
+func listScanningStatistics(projectName string, scannings []*commonmodels.Scanning) (map[string]ScanningStatistic, error) {
+	names := make([]string, 0, len(scannings))
+	for _, scanning := range scannings {
+		names = append(names, commonutil.GenScanningWorkflowName(scanning.ID.Hex()))
+	}
+	rows, err := commonrepo.NewworkflowTaskv4Coll().GetScanningTaskStatistics(projectName, names)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get scanning task statistics: %w", err)
+	}
+	stats := make(map[string]ScanningStatistic, len(rows))
+	for _, row := range rows {
+		stats[row.WorkflowName] = ScanningStatistic{
+			TimesRun:       row.TimesRun,
+			AverageRuntime: row.TotalRuntime / row.TimesRun,
+		}
+	}
+	return stats, nil
+}
+
 func ListCodeRepoScannings(ctx *internalhandler.Context, projectName string) ([]*ListCodeRepoScanningRespItem, int64, error) {
 	scanningList, _, err := commonrepo.NewScanningColl().List(&commonrepo.ScanningListOption{ProjectName: projectName}, 0, 0)
 	if err != nil {
@@ -239,28 +258,19 @@ func ListCodeRepoScannings(ctx *internalhandler.Context, projectName string) ([]
 	// scannings that have no repo configured, they are grouped into a single item at the end of the response
 	noRepoScannings := make([]*CodeRepoScanning, 0)
 
+	stats, err := listScanningStatistics(projectName, scanningList)
+	if err != nil {
+		return nil, 0, err
+	}
 	for _, scanning := range scanningList {
-		res, err := ListScanningTask(scanning.ID.Hex(), 0, 0, ctx.Logger)
-		if err != nil {
-			ctx.Logger.Errorf("failed to get scanning task statistics, error is: %s", err)
-			return nil, 0, err
-		}
-		var timesTaken int64
-		for _, scanTask := range res.ScanTasks {
-			timesTaken += scanTask.RunTime
-		}
-		var avgRuntime int64
-		if len(res.ScanTasks) > 0 {
-			avgRuntime = timesTaken / int64(len(res.ScanTasks))
-		}
-
+		stat := stats[commonutil.GenScanningWorkflowName(scanning.ID.Hex())]
 		item := &CodeRepoScanning{
 			ID:             scanning.ID.Hex(),
 			Name:           scanning.Name,
 			ScannerType:    string(scanning.ScannerType),
 			Description:    scanning.Description,
-			TimesRun:       res.TotalTasks,
-			AverageRuntime: avgRuntime,
+			TimesRun:       stat.TimesRun,
+			AverageRuntime: stat.AverageRuntime,
 			CreatedAt:      scanning.CreatedAt,
 			UpdatedAt:      scanning.GetUpdatedAt(),
 			UpdateBy:       scanning.UpdatedBy,
@@ -308,37 +318,23 @@ func ListScanningModule(projectName string, log *zap.SugaredLogger) ([]*ListScan
 		return nil, 0, err
 	}
 	resp := make([]*ListScanningRespItem, 0)
+	stats, err := listScanningStatistics(projectName, scanningList)
+	if err != nil {
+		return nil, 0, err
+	}
 	for _, scanning := range scanningList {
-		res, err := ListScanningTask(scanning.ID.Hex(), 0, 0, log)
-		if err != nil {
-			log.Errorf("failed to get scanning task statistics, error is: %s", err)
-			return nil, 0, err
-		}
-		var timesTaken int64
-		for _, scanTask := range res.ScanTasks {
-			timesTaken += scanTask.RunTime
-		}
-		var avgRuntime int64
-		if len(res.ScanTasks) > 0 {
-			avgRuntime = timesTaken / int64(len(res.ScanTasks))
-		} else {
-			avgRuntime = 0
-		}
-
+		stat := stats[commonutil.GenScanningWorkflowName(scanning.ID.Hex())]
 		item := &ListScanningRespItem{
 			ID:          scanning.ID.Hex(),
 			Name:        scanning.Name,
 			Description: scanning.Description,
 			Type:        scanning.ScannerType,
-			Statistics: &ScanningStatistic{
-				TimesRun:       res.TotalTasks,
-				AverageRuntime: avgRuntime,
-			},
-			Repos:     scanning.Repos,
-			CreatedAt: scanning.CreatedAt,
-			UpdatedAt: scanning.GetUpdatedAt(),
-			ClusterID: scanning.AdvancedSetting.ClusterID,
-			Envs:      scanning.Envs,
+			Statistics:  &stat,
+			Repos:       scanning.Repos,
+			CreatedAt:   scanning.CreatedAt,
+			UpdatedAt:   scanning.GetUpdatedAt(),
+			ClusterID:   scanning.AdvancedSetting.ClusterID,
+			Envs:        scanning.Envs,
 		}
 
 		if scanning.TemplateID != "" {

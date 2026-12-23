@@ -200,6 +200,77 @@ func (c *WorkflowTaskv4Coll) List(opt *ListWorkflowTaskV4Option) ([]*models.Work
 	return resp, count, nil
 }
 
+type ScanningTaskStats struct {
+	WorkflowName string `bson:"_id"`
+	TimesRun     int64  `bson:"times_run"`
+	TotalRuntime int64  `bson:"total_runtime"`
+}
+
+// singleArrayElement returns null unless the array contains exactly one element.
+func singleArrayElement(array string) bson.M {
+	size := bson.M{"$size": bson.M{"$ifNull": bson.A{array, bson.A{}}}}
+	return bson.M{"$cond": bson.A{
+		bson.M{"$eq": bson.A{size, 1}},
+		bson.M{"$arrayElemAt": bson.A{array, 0}},
+		nil,
+	}}
+}
+
+func scanningTaskRuntime() bson.M {
+	// Match ListScanningTask: only a sole job with a non-empty status overrides the task.
+	jobStatus := bson.M{"$ifNull": bson.A{"$job.status", ""}}
+	status := bson.M{"$cond": bson.A{bson.M{"$eq": bson.A{jobStatus, ""}}, "$status", "$job.status"}}
+	finished := bson.A{config.StatusPassed, config.StatusCancelled, config.StatusFailed}
+	return bson.M{"$cond": bson.A{bson.M{"$in": bson.A{status, finished}}, "$duration", 0}}
+}
+
+func (c *WorkflowTaskv4Coll) GetScanningTaskStatistics(projectName string, workflowNames []string) ([]ScanningTaskStats, error) {
+	if len(workflowNames) == 0 {
+		return nil, nil
+	}
+	match := bson.M{
+		"workflow_name": bson.M{"$in": workflowNames},
+		"is_archived":   false,
+		"is_deleted":    false,
+	}
+	if projectName != "" {
+		match["project_name"] = projectName
+	}
+
+	duration := bson.M{"$subtract": bson.A{
+		bson.M{"$ifNull": bson.A{"$end_time", 0}},
+		bson.M{"$ifNull": bson.A{"$start_time", 0}},
+	}}
+	// Select each array element before accessing its fields for DocumentDB compatibility.
+	pipeline := mongo.Pipeline{
+		{{"$match", match}},
+		{{"$project", bson.M{
+			"workflow_name": 1, "status": 1,
+			"duration": duration,
+			"stage":    singleArrayElement("$stages"),
+		}}},
+		{{"$project", bson.M{
+			"workflow_name": 1, "status": 1, "duration": 1,
+			"job": singleArrayElement("$stage.jobs"),
+		}}},
+		{{"$group", bson.M{
+			"_id":           "$workflow_name",
+			"times_run":     bson.M{"$sum": 1},
+			"total_runtime": bson.M{"$sum": scanningTaskRuntime()},
+		}}},
+	}
+	ctx := context.Background()
+	cursor, err := c.Aggregate(ctx, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	var stats []ScanningTaskStats
+	if err := cursor.All(ctx, &stats); err != nil {
+		return nil, err
+	}
+	return stats, nil
+}
+
 func (c *WorkflowTaskv4Coll) ListByNameAndIDs(opt *ListWorkflowTaskV4ByNameAndIDsOption) ([]*models.WorkflowTask, error) {
 	resp := make([]*models.WorkflowTask, 0)
 	query := bson.M{}
