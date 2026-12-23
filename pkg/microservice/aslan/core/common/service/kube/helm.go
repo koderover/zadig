@@ -28,6 +28,7 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/hashicorp/go-multierror"
+	pkgconfig "github.com/koderover/zadig/v2/pkg/config"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
 	mongotool "github.com/koderover/zadig/v2/pkg/tool/mongo"
@@ -91,6 +92,14 @@ type ReleaseInstallParam struct {
 type SkipUpgradeCRDsFunc func(render *templatemodels.ServiceRender) bool
 
 const defaultHelmDeployConcurrency = 5
+
+func helmDeployConcurrency() int {
+	concurrency := pkgconfig.HelmDeployConcurrency()
+	if concurrency <= 0 {
+		return defaultHelmDeployConcurrency
+	}
+	return concurrency
+}
 
 // SkipUpgradeCRDsForAll applies the same CRD upgrade decision to every service.
 func SkipUpgradeCRDsForAll(skip bool) SkipUpgradeCRDsFunc {
@@ -1007,13 +1016,14 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			installParamList = append(installParamList, param)
 
 		}
-		if len(installParamList) > 1 {
+		concurrency := helmDeployConcurrency()
+		if concurrency > 1 && len(installParamList) > 1 {
 			// Warm cluster capabilities once on the base client before cloning per-worker
 			// clients synchronously, so workers inherit Capabilities and never race on base.
 			if err := helmClient.WarmCapabilities(); err != nil {
 				log.Debugf("failed to warm helm capabilities for %s/%s: %v", productName, envName, err)
 			}
-			workerCount := defaultHelmDeployConcurrency
+			workerCount := concurrency
 			if workerCount > len(installParamList) {
 				workerCount = len(installParamList)
 			}
@@ -1023,10 +1033,10 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			}
 		}
 		groupStart := time.Now()
-		groupServiceErr := batchExecutorWithRetryConcurrentWorkers(3, defaultHelmDeployConcurrency, installParamList, handler, refreshCRDsIfChanged, log)
+		groupServiceErr := batchExecutorWithRetryConcurrentWorkers(3, concurrency, installParamList, handler, refreshCRDsIfChanged, log)
 		if len(installParamList) > 0 {
 			log.Infof("deploy helm group %d (%d services, concurrency=%d) in %s/%s finished in %s",
-				groupIndex, len(installParamList), defaultHelmDeployConcurrency, productName, envName, time.Since(groupStart))
+				groupIndex, len(installParamList), concurrency, productName, envName, time.Since(groupStart))
 		}
 		if groupServiceErr != nil {
 			errList = multierror.Append(errList, groupServiceErr...)

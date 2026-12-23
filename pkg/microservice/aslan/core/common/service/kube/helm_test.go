@@ -14,6 +14,7 @@ import (
 	"helm.sh/helm/v3/pkg/chartutil"
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	"github.com/koderover/zadig/v2/pkg/setting"
 	helmtool "github.com/koderover/zadig/v2/pkg/tool/helmclient"
 )
 
@@ -313,5 +314,29 @@ func TestBatchExecutorWithRetryConcurrentWorkers_BeforeRetryHook(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&beforeRetryCalls); got != 1 {
 		t.Fatalf("expected beforeRetry to be called exactly once before retry round, got %d", got)
+	}
+}
+
+func TestHelmDeployConcurrencyConfig(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want int
+	}{
+		{name: "default", env: "", want: defaultHelmDeployConcurrency},
+		{name: "configured", env: "8", want: 8},
+		{name: "serial override", env: "1", want: 1},
+		{name: "invalid", env: "abc", want: defaultHelmDeployConcurrency},
+		{name: "non-positive", env: "0", want: defaultHelmDeployConcurrency},
+		{name: "negative", env: "-3", want: defaultHelmDeployConcurrency},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(setting.ENVHelmDeployConcurrency, tt.env)
+			if got := helmDeployConcurrency(); got != tt.want {
+				t.Fatalf("helmDeployConcurrency() = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }

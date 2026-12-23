@@ -337,6 +337,10 @@ func KubeClientBurst() int {
 	return viper.GetInt(setting.ENVKubeClientBurst)
 }
 
+func HelmDeployConcurrency() int {
+	return viper.GetInt(setting.ENVHelmDeployConcurrency)
+}
+
 func KubeInformerIdleTimeoutMinutes() int {
 	return viper.GetInt(setting.ENVKubeInformerIdleTimeout)
 }
