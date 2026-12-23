@@ -19,8 +19,10 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -720,11 +722,16 @@ func buildRuntimeReferableVariables(workflow *commonmodels.WorkflowV4) []*common
 	return resp
 }
 
-func (w *Workflow) Validate(isExecution bool) error {
-	return w.ValidateWithWorkflowSettings(isExecution, nil)
-}
+type ValidationMode int
 
-func (w *Workflow) ValidateWithWorkflowSettings(isExecution bool, latestWorkflowSettings *commonmodels.WorkflowV4) error {
+const (
+	ValidateDefinition ValidationMode = iota
+	ValidateTaskInput
+	ValidateExecution
+)
+
+func (w *Workflow) Validate(mode ValidationMode, latestWorkflowSettings *commonmodels.WorkflowV4) error {
+	isExecution := mode == ValidateExecution
 	if w.Project == "" {
 		err := fmt.Errorf("project should not be empty")
 		return e.ErrLintWorkflow.AddErr(err)
@@ -759,6 +766,7 @@ func (w *Workflow) ValidateWithWorkflowSettings(isExecution bool, latestWorkflow
 			return e.ErrLintWorkflow.AddDesc("common workflow only support k8s and helm project")
 		}
 	}
+	jobByBuild := make(map[string]string)
 	stageNameMap := make(map[string]bool)
 	jobNameMap := make(map[string]string)
 
@@ -824,9 +832,31 @@ func (w *Workflow) ValidateWithWorkflowSettings(isExecution bool, latestWorkflow
 			if err := ctrl.Validate(isExecution); err != nil {
 				return e.ErrLintWorkflow.AddErr(err)
 			}
-			if spec, ok := ctrl.GetSpec().(*commonmodels.FreestyleJobSpec); isExecution && ok && spec.FreestyleJobType == config.VariableGroupFreeStyleJobType {
-				job.Spec = spec
+			switch spec := ctrl.GetSpec().(type) {
+			case *commonmodels.ZadigBuildJobSpec:
+				// ToTask checks the final targets after resolving upstream jobs.
+				if mode != ValidateDefinition {
+					continue
+				}
+				for _, build := range slices.Concat(spec.ServiceAndBuildsOptions, spec.ServiceAndBuilds) {
+					if build.BuildName != "" {
+						jobByBuild[build.BuildName] = job.Name
+					}
+				}
+			case *commonmodels.FreestyleJobSpec:
+				if isExecution && spec.FreestyleJobType == config.VariableGroupFreeStyleJobType {
+					job.Spec = spec
+				}
 			}
+		}
+	}
+	if len(jobByBuild) > 0 {
+		build, err := commonrepo.NewBuildColl().FindOutsideProject(slices.Collect(maps.Keys(jobByBuild)), w.Project)
+		if err != nil {
+			return e.ErrLintWorkflow.AddErr(err)
+		}
+		if build != nil {
+			return e.ErrLintWorkflow.AddErr(jobctrl.BuildProjectMismatchError(jobByBuild[build.Name], w.Project, build))
 		}
 	}
 	return nil

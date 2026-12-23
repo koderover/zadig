@@ -208,7 +208,7 @@ func prepareTemplateBoundWorkflowForUpdate(existing, input *commonmodels.Workflo
 		return err
 	}
 	workflowController := controller.CreateWorkflowController(rendered)
-	if err := workflowController.Validate(false); err != nil {
+	if err := workflowController.Validate(controller.ValidateDefinition, nil); err != nil {
 		return err
 	}
 	return nil

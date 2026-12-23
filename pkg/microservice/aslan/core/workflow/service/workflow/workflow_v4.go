@@ -100,7 +100,7 @@ func CreateWorkflowV4(user string, workflow *commonmodels.WorkflowV4, logger *za
 	}
 
 	workflowController := controller.CreateWorkflowController(workflow)
-	if err := workflowController.Validate(false); err != nil {
+	if err := workflowController.Validate(controller.ValidateDefinition, nil); err != nil {
 		return err
 	}
 	if err := runtimeJobController.PrepareAIReleaseSpecialistRulePlans(workflow, nil); err != nil {
@@ -282,7 +282,7 @@ func UpdateWorkflowV4(name, user string, inputWorkflow *commonmodels.WorkflowV4,
 	}
 
 	workflowController := controller.CreateWorkflowController(inputWorkflow)
-	if err := workflowController.Validate(false); err != nil {
+	if err := workflowController.Validate(controller.ValidateDefinition, nil); err != nil {
 		return err
 	}
 	if err := runtimeJobController.PrepareAIReleaseSpecialistRulePlans(inputWorkflow, workflow); err != nil {
@@ -362,7 +362,7 @@ func ValidateWorkflowControllerWithLatestRenderedWorkflow(workflowController *co
 	if err != nil {
 		return err
 	}
-	return workflowController.ValidateWithWorkflowSettings(true, latestWorkflowSettings)
+	return workflowController.Validate(controller.ValidateExecution, latestWorkflowSettings)
 }
 
 func prepareWorkflowTriggerArgWithLatestRenderedWorkflow(workflowArg *commonmodels.WorkflowV4, logger *zap.SugaredLogger) (*commonmodels.WorkflowV4, error) {
@@ -374,7 +374,7 @@ func prepareWorkflowTriggerArgWithLatestRenderedWorkflow(workflowArg *commonmode
 	if err := workflowController.UpdateWithWorkflowSettings(latestWorkflowSettings, nil); err != nil {
 		return nil, err
 	}
-	if err := workflowController.ValidateWithWorkflowSettings(true, latestWorkflowSettings); err != nil {
+	if err := workflowController.Validate(controller.ValidateExecution, latestWorkflowSettings); err != nil {
 		return nil, err
 	}
 	return workflowController.WorkflowV4, nil
@@ -1686,7 +1686,7 @@ func ensureWorkflowV4JobResp(job *commonmodels.Job, logger *zap.SugaredLogger, b
 
 func LintWorkflowV4(workflow *commonmodels.WorkflowV4, logger *zap.SugaredLogger) error {
 	workflowController := controller.CreateWorkflowController(workflow)
-	err := workflowController.Validate(false)
+	err := workflowController.Validate(controller.ValidateDefinition, nil)
 	if err != nil {
 		logger.Errorf(err.Error())
 		return err

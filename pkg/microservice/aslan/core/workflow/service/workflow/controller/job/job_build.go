@@ -111,10 +111,6 @@ func (j BuildJobController) Validate(isExecution bool) error {
 		optionMap[key] = build
 	}
 
-	if err := j.validateBuildProject(); err != nil {
-		return err
-	}
-
 	if isExecution {
 		latestJob, err := j.workflow.FindJob(j.name, j.jobType)
 		if err != nil {
@@ -147,33 +143,8 @@ func (j BuildJobController) Validate(isExecution bool) error {
 	return nil
 }
 
-// validateBuildProject rejects builds that belong to another project, e.g. from a workflow YAML copied across projects.
-// Workflow templates have no project and are skipped.
-func (j BuildJobController) validateBuildProject() error {
-	if j.workflow.Project == "" {
-		return nil
-	}
-
-	// check both options and selections, since ToTask builds with the selections
-	builds := make([]*commonmodels.ServiceAndBuild, 0, len(j.jobSpec.ServiceAndBuildsOptions)+len(j.jobSpec.ServiceAndBuilds))
-	builds = append(builds, j.jobSpec.ServiceAndBuildsOptions...)
-	builds = append(builds, j.jobSpec.ServiceAndBuilds...)
-
-	buildSvc := commonservice.NewBuildService()
-	for _, build := range builds {
-		if build.BuildName == "" {
-			continue
-		}
-		buildInfo, err := buildSvc.GetBuild(build.BuildName, build.ServiceName, build.ServiceModule)
-		if err != nil {
-			// a missing build is reported when the job is updated before execution
-			continue
-		}
-		if buildInfo.ProductName != j.workflow.Project {
-			return fmt.Errorf("job %s: build %s belongs to project %s, not project %s", j.name, build.BuildName, buildInfo.ProductName, j.workflow.Project)
-		}
-	}
-	return nil
+func BuildProjectMismatchError(jobName, project string, build *commonmodels.Build) error {
+	return fmt.Errorf("job %s: build %s belongs to project %s, not project %s", jobName, build.Name, build.ProductName, project)
 }
 
 func (j BuildJobController) Update(useUserInput bool, ticket *commonmodels.ApprovalTicket) error {
@@ -413,6 +384,9 @@ func (j BuildJobController) ToTask(taskID int64) ([]*commonmodels.JobTask, error
 		buildInfo, err := buildSvc.GetBuild(build.BuildName, build.ServiceName, build.ServiceModule)
 		if err != nil {
 			return nil, fmt.Errorf("find build: %s error: %v", build.BuildName, err)
+		}
+		if buildInfo.ProductName != j.workflow.Project {
+			return nil, BuildProjectMismatchError(j.name, j.workflow.Project, buildInfo)
 		}
 		if !needRegistry && buildInfo.PostBuild != nil && buildInfo.PostBuild.DockerBuild != nil {
 			return nil, fmt.Errorf("build %s/%s has docker build configured but no docker registry selected", build.ServiceName, build.ServiceModule)

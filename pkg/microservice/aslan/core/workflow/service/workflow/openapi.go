@@ -681,7 +681,7 @@ func OpenAPIUpdateWorkflowTemplateBinding(workflow *commonmodels.WorkflowV4, use
 	updated.TemplateBinding.InvalidPatches = nil
 	applyTemplateBindingInheritedFields(updated, rendered)
 
-	if err := controller.CreateWorkflowController(updated).Validate(false); err != nil {
+	if err := controller.CreateWorkflowController(updated).Validate(controller.ValidateDefinition, nil); err != nil {
 		return e.ErrUpsertWorkflow.AddErr(err)
 	}
 	if err := runtimeJobController.PrepareAIReleaseSpecialistRulePlans(updated, workflow); err != nil {

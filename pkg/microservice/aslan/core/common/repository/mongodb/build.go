@@ -120,6 +120,17 @@ func (c *BuildColl) Find(opt *BuildFindOption) (*models.Build, error) {
 	return resp, nil
 }
 
+func (c *BuildColl) FindOutsideProject(names []string, project string) (*models.Build, error) {
+	filter := bson.M{"name": bson.M{"$in": names}, "product_name": bson.M{"$ne": project}}
+	opts := options.FindOne().SetProjection(bson.M{"_id": 0, "name": 1, "product_name": 1})
+	build := new(models.Build)
+	err := c.FindOne(context.Background(), filter, opts).Decode(build)
+	if err == mongo.ErrNoDocuments {
+		return nil, nil
+	}
+	return build, err
+}
+
 func (c *BuildColl) List(opt *BuildListOption) ([]*models.Build, error) {
 	if opt == nil {
 		return nil, errors.New("nil ListOption")
