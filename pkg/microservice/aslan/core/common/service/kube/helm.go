@@ -21,12 +21,14 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
 	"github.com/hashicorp/go-multierror"
+	pkgconfig "github.com/koderover/zadig/v2/pkg/config"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/tool/clientmanager"
 	mongotool "github.com/koderover/zadig/v2/pkg/tool/mongo"
@@ -88,6 +90,16 @@ type ReleaseInstallParam struct {
 
 // SkipUpgradeCRDsFunc decides per service whether to skip upgrading CRDs; nil keeps upgrading CRDs.
 type SkipUpgradeCRDsFunc func(render *templatemodels.ServiceRender) bool
+
+const defaultHelmDeployConcurrency = 5
+
+func helmDeployConcurrency() int {
+	concurrency := pkgconfig.HelmDeployConcurrency()
+	if concurrency <= 0 {
+		return defaultHelmDeployConcurrency
+	}
+	return concurrency
+}
 
 // SkipUpgradeCRDsForAll applies the same CRD upgrade decision to every service.
 func SkipUpgradeCRDsForAll(skip bool) SkipUpgradeCRDsFunc {
@@ -866,25 +878,39 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 
 	templateProduct, err := templaterepo.NewProductColl().Find(productResp.ProductName)
 	if err != nil {
+		mongotool.AbortTransaction(session)
 		return fmt.Errorf("failed to find template project %s, error: %v", productResp.ProductName, err)
 	}
 
-	handler := func(param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) (err error) {
+	workerPool := newHelmWorkerClientPool(helmClient, nil)
+	refreshCRDsIfChanged := func() {
+		if helmClient == nil || !helmClient.ConsumeCRDsChanged() {
+			return
+		}
+		if err := helmClient.RefreshCapabilities(); err != nil {
+			log.Warnf("failed to refresh helm discovery/capabilities after CRD change in %s/%s: %v", productName, envName, err)
+		}
+		workerPool.syncCapabilitiesFromBase()
+	}
+
+	var (
+		sessionMu      sync.Mutex
+		postDeployMu   sync.Mutex
+		postDeployErrs []error
+	)
+
+	handler := func(workerID int, param *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) (retErr error) {
 		start := time.Now()
+		deploySucceeded := false
 		defer func() {
 			cost := time.Since(start).Seconds()
 			log.Debugf("deploy helm service: %s, cost: %v", param.ServiceObj.ServiceName, cost)
 
-			if param.ProdService != nil {
-				if err != nil {
-					param.ProdService.Error = err.Error()
-				} else {
-					err = commonutil.CreateEnvServiceVersion(productResp, param.ProdService, user, config.EnvOperationDefault, "", "", session, log)
-					if err != nil {
-						log.Errorf("failed to create service version, err: %v", err)
-					}
-
-					param.ProdService.Error = ""
+			if param.ProdService != nil && !deploySucceeded {
+				if retErr != nil {
+					param.ProdService.Error = retErr.Error()
+				} else if param.ProdService.Error == "" {
+					param.ProdService.Error = "helm deploy aborted unexpectedly"
 				}
 			}
 		}()
@@ -909,12 +935,31 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			}
 		}
 
-		errInstall := InstallOrUpgradeHelmChartWithValues(param, isRetry, helmClient)
-		if errInstall != nil {
+		workerClient := workerPool.client(workerID)
+		if errInstall := InstallOrUpgradeHelmChartWithValues(param, isRetry, workerClient); errInstall != nil {
 			log.Errorf("failed to upgrade service: %s, namespace: %s, isRetry: %v, err: %s", param.ServiceObj.ServiceName, productResp.Namespace, isRetry, errInstall)
-			err = fmt.Errorf("failed to upgrade service %s, err: %s", param.ServiceObj.ServiceName, errInstall)
+			return fmt.Errorf("failed to upgrade service %s, err: %s", param.ServiceObj.ServiceName, errInstall)
 		}
-		return
+
+		deploySucceeded = true
+		if param.ProdService != nil {
+			param.ProdService.Error = ""
+			// Persist service version independently so DB errors do not trigger
+			// redundant Helm upgrades via the deploy retry loop; serialize access to
+			// the shared MongoDB session across concurrent workers.
+			errVer := createEnvServiceVersionWithRetry(func() error {
+				sessionMu.Lock()
+				defer sessionMu.Unlock()
+				return commonutil.CreateEnvServiceVersion(productResp, param.ProdService, user, config.EnvOperationDefault, "", "", session, log)
+			}, 2, 200*time.Millisecond)
+			if errVer != nil {
+				log.Errorf("failed to create service version for %s after helm upgrade succeeded, err: %v", param.ServiceObj.ServiceName, errVer)
+				postDeployMu.Lock()
+				postDeployErrs = append(postDeployErrs, fmt.Errorf("failed to create service version for %s, err: %w", param.ServiceObj.ServiceName, errVer))
+				postDeployMu.Unlock()
+			}
+		}
+		return nil
 	}
 
 	productResp.LintServices()
@@ -971,16 +1016,47 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 			installParamList = append(installParamList, param)
 
 		}
-		groupServiceErr := BatchExecutorWithRetry(3, time.Millisecond*500, installParamList, handler, log)
+		concurrency := helmDeployConcurrency()
+		if concurrency > 1 && len(installParamList) > 1 {
+			// Warm cluster capabilities once on the base client before cloning per-worker
+			// clients synchronously, so workers inherit Capabilities and never race on base.
+			if err := helmClient.WarmCapabilities(); err != nil {
+				log.Debugf("failed to warm helm capabilities for %s/%s: %v", productName, envName, err)
+			}
+			workerCount := concurrency
+			if workerCount > len(installParamList) {
+				workerCount = len(installParamList)
+			}
+			if err := workerPool.ensureWorkers(workerCount); err != nil {
+				mongotool.AbortTransaction(session)
+				return fmt.Errorf("failed to prepare concurrent helm clients: %w", err)
+			}
+		}
+		groupStart := time.Now()
+		groupServiceErr := batchExecutorWithRetryConcurrentWorkers(3, concurrency, installParamList, handler, refreshCRDsIfChanged, log)
+		if len(installParamList) > 0 {
+			log.Infof("deploy helm group %d (%d services, concurrency=%d) in %s/%s finished in %s",
+				groupIndex, len(installParamList), concurrency, productName, envName, time.Since(groupStart))
+		}
 		if groupServiceErr != nil {
 			errList = multierror.Append(errList, groupServiceErr...)
 		}
+		postDeployMu.Lock()
+		if len(postDeployErrs) > 0 {
+			errList = multierror.Append(errList, postDeployErrs...)
+			postDeployErrs = nil
+		}
+		postDeployMu.Unlock()
 
 		err := helmservice.MergeServicesInEnv(productName, envName, groupIndex, groupServices, handledServices, productResp.Production, user)
 		if err != nil {
 			log.Errorf("failed to UpdateHelmProductServices %s/%s, error: %v", productName, envName, err)
 			mongotool.AbortTransaction(session)
 			return err
+		}
+
+		if groupIndex < len(productResp.Services)-1 {
+			refreshCRDsIfChanged()
 		}
 	}
 	err = mongotool.CommitTransaction(session)
@@ -1057,6 +1133,176 @@ func BuildInstallParam(defaultValues string, productInfo *commonmodels.Product, 
 	ret.MergedValues = finalValues
 	ret.Production = productInfo.Production
 	return ret, nil
+}
+
+type workerExecutorHandler func(workerID int, data *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error
+
+type helmWorkerClientPool struct {
+	clients []*helmtool.HelmClient
+	cloneFn func(*helmtool.HelmClient) (*helmtool.HelmClient, error)
+}
+
+func newHelmWorkerClientPool(base *helmtool.HelmClient, cloneFn func(*helmtool.HelmClient) (*helmtool.HelmClient, error)) *helmWorkerClientPool {
+	if cloneFn == nil {
+		cloneFn = func(c *helmtool.HelmClient) (*helmtool.HelmClient, error) {
+			return c.CloneWithSharedDiscovery()
+		}
+	}
+	return &helmWorkerClientPool{
+		clients: []*helmtool.HelmClient{base},
+		cloneFn: cloneFn,
+	}
+}
+
+// ensureWorkers pre-allocates one HelmClient per worker goroutine synchronously
+// (reusing the base client for worker 0) so concurrent workers never share an
+// ActionConfig or race on lazy initialization.
+func (p *helmWorkerClientPool) ensureWorkers(workerCount int) error {
+	for len(p.clients) < workerCount {
+		cloned, err := p.cloneFn(p.clients[0])
+		if err != nil {
+			return fmt.Errorf("failed to clone helm client for worker %d: %w", len(p.clients), err)
+		}
+		p.clients = append(p.clients, cloned)
+	}
+	return nil
+}
+
+func (p *helmWorkerClientPool) client(workerID int) *helmtool.HelmClient {
+	if workerID < 0 || workerID >= len(p.clients) {
+		return p.clients[0]
+	}
+	return p.clients[workerID]
+}
+
+// syncCapabilitiesFromBase copies the refreshed Capabilities (or nil if refresh
+// failed) from worker 0 to all cloned workers between service groups.
+func (p *helmWorkerClientPool) syncCapabilitiesFromBase() {
+	if len(p.clients) <= 1 || p.clients[0] == nil || p.clients[0].HelmClient == nil || p.clients[0].ActionConfig == nil {
+		return
+	}
+	baseCaps := p.clients[0].ActionConfig.Capabilities
+	for _, c := range p.clients[1:] {
+		if c == nil || c.HelmClient == nil || c.ActionConfig == nil {
+			continue
+		}
+		if baseCaps != nil {
+			c.ActionConfig.Capabilities = baseCaps.Copy()
+		} else {
+			c.ActionConfig.Capabilities = nil
+		}
+	}
+}
+
+func createEnvServiceVersionWithRetry(fn func() error, maxRetries uint64, interval time.Duration) error {
+	if maxRetries == 0 {
+		return fn()
+	}
+	retryBo := backoff.WithMaxRetries(backoff.NewConstantBackOff(interval), maxRetries)
+	return backoff.Retry(fn, retryBo)
+}
+
+func invokeWorkerHandler(workerID int, data *ReleaseInstallParam, isRetry bool, handler workerExecutorHandler, log *zap.SugaredLogger) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			svcName := ""
+			if data != nil && data.ServiceObj != nil {
+				svcName = data.ServiceObj.ServiceName
+			}
+			if log != nil {
+				log.Errorf("panic while deploying helm service %s (worker %d): %v\n%s", svcName, workerID, r, string(debug.Stack()))
+			}
+			err = fmt.Errorf("panic while deploying helm service %s: %v", svcName, r)
+			if data != nil && data.ProdService != nil {
+				data.ProdService.Error = err.Error()
+			}
+		}
+	}()
+	return handler(workerID, data, isRetry, log)
+}
+
+func BatchExecutorWithRetryConcurrent(retryCount uint64, concurrency int, paramList []*ReleaseInstallParam, handler IntervalExecutorHandler, log *zap.SugaredLogger) []error {
+	return batchExecutorWithRetryConcurrentWorkers(retryCount, concurrency, paramList, func(_ int, data *ReleaseInstallParam, isRetry bool, log *zap.SugaredLogger) error {
+		return handler(data, isRetry, log)
+	}, nil, log)
+}
+
+func batchExecutorWithRetryConcurrentWorkers(retryCount uint64, concurrency int, paramList []*ReleaseInstallParam, handler workerExecutorHandler, beforeRetry func(), log *zap.SugaredLogger) []error {
+	if len(paramList) == 0 {
+		return nil
+	}
+	bo := backoff.NewConstantBackOff(time.Second * 3)
+	retryBo := backoff.WithMaxRetries(bo, retryCount)
+	errList := make([]error, 0)
+	isRetry := false
+	_ = backoff.Retry(func() error {
+		if isRetry && beforeRetry != nil {
+			beforeRetry()
+		}
+		failedParams := make([]*ReleaseInstallParam, 0)
+		errList = batchExecutorConcurrentWorkers(concurrency, paramList, &failedParams, isRetry, handler, log)
+		if len(errList) == 0 {
+			return nil
+		}
+		log.Infof("%d services waiting to retry", len(failedParams))
+		paramList = failedParams
+		isRetry = true
+		return fmt.Errorf("%d services apply failed", len(errList))
+	}, retryBo)
+	return errList
+}
+
+func batchExecutorConcurrentWorkers(concurrency int, serviceList []*ReleaseInstallParam, failedParams *[]*ReleaseInstallParam, isRetry bool, handler workerExecutorHandler, log *zap.SugaredLogger) []error {
+	if len(serviceList) == 0 {
+		return nil
+	}
+	if concurrency <= 1 || len(serviceList) == 1 {
+		errList := make([]error, 0)
+		for _, data := range serviceList {
+			if err := invokeWorkerHandler(0, data, isRetry, handler, log); err != nil {
+				errList = append(errList, err)
+				*failedParams = append(*failedParams, data)
+				log.Errorf("service:%s apply failed, err %s", data.ServiceObj.ServiceName, err)
+			}
+		}
+		return errList
+	}
+
+	workerCount := concurrency
+	if workerCount > len(serviceList) {
+		workerCount = len(serviceList)
+	}
+
+	jobs := make(chan *ReleaseInstallParam, len(serviceList))
+	for _, data := range serviceList {
+		jobs <- data
+	}
+	close(jobs)
+
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		errList = make([]error, 0)
+	)
+
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for data := range jobs {
+				if err := invokeWorkerHandler(workerID, data, isRetry, handler, log); err != nil {
+					mu.Lock()
+					errList = append(errList, err)
+					*failedParams = append(*failedParams, data)
+					mu.Unlock()
+					log.Errorf("service:%s apply failed, err %s", data.ServiceObj.ServiceName, err)
+				}
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	return errList
 }
 
 func BatchExecutorWithRetry(retryCount uint64, interval time.Duration, paramList []*ReleaseInstallParam, handler IntervalExecutorHandler, log *zap.SugaredLogger) []error {
