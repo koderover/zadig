@@ -23,6 +23,7 @@ type Registry struct {
 	Namespace       string                   `json:"namespace"`
 	AccessKey       string                   `json:"access_key"`
 	SecretKey       string                   `json:"secret_key"`
+	AuthType        string                   `json:"auth_type,omitempty"`
 	AdvancedSetting *AdvancedRegistrySetting `json:"advanced_setting"`
 }
 
