@@ -906,6 +906,35 @@ func (j DeployJobController) GetVariableList(jobName string, getAggregatedVariab
 		IsCredential: false,
 	})
 
+	envNamespace, envAlias := "", ""
+	if j.jobSpec.Env != "" {
+		production := j.jobSpec.Production
+		product, err := commonrepo.NewProductColl().Find(&commonrepo.ProductFindOptions{
+			Name:       j.workflow.Project,
+			EnvName:    j.jobSpec.Env,
+			Production: &production,
+		})
+		if err != nil {
+			log.Warnf("failed to find env %s in project %s for job %s variables: %s", j.jobSpec.Env, j.workflow.Project, j.name, err)
+		} else {
+			envNamespace, envAlias = product.Namespace, product.Alias
+		}
+	}
+
+	resp = append(resp, &commonmodels.KeyVal{
+		Key:          strings.Join([]string{"job", j.name, "envNamespace"}, "."),
+		Value:        envNamespace,
+		Type:         "string",
+		IsCredential: false,
+	})
+
+	resp = append(resp, &commonmodels.KeyVal{
+		Key:          strings.Join([]string{"job", j.name, "envAlias"}, "."),
+		Value:        envAlias,
+		Type:         "string",
+		IsCredential: false,
+	})
+
 	if getAggregatedVariables {
 		images := make([]string, 0)
 		for _, svc := range j.jobSpec.Services {

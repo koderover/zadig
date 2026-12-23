@@ -498,6 +498,7 @@ func (w *Workflow) getWorkflowDefaultParams(taskID int64, creator, account, uid 
 	resp = append(resp, &commonmodels.Param{Name: "workflow.id", Value: w.workflowID(), ParamsType: "string", IsCredential: false})
 	resp = append(resp, &commonmodels.Param{Name: "workflow.name", Value: w.workflowName(), ParamsType: "string", IsCredential: false})
 	resp = append(resp, &commonmodels.Param{Name: "workflow.task.id", Value: fmt.Sprintf("%d", taskID), ParamsType: "string", IsCredential: false})
+	resp = append(resp, &commonmodels.Param{Name: "workflow.task.remark", Value: w.Remark, ParamsType: "string", IsCredential: false})
 	resp = append(resp, &commonmodels.Param{Name: "workflow.task.creator", Value: creator, ParamsType: "string", IsCredential: false})
 	resp = append(resp, &commonmodels.Param{Name: "workflow.task.creator.id", Value: account, ParamsType: "string", IsCredential: false})
 	resp = append(resp, &commonmodels.Param{Name: "workflow.task.creator.userId", Value: uid, ParamsType: "string", IsCredential: false})
@@ -666,6 +667,12 @@ func (w *Workflow) GetWorkflowParamDynamicValues(taskID int64, creator, account,
 
 func buildRuntimeReferableVariables(workflow *commonmodels.WorkflowV4) []*commonmodels.KeyVal {
 	resp := make([]*commonmodels.KeyVal, 0)
+	resp = append(resp, &commonmodels.KeyVal{
+		Key:          "workflow.task.remark",
+		Value:        "",
+		Type:         "string",
+		IsCredential: false,
+	})
 	resp = append(resp, &commonmodels.KeyVal{
 		Key:          "workflow.task.creator",
 		Value:        "",

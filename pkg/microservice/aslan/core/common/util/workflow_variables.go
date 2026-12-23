@@ -194,6 +194,7 @@ func BuildWorkflowSystemVariableKVs(workflow *commonmodels.WorkflowV4, projectNa
 		{Key: "workflow.id", Value: workflow.Name, IsCredential: false},
 		{Key: "workflow.name", Value: workflow.DisplayName, IsCredential: false},
 		{Key: "workflow.task.id", Value: fmt.Sprintf("%d", taskID), IsCredential: false},
+		{Key: "workflow.task.remark", Value: workflow.Remark, IsCredential: false},
 		{Key: "workflow.task.creator", Value: creator, IsCredential: false},
 		{Key: "workflow.task.creator.id", Value: account, IsCredential: false},
 		{Key: "workflow.task.creator.userId", Value: uid, IsCredential: false},
