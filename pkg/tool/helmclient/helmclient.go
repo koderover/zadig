@@ -80,7 +80,9 @@ import (
 const HelmPluginsDirectory = "/app/.helm/helmplugin"
 
 var repoInfo *repo.File
-var repoOpMu sync.Mutex
+var repoConfigMu sync.Mutex // guards in-memory repoInfo and atomic repositories.yaml writes
+var acrEnvMu sync.Mutex     // guards process-wide HELM_REPO_USERNAME/PASSWORD for acr:// repos only
+var repoLocks sync.Map      // map[string]*sync.Mutex; serializes per-repo index.yaml updates and pulls
 var generalSettings *cli.EnvSettings
 var helmVariableRegexp = regexp.MustCompile(config.VariableRegEx)
 
@@ -376,44 +378,49 @@ func MergeOverrideValues(valuesYaml, defaultValues, overrideYaml, overrideValues
 	return string(bs), nil
 }
 
-// upgradeCRDs upgrades the CRDs of the provided chart.
-func (hClient *HelmClient) upgradeCRDs(ctx context.Context, chartInstance *chart.Chart) error {
+// upgradeCRDs upgrades the CRDs of the provided chart and reports whether any CRD was updated.
+func (hClient *HelmClient) upgradeCRDs(ctx context.Context, chartInstance *chart.Chart) (bool, error) {
 	cfg, err := hClient.ActionConfig.RESTClientGetter.ToRESTConfig()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	k8sClient, err := clientset.NewForConfig(cfg)
 	if err != nil {
-		return err
+		return false, err
 	}
 
+	updated := false
 	for _, crd := range chartInstance.CRDObjects() {
-		if err := hClient.upgradeCRD(ctx, k8sClient, crd); err != nil {
-			return err
+		crdUpdated, err := hClient.upgradeCRD(ctx, k8sClient, crd)
+		if err != nil {
+			return updated, err
+		}
+		if crdUpdated {
+			updated = true
 		}
 		hClient.DebugLog("CRD %s upgraded successfully for chart: %s", crd.Name, chartInstance.Metadata.Name)
 	}
 
-	return nil
+	return updated, nil
 }
 
 // upgradeCRDV1 upgrades a CRD of the v1 API version using the provided k8s client and CRD yaml.
-func (hClient *HelmClient) upgradeCRDV1(ctx context.Context, cl *clientset.Clientset, rawCRD []byte) error {
+func (hClient *HelmClient) upgradeCRDV1(ctx context.Context, cl *clientset.Clientset, rawCRD []byte) (bool, error) {
 	var crdObj v1.CustomResourceDefinition
 	if err := yaml.Unmarshal(rawCRD, &crdObj); err != nil {
-		return err
+		return false, err
 	}
 
 	existingCRDObj, err := cl.ApiextensionsV1().CustomResourceDefinitions().Get(ctx, crdObj.Name, metav1.GetOptions{})
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// Check to ensure that no previously existing API version is deleted through the upgrade.
 	if len(existingCRDObj.Spec.Versions) > len(crdObj.Spec.Versions) {
 		hClient.DebugLog("WARNING: new version of CRD %q would remove an existing API version, skipping upgrade", crdObj.Name)
-		return nil
+		return false, nil
 	}
 
 	// Check that the storage version does not change through the update.
@@ -431,43 +438,43 @@ func (hClient *HelmClient) upgradeCRDV1(ctx context.Context, cl *clientset.Clien
 		if newVersion.Storage {
 			i++
 			if newVersion.Name != oldStorageVersion.Name {
-				return fmt.Errorf("ERROR: storage version of CRD %q changed, aborting upgrade", crdObj.Name)
+				return false, fmt.Errorf("ERROR: storage version of CRD %q changed, aborting upgrade", crdObj.Name)
 			}
 		}
 		if i > 1 {
-			return fmt.Errorf("ERROR: more than one storage version set on CRD %q, aborting upgrade", crdObj.Name)
+			return false, fmt.Errorf("ERROR: more than one storage version set on CRD %q, aborting upgrade", crdObj.Name)
 		}
 	}
 
 	if reflect.DeepEqual(existingCRDObj.Spec.Versions, crdObj.Spec.Versions) {
 		hClient.DebugLog("INFO: new version of CRD %q contains no changes, skipping upgrade", crdObj.Name)
-		return nil
+		return false, nil
 	}
 
 	crdObj.ResourceVersion = existingCRDObj.ResourceVersion
 	if _, err := cl.ApiextensionsV1().CustomResourceDefinitions().Update(ctx, &crdObj, metav1.UpdateOptions{DryRun: []string{"All"}}); err != nil {
-		return err
+		return false, err
 	}
 	hClient.DebugLog("upgrade ran successful for CRD (dry run): %s", crdObj.Name)
 
 	if _, err := cl.ApiextensionsV1().CustomResourceDefinitions().Update(ctx, &crdObj, metav1.UpdateOptions{}); err != nil {
-		return err
+		return false, err
 	}
 	hClient.markCRDsChanged()
 	hClient.DebugLog("upgrade ran successful for CRD: %s", crdObj.Name)
 
-	return nil
+	return true, nil
 }
 
 // upgradeCRDV1Beta1 upgrades a CRD of the v1beta1 API version using the provided k8s client and CRD yaml.
-func (hClient *HelmClient) upgradeCRDV1Beta1(ctx context.Context, cl *clientset.Clientset, rawCRD []byte) error {
+func (hClient *HelmClient) upgradeCRDV1Beta1(ctx context.Context, cl *clientset.Clientset, rawCRD []byte) (bool, error) {
 	var crdObj v1beta1.CustomResourceDefinition
 	if err := yaml.Unmarshal(rawCRD, &crdObj); err != nil {
-		return err
+		return false, err
 	}
 	existingCRDObj, err := cl.ApiextensionsV1beta1().CustomResourceDefinitions().Get(ctx, crdObj.Name, metav1.GetOptions{})
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// Check that the storage version does not change through the update.
@@ -485,40 +492,40 @@ func (hClient *HelmClient) upgradeCRDV1Beta1(ctx context.Context, cl *clientset.
 		if newVersion.Storage {
 			i++
 			if newVersion.Name != oldStorageVersion.Name {
-				return fmt.Errorf("ERROR: storage version of CRD %q changed, aborting upgrade", crdObj.Name)
+				return false, fmt.Errorf("ERROR: storage version of CRD %q changed, aborting upgrade", crdObj.Name)
 			}
 		}
 		if i > 1 {
-			return fmt.Errorf("ERROR: more than one storage version set on CRD %q, aborting upgrade", crdObj.Name)
+			return false, fmt.Errorf("ERROR: more than one storage version set on CRD %q, aborting upgrade", crdObj.Name)
 		}
 	}
 
 	if reflect.DeepEqual(existingCRDObj.Spec.Versions, crdObj.Spec.Versions) {
 		hClient.DebugLog("INFO: new version of CRD %q contains no changes, skipping upgrade", crdObj.Name)
-		return nil
+		return false, nil
 	}
 
 	crdObj.ResourceVersion = existingCRDObj.ResourceVersion
 	if _, err := cl.ApiextensionsV1beta1().CustomResourceDefinitions().Update(ctx, &crdObj, metav1.UpdateOptions{DryRun: []string{"All"}}); err != nil {
-		return err
+		return false, err
 	}
 	hClient.DebugLog("upgrade ran successful for CRD (dry run): %s", crdObj.Name)
 
 	if _, err = cl.ApiextensionsV1beta1().CustomResourceDefinitions().Update(ctx, &crdObj, metav1.UpdateOptions{}); err != nil {
-		return err
+		return false, err
 	}
 	hClient.markCRDsChanged()
 	hClient.DebugLog("upgrade ran successful for CRD: %s", crdObj.Name)
 
-	return nil
+	return true, nil
 }
 
-// upgradeCRD upgrades the CRD 'crd' using the provided k8s client.
-func (hClient *HelmClient) upgradeCRD(ctx context.Context, k8sClient *clientset.Clientset, crd chart.CRD) error {
+// upgradeCRD upgrades the CRD 'crd' using the provided k8s client and reports whether it was updated.
+func (hClient *HelmClient) upgradeCRD(ctx context.Context, k8sClient *clientset.Clientset, crd chart.CRD) (bool, error) {
 	var typeMeta metav1.TypeMeta
 	err := yaml.Unmarshal(crd.File.Data, &typeMeta)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	switch typeMeta.APIVersion {
@@ -527,7 +534,7 @@ func (hClient *HelmClient) upgradeCRD(ctx context.Context, k8sClient *clientset.
 	case "apiextensions.k8s.io/v1":
 		return hClient.upgradeCRDV1(ctx, k8sClient, crd.File.Data)
 	default:
-		return fmt.Errorf("WARNING: failed to upgrade CRD %q: unsupported api-version %q", crd.Name, typeMeta.APIVersion)
+		return false, fmt.Errorf("WARNING: failed to upgrade CRD %q: unsupported api-version %q", crd.Name, typeMeta.APIVersion)
 	}
 }
 
@@ -669,10 +676,7 @@ func (hClient *HelmClient) installChart(ctx context.Context, spec *hc.ChartSpec)
 				RepositoryConfig: generalSettings.RepositoryConfig,
 				RepositoryCache:  generalSettings.RepositoryCache,
 			}
-			repoOpMu.Lock()
-			err := man.Update()
-			repoOpMu.Unlock()
-			if err != nil {
+			if err := man.Update(); err != nil {
 				return nil, err
 			}
 		}
@@ -684,6 +688,12 @@ func (hClient *HelmClient) installChart(ctx context.Context, spec *hc.ChartSpec)
 	}
 
 	hasCRDsToInstall := !spec.SkipCRDs && len(helmChart.CRDObjects()) > 0
+	if hasCRDsToInstall {
+		// Helm's installCRDs() invalidates discovery but keeps a pre-warmed
+		// ActionConfig.Capabilities; clear it so getCapabilities() re-discovers CRDs
+		// installed by this chart before rendering templates (.Capabilities.APIVersions.Has).
+		hClient.invalidateBeforeTemplateRender()
+	}
 	rel, err := install.RunWithContext(ctx, helmChart, values)
 	if hasCRDsToInstall || (rel != nil && containsCRDManifest(rel.Manifest)) {
 		// Helm installs CRDs before creating release resources, so mark CRDs changed
@@ -730,9 +740,14 @@ func (hClient *HelmClient) upgradeChart(ctx context.Context, spec *hc.ChartSpec)
 			return nil, err
 		}
 		c.DebugLog("upgrading crds")
-		err = hClient.upgradeCRDs(ctx, crdChart)
+		crdsUpdated, err := hClient.upgradeCRDs(ctx, crdChart)
 		if err != nil {
 			return nil, err
+		}
+		if crdsUpdated {
+			// Invalidate discovery/RESTMapper and clear pre-warmed Capabilities before
+			// template rendering so .Capabilities.APIVersions sees updated CRD versions.
+			hClient.invalidateBeforeTemplateRender()
 		}
 	}
 
@@ -816,9 +831,44 @@ func (hClient *HelmClient) newGetter(providers getter.Providers, repoUrl string)
 	return nil, errors.Errorf("scheme %q not supported", u.Scheme)
 }
 
-// withACREnvLocked sets HELM_REPO_USERNAME/HELM_REPO_PASSWORD for acr:// repos
-// while repoOpMu is held, and returns a cleanup function that restores the previous environment.
-func withACREnvLocked(repoEntry *repo.Entry, alwaysSet bool) (func(), error) {
+func getRepoLock(repoName string) *sync.Mutex {
+	mu, _ := repoLocks.LoadOrStore(repoName, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
+func updateRepoInfoAtomically(repoEntry *repo.Entry, configPath string) error {
+	repoConfigMu.Lock()
+	defer repoConfigMu.Unlock()
+
+	repoInfo.Update(repoEntry)
+
+	dir := filepath.Dir(configPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".repositories-*.yaml")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := repoInfo.WriteFile(tmpPath, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, configPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// lockACREnv acquires acrEnvMu and sets HELM_REPO_USERNAME/HELM_REPO_PASSWORD
+// only for acr:// repos; non-ACR repos incur zero global locking.
+func lockACREnv(repoEntry *repo.Entry, alwaysSet bool) (func(), error) {
 	repoUrl, err := url.Parse(repoEntry.URL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse repo url: %s, err: %w", repoEntry.URL, err)
@@ -826,8 +876,9 @@ func withACREnvLocked(repoEntry *repo.Entry, alwaysSet bool) (func(), error) {
 	if repoUrl.Scheme != "acr" {
 		return func() {}, nil
 	}
+	acrEnvMu.Lock()
 	if !alwaysSet && repoEntry.Username == "" && repoEntry.Password == "" {
-		return func() {}, nil
+		return func() { acrEnvMu.Unlock() }, nil
 	}
 	prevUser, hadUser := os.LookupEnv("HELM_REPO_USERNAME")
 	prevPass, hadPass := os.LookupEnv("HELM_REPO_PASSWORD")
@@ -844,19 +895,22 @@ func withACREnvLocked(repoEntry *repo.Entry, alwaysSet bool) (func(), error) {
 		} else {
 			_ = os.Unsetenv("HELM_REPO_PASSWORD")
 		}
+		acrEnvMu.Unlock()
 	}, nil
 }
 
 // UpdateChartRepo works like executing `helm repo update`
 // environment `HELM_REPO_USERNAME` and `HELM_REPO_PASSWORD` are only required for ali acr repos
 func (hClient *HelmClient) UpdateChartRepo(repoEntry *repo.Entry) (string, error) {
-	repoOpMu.Lock()
-	defer repoOpMu.Unlock()
-	restoreEnv, err := withACREnvLocked(repoEntry, true)
+	releaseACR, err := lockACREnv(repoEntry, true)
 	if err != nil {
 		return "", err
 	}
-	defer restoreEnv()
+	defer releaseACR()
+
+	repoMu := getRepoLock(repoEntry.Name)
+	repoMu.Lock()
+	defer repoMu.Unlock()
 	return hClient.updateChartRepoLocked(repoEntry)
 }
 
@@ -871,20 +925,16 @@ func (hClient *HelmClient) updateChartRepoLocked(repoEntry *repo.Entry) (string,
 	}
 	chartRepo.CachePath = hClient.Settings.RepositoryCache
 
-	// update repo info
-	repoInfo.Update(repoEntry)
-
-	// download index.yaml
+	// download index.yaml under per-repo lock (different repos run in parallel)
 	indexFilePath, err := chartRepo.DownloadIndexFile()
 	if err != nil {
 		return "", err
 	}
 
-	err = repoInfo.WriteFile(hClient.Settings.RepositoryConfig, 0o644)
-	if err != nil {
+	if err := updateRepoInfoAtomically(repoEntry, hClient.Settings.RepositoryConfig); err != nil {
 		return "", err
 	}
-	return indexFilePath, err
+	return indexFilePath, nil
 }
 
 // FetchIndexYaml fetch index.yaml from remote chart repo
@@ -899,13 +949,15 @@ func (hClient *HelmClient) FetchIndexYaml(repoEntry *repo.Entry) (*repo.IndexFil
 		}, nil
 	}
 
-	repoOpMu.Lock()
-	defer repoOpMu.Unlock()
-	restoreEnv, err := withACREnvLocked(repoEntry, true)
+	releaseACR, err := lockACREnv(repoEntry, true)
 	if err != nil {
 		return nil, err
 	}
-	defer restoreEnv()
+	defer releaseACR()
+
+	repoMu := getRepoLock(repoEntry.Name)
+	repoMu.Lock()
+	defer repoMu.Unlock()
 
 	indexFilePath, err := hClient.updateChartRepoLocked(repoEntry)
 	if err != nil {
@@ -950,16 +1002,18 @@ func (hClient *HelmClient) downloadChart(ctx context.Context, repoEntry *repo.En
 		return hClient.downloadOCIChart(ctx, repoEntry, chartRef, chartVersion, destDir, unTar)
 	}
 
-	repoOpMu.Lock()
-	defer repoOpMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	restoreEnv, err := withACREnvLocked(repoEntry, true)
+	releaseACR, err := lockACREnv(repoEntry, true)
 	if err != nil {
 		return err
 	}
-	defer restoreEnv()
+	defer releaseACR()
+
+	repoMu := getRepoLock(repoEntry.Name)
+	repoMu.Lock()
+	defer repoMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	_, err = hClient.updateChartRepoLocked(repoEntry)
 	if err != nil {
@@ -1272,25 +1326,24 @@ func (hClient *HelmClient) PushChart(repoEntry *repo.Entry, chartPath string, pr
 		return fmt.Errorf("failed to parse repo url: %s, err: %w", repoEntry.URL, err)
 	}
 	if repoUrl.Scheme == "acr" {
-		repoOpMu.Lock()
-		defer repoOpMu.Unlock()
-		restoreEnv, err := withACREnvLocked(repoEntry, false)
+		releaseACR, err := lockACREnv(repoEntry, false)
 		if err != nil {
 			return err
 		}
-		defer restoreEnv()
+		defer releaseACR()
 		return hClient.pushAcrChart(repoEntry, chartPath)
 	} else if repoUrl.Scheme == registry.OCIScheme {
 		return hClient.pushOCIRegistry(repoEntry, chartPath)
 	} else {
-		repoOpMu.Lock()
+		repoMu := getRepoLock(repoEntry.Name)
+		repoMu.Lock()
 		indexFilePath, err := hClient.updateChartRepoLocked(repoEntry)
 		if err != nil {
-			repoOpMu.Unlock()
+			repoMu.Unlock()
 			return err
 		}
 		contextPath, err := loadChartMuseumContextPath(indexFilePath)
-		repoOpMu.Unlock()
+		repoMu.Unlock()
 		if err != nil {
 			return err
 		}
@@ -1392,11 +1445,20 @@ func (hClient *HelmClient) RefreshCapabilities() error {
 	if hClient == nil || hClient.HelmClient == nil || hClient.ActionConfig == nil {
 		return nil
 	}
+	hClient.invalidateBeforeTemplateRender()
+	return hClient.WarmCapabilities()
+}
+
+func (hClient *HelmClient) invalidateBeforeTemplateRender() {
+	if hClient == nil {
+		return
+	}
 	if hClient.restClientGetter != nil {
 		hClient.restClientGetter.InvalidateDiscovery()
 	}
-	hClient.ActionConfig.Capabilities = nil
-	return hClient.WarmCapabilities()
+	if hClient.HelmClient != nil && hClient.ActionConfig != nil {
+		hClient.ActionConfig.Capabilities = nil
+	}
 }
 
 // NOTE: When using this method, pay attention to whether restConfig is present in the original client.

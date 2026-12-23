@@ -164,16 +164,7 @@ func matchProductCluster(productClusterID, targetClusterID string) bool {
 }
 
 func shouldHandleWorkloadUpdate(oldMeta, newMeta metav1.Object) bool {
-	if newMeta.GetResourceVersion() == oldMeta.GetResourceVersion() {
-		return false
-	}
-	// Spec changes increment Generation; skip pure status updates when the service label is unchanged.
-	if newMeta.GetGeneration() > 0 &&
-		newMeta.GetGeneration() == oldMeta.GetGeneration() &&
-		newMeta.GetLabels()[setting.ServiceLabel] == oldMeta.GetLabels()[setting.ServiceLabel] {
-		return false
-	}
-	return true
+	return newMeta.GetResourceVersion() != oldMeta.GetResourceVersion()
 }
 
 func matchK8sProductService(product *models.Product, workloadName, svcName string) bool {

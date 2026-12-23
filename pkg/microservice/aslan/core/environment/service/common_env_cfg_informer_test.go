@@ -45,7 +45,7 @@ func TestShouldHandleWorkloadUpdate(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "status only update with unchanged generation and service label",
+			name: "status only update with different resource version is handled",
 			old: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
 				ResourceVersion: "10",
 				Generation:      2,
@@ -56,7 +56,7 @@ func TestShouldHandleWorkloadUpdate(t *testing.T) {
 				Generation:      2,
 				Labels:          map[string]string{setting.ServiceLabel: "svc-a"},
 			}},
-			want: false,
+			want: true,
 		},
 		{
 			name: "spec update increments generation",
