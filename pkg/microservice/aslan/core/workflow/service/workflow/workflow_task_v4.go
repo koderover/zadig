@@ -546,7 +546,8 @@ func CreateWorkflowTaskV4(args *CreateWorkflowTaskV4Args, workflow *commonmodels
 		ProjectName:  workflow.Project,
 		WorkflowName: workflow.Name,
 	}
-	if err := LintWorkflowV4(workflow, log); err != nil {
+	workflowCtrl := workflowController.CreateWorkflowController(workflow)
+	if err := workflowCtrl.Validate(workflowController.ValidateTaskInput, nil); err != nil {
 		return resp, err
 	}
 
@@ -699,7 +700,6 @@ func CreateWorkflowTaskV4(args *CreateWorkflowTaskV4Args, workflow *commonmodels
 	workflowTask.LarkWorkItemAPIName = args.LarkWorkItemAPIName
 	workflowTask.ReleasePlan = args.ReleasePlan
 
-	workflowCtrl := workflowController.CreateWorkflowController(workflow)
 	if (args.Type == config.WorkflowTaskTypeWorkflow || args.Type == "") && !args.SkipWorkflowUpdate {
 		err = UpdateWorkflowControllerWithLatestRenderedWorkflow(workflowCtrl, nil, log)
 		if err != nil {

@@ -143,6 +143,10 @@ func (j BuildJobController) Validate(isExecution bool) error {
 	return nil
 }
 
+func BuildProjectMismatchError(jobName, project string, build *commonmodels.Build) error {
+	return fmt.Errorf("job %s: build %s belongs to project %s, not project %s", jobName, build.Name, build.ProductName, project)
+}
+
 func (j BuildJobController) Update(useUserInput bool, ticket *commonmodels.ApprovalTicket) error {
 	latestJob, err := j.workflow.FindJob(j.name, j.jobType)
 	if err != nil {
@@ -260,10 +264,11 @@ func (j BuildJobController) Update(useUserInput bool, ticket *commonmodels.Appro
 				continue
 			}
 
+			// the build is decided by the configured option, not by user input
 			item := &commonmodels.ServiceAndBuild{
 				ServiceName:      configuredSelection.ServiceName,
 				ServiceModule:    configuredSelection.ServiceModule,
-				BuildName:        configuredSelection.BuildName,
+				BuildName:        newOptionMap[key].BuildName,
 				Image:            configuredSelection.Image,
 				Package:          configuredSelection.Package,
 				ImageName:        configuredSelection.ImageName,
@@ -379,6 +384,9 @@ func (j BuildJobController) ToTask(taskID int64) ([]*commonmodels.JobTask, error
 		buildInfo, err := buildSvc.GetBuild(build.BuildName, build.ServiceName, build.ServiceModule)
 		if err != nil {
 			return nil, fmt.Errorf("find build: %s error: %v", build.BuildName, err)
+		}
+		if buildInfo.ProductName != j.workflow.Project {
+			return nil, BuildProjectMismatchError(j.name, j.workflow.Project, buildInfo)
 		}
 		if !needRegistry && buildInfo.PostBuild != nil && buildInfo.PostBuild.DockerBuild != nil {
 			return nil, fmt.Errorf("build %s/%s has docker build configured but no docker registry selected", build.ServiceName, build.ServiceModule)
