@@ -92,7 +92,10 @@ func prepareHelmProductCreation(templateProduct *templatemodels.Product, product
 			if !ok {
 				return e.ErrCreateEnv.AddDesc(fmt.Sprintf("failed to find service info in template_service, serviceName: %s", serviceName))
 			}
-			// rc.ValuesYaml = serviceTmpl.HelmChart.ValuesYaml
+			chartValues, err := serviceTmpl.GetHelmChartValues()
+			if err != nil {
+				return e.ErrCreateEnv.AddErr(err)
+			}
 
 			serviceResp := &commonmodels.ProductService{
 				ServiceName: serviceTmpl.ServiceName,
@@ -108,7 +111,7 @@ func prepareHelmProductCreation(templateProduct *templatemodels.Product, product
 			}
 			serviceResp.Containers = make([]*commonmodels.Container, 0)
 			for _, c := range serviceContainers {
-				image, err := genImageFromYaml(c, serviceTmpl.HelmChart.ValuesYaml, defaultValuesYaml, rc.GetOverrideYaml(), rc.OverrideValues)
+				image, err := genImageFromYaml(c, chartValues, defaultValuesYaml, rc.GetOverrideYaml(), rc.OverrideValues)
 				if err != nil {
 					errMsg := fmt.Sprintf("genImageFromYaml product template %s,service name:%s,error:%s", productObj.ProductName, rc.ServiceName, err)
 					log.Error(errMsg)

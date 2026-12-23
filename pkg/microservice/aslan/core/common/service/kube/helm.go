@@ -689,7 +689,12 @@ func DeploySingleHelmRelease(product *commonmodels.Product, productSvc *commonmo
 	}
 
 	releaseName = productSvc.ReleaseName
+	var chartValues string
 	if productSvc.FromZadig() {
+		chartValues, err = svcTemp.GetHelmChartValues()
+		if err != nil {
+			return err
+		}
 		releaseName = util.GeneReleaseName(svcTemp.GetReleaseNaming(), svcTemp.ProductName, product.Namespace, product.EnvName, svcTemp.ServiceName)
 	}
 
@@ -704,8 +709,7 @@ func DeploySingleHelmRelease(product *commonmodels.Product, productSvc *commonmo
 	}
 
 	if productSvc.FromZadig() {
-		releaseName = util.GeneReleaseName(svcTemp.GetReleaseNaming(), svcTemp.ProductName, product.Namespace, product.EnvName, svcTemp.ServiceName)
-		replacedMergedValuesYaml, err = helmservice.NewHelmDeployService().GenMergedValues(productSvc, svcTemp.HelmChart.ValuesYaml, product.DefaultValues, images)
+		replacedMergedValuesYaml, err = helmservice.NewHelmDeployService().GenMergedValues(productSvc, chartValues, product.DefaultValues, images)
 		if err != nil {
 			return fmt.Errorf("failed to gene merged values, err: %s", err)
 		}
@@ -907,7 +911,11 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 						mongotool.AbortTransaction(session)
 						return err
 					}
-					chartValues = templateSvc.HelmChart.ValuesYaml
+					chartValues, err = templateSvc.GetHelmChartValues()
+					if err != nil {
+						mongotool.AbortTransaction(session)
+						return err
+					}
 				}
 				_, err = helmservice.NewHelmDeployService().GenMergedValues(prodSvc, chartValues, productResp.DefaultValues, nil)
 				if err != nil {
@@ -1001,12 +1009,15 @@ func BuildInstallParam(defaultValues string, productInfo *commonmodels.Product, 
 			log.Errorf("failed to find service %s, err %s", productSvc.ServiceName, err.Error())
 			return nil, nil
 		}
+		chartValues, err = templateSvc.GetHelmChartValues()
+		if err != nil {
+			return ret, err
+		}
 		tmplContainers, _, err := repository.ResolveServiceModules(context.Background(), templateSvc.ProductName, templateSvc.ServiceName, productInfo.Production, templateSvc.Revision)
 		if err != nil {
 			return ret, fmt.Errorf("failed to resolve modules for %s/%s rev %d: %w", templateSvc.ProductName, templateSvc.ServiceName, templateSvc.Revision, err)
 		}
 		productSvc.Containers = helmservice.MergeHelmContainers(productSvc.Containers, tmplContainers)
-		chartValues = templateSvc.HelmChart.ValuesYaml
 		ret.ServiceObj = templateSvc
 		ret.ReleaseName = util.GeneReleaseName(templateSvc.GetReleaseNaming(), templateSvc.ProductName, namespace, envName, templateSvc.ServiceName)
 	} else {

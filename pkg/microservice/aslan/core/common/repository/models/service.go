@@ -343,6 +343,16 @@ func (Service) TableName() string {
 	return "template_service"
 }
 
+func (svc *Service) GetHelmChartValues() (string, error) {
+	if svc == nil {
+		return "", fmt.Errorf("Helm service template is nil")
+	}
+	if svc.HelmChart == nil {
+		return "", fmt.Errorf("service %s/%s revision %d has no Helm Chart configuration", svc.ProductName, svc.ServiceName, svc.Revision)
+	}
+	return svc.HelmChart.ValuesYaml, nil
+}
+
 func (svc *Service) GetHelmCreateFrom() (*CreateFromChartTemplate, error) {
 	if svc.CreateFrom == nil {
 		return nil, fmt.Errorf("service %s, create_from is nil", svc.ServiceName)

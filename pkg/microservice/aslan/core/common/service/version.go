@@ -188,14 +188,18 @@ func GetEnvServiceVersionYaml(ctx *internalhandler.Context, projectName, envName
 			return resp, fmt.Errorf("failed to find %s/%s/%s service for version %d, isProduction %v, error: %v", projectName, envName, serviceName, revision, isProduction, err)
 		}
 
+		chartValues, err := tmplSvc.GetHelmChartValues()
+		if err != nil {
+			return resp, err
+		}
 		helmDeploySvc := helmservice.NewHelmDeployService()
-		resp.VariableYaml, err = helmDeploySvc.GenMergedValues(envSvcRevision.Service, tmplSvc.HelmChart.ValuesYaml, envSvcRevision.DefaultValues, nil)
+		resp.VariableYaml, err = helmDeploySvc.GenMergedValues(envSvcRevision.Service, chartValues, envSvcRevision.DefaultValues, nil)
 		if err != nil {
 			return resp, fmt.Errorf("failed to merged values for %s/%s/%s service for version %d, isProduction %v, error: %v", projectName, envName, serviceName, revision, isProduction, err)
 		}
 		resp.OverrideKVs = envSvcRevision.Service.GetServiceRender().OverrideValues
 
-		resp.Yaml, err = helmDeploySvc.GeneFullValues(tmplSvc.HelmChart.ValuesYaml, resp.VariableYaml)
+		resp.Yaml, err = helmDeploySvc.GeneFullValues(chartValues, resp.VariableYaml)
 		if err != nil {
 			return resp, fmt.Errorf("failed to generate full values for %s/%s/%s service for version %d, isProduction %v, error: %v", projectName, envName, serviceName, revision, isProduction, err)
 		}

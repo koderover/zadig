@@ -89,7 +89,10 @@ func GetServiceVersionYaml(ctx *internalhandler.Context, projectName, serviceNam
 		resp.Yaml = svcRevision.Yaml
 		resp.VariableYaml = svcRevision.VariableYaml
 	} else if svcRevision.Type == setting.HelmDeployType {
-		resp.VariableYaml = svcRevision.HelmChart.ValuesYaml
+		resp.VariableYaml, err = svcRevision.GetHelmChartValues()
+		if err != nil {
+			return resp, e.ErrDiffServiceTemplateVersions.AddErr(err)
+		}
 	}
 
 	return resp, nil
@@ -119,7 +122,10 @@ func DiffServiceVersions(ctx *internalhandler.Context, projectName, serviceName 
 		resp.YamlA = svcRevisionA.Yaml
 		resp.VariableYamlA = svcRevisionA.VariableYaml
 	} else if svcRevisionA.Type == setting.HelmDeployType {
-		resp.VariableYamlA = svcRevisionA.HelmChart.ValuesYaml
+		resp.VariableYamlA, err = svcRevisionA.GetHelmChartValues()
+		if err != nil {
+			return resp, e.ErrDiffServiceTemplateVersions.AddErr(err)
+		}
 	}
 
 	svcRevisionB, err := repository.QueryTemplateService(&commonrepo.ServiceFindOption{
@@ -134,7 +140,10 @@ func DiffServiceVersions(ctx *internalhandler.Context, projectName, serviceName 
 		resp.YamlB = svcRevisionB.Yaml
 		resp.VariableYamlB = svcRevisionB.VariableYaml
 	} else if svcRevisionB.Type == setting.HelmDeployType {
-		resp.VariableYamlB = svcRevisionB.HelmChart.ValuesYaml
+		resp.VariableYamlB, err = svcRevisionB.GetHelmChartValues()
+		if err != nil {
+			return resp, e.ErrDiffServiceTemplateVersions.AddErr(err)
+		}
 	}
 
 	return resp, nil
