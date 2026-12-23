@@ -35,8 +35,6 @@ import (
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
-	"github.com/aws/aws-sdk-go/aws/credentials"
-	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/ecr"
 	"github.com/distribution/reference"
 	"github.com/docker/distribution"
@@ -61,6 +59,7 @@ import (
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	registrytool "github.com/koderover/zadig/v2/pkg/tool/registries"
 )
 
 type Endpoint struct {
@@ -69,6 +68,8 @@ type Endpoint struct {
 	Sk        string
 	Region    string
 	Namespace string
+	// AuthType is only used by ECR, see config.RegistryAuthTypeIAMRole
+	AuthType string
 }
 
 type ListRepoImagesOption struct {
@@ -903,22 +904,24 @@ func (s *swrService) CheckImageExist(option CheckImageExistOption, log *zap.Suga
 type ecrService struct {
 }
 
-func (s *ecrService) getECRService(ep Endpoint, log *zap.SugaredLogger) (*ecr.ECR, error) {
-	creds := credentials.NewStaticCredentials(ep.Ak, ep.Sk, "")
-	config := &aws.Config{
-		Region:      aws.String(ep.Region),
-		Credentials: creds,
+var ecrRegistryAddressPattern = regexp.MustCompile(`^(?:https?://)?([0-9]{12})\.dkr\.ecr(?:-fips)?\.`)
+
+func (s *ecrService) getECRService(ep Endpoint, log *zap.SugaredLogger) (*ecr.ECR, string, error) {
+	match := ecrRegistryAddressPattern.FindStringSubmatch(ep.Addr)
+	if match == nil {
+		return nil, "", fmt.Errorf("invalid ECR registry address: %s", ep.Addr)
 	}
-	sess, err := session.NewSession(config)
+
+	svc, err := registrytool.NewECRClient(ep.Region, ep.Ak, ep.Sk, ep.AuthType == config.RegistryAuthTypeIAMRole)
 	if err != nil {
 		log.Errorf("Failed to create aws session, err: %s", err)
-		return nil, err
+		return nil, "", err
 	}
-	return ecr.New(sess), nil
+	return svc, match[1], nil
 }
 
 func (s *ecrService) ValidateRegistry(ep Endpoint, log *zap.SugaredLogger) (err error) {
-	svc, err := s.getECRService(ep, log)
+	svc, _, err := s.getECRService(ep, log)
 	if err != nil {
 		return err
 	}
@@ -933,7 +936,7 @@ func (s *ecrService) ValidateRegistry(ep Endpoint, log *zap.SugaredLogger) (err 
 }
 
 func (s *ecrService) ListRepoImages(option ListRepoImagesOption, log *zap.SugaredLogger) (resp *ReposResp, err error) {
-	svc, err := s.getECRService(option.Endpoint, log)
+	svc, registryID, err := s.getECRService(option.Endpoint, log)
 	if err != nil {
 		return nil, err
 	}
@@ -963,6 +966,7 @@ func (s *ecrService) ListRepoImages(option ListRepoImagesOption, log *zap.Sugare
 		name := repo
 		wg.Start(func() {
 			input := &ecr.ListImagesInput{
+				RegistryId:     aws.String(registryID),
 				RepositoryName: aws.String(fmt.Sprintf("%s/%s", namespace, name)),
 			}
 			result, err := svc.ListImages(input)
@@ -1000,11 +1004,12 @@ func (s *ecrService) ListRepoImages(option ListRepoImagesOption, log *zap.Sugare
 }
 
 func (s *ecrService) GetImageInfo(option GetRepoImageDetailOption, log *zap.SugaredLogger) (di *commonmodels.DeliveryImage, err error) {
-	svc, err := s.getECRService(option.Endpoint, log)
+	svc, registryID, err := s.getECRService(option.Endpoint, log)
 	if err != nil {
 		return nil, err
 	}
 	input := &ecr.DescribeImagesInput{
+		RegistryId: aws.String(registryID),
 		ImageIds: []*ecr.ImageIdentifier{
 			{
 				ImageTag: aws.String(option.Tag),
@@ -1032,7 +1037,7 @@ func (s *ecrService) GetImageInfo(option GetRepoImageDetailOption, log *zap.Suga
 }
 
 func (s *ecrService) CheckImageExist(option CheckImageExistOption, log *zap.SugaredLogger) (bool, error) {
-	svc, err := s.getECRService(option.Endpoint, log)
+	svc, registryID, err := s.getECRService(option.Endpoint, log)
 	if err != nil {
 		log.Errorf("failed to create ECR client for image %s/%s (tag: %s, digest: %s): %v", option.Addr, option.Image, option.Tag, option.Digest, err)
 		return false, err
@@ -1044,6 +1049,7 @@ func (s *ecrService) CheckImageExist(option CheckImageExistOption, log *zap.Suga
 		imageID.ImageTag = aws.String(option.Tag)
 	}
 	result, err := svc.DescribeImages(&ecr.DescribeImagesInput{
+		RegistryId:     aws.String(registryID),
 		ImageIds:       []*ecr.ImageIdentifier{imageID},
 		RepositoryName: aws.String(option.Image),
 	})

@@ -109,6 +109,7 @@ func GetDefaultRegistryNamespace(c *gin.Context) {
 		Namespace: reg.Namespace,
 		AccessKey: reg.AccessKey,
 		SecretKey: reg.SecretKey,
+		AuthType:  reg.AuthType,
 	}
 }
 
@@ -141,6 +142,7 @@ func GetRegistryNamespace(c *gin.Context) {
 		RegAddr:   reg.RegAddr,
 		IsDefault: reg.IsDefault,
 		Namespace: reg.Namespace,
+		AuthType:  reg.AuthType,
 	}
 
 	if reg.AdvancedSetting != nil {

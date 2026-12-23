@@ -38,10 +38,14 @@ type RegistryNamespace struct {
 	Projects    []string           `bson:"projects"                    json:"projects"`
 	// Namespace is NOT a required field, this could be empty when the registry is AWS ECR or so.
 	// use with CAUTION !!!!
-	Namespace  string `bson:"namespace,omitempty"         json:"namespace,omitempty"`
-	AccessKey  string `bson:"access_key"                  json:"access_key"`
-	SecretKey  string `bson:"secret_key"                  json:"secret_key"`
-	Region     string `bson:"region,omitempty"            json:"region,omitempty"`
+	Namespace string `bson:"namespace,omitempty"         json:"namespace,omitempty"`
+	AccessKey string `bson:"access_key"                  json:"access_key"`
+	SecretKey string `bson:"secret_key"                  json:"secret_key"`
+	Region    string `bson:"region,omitempty"            json:"region,omitempty"`
+	// AuthType is how zadig authenticates with the registry, empty means access_key.
+	// iam_role is only supported by ECR, and the access key and secret key are not used.
+	// No bson omitempty, so that an update with empty auth_type switches the registry back to access_key.
+	AuthType   string `bson:"auth_type"                   json:"auth_type,omitempty"`
 	UpdateTime int64  `bson:"update_time"                 json:"update_time"`
 	UpdateBy   string `bson:"update_by"                   json:"update_by"`
 
@@ -72,7 +76,30 @@ func (ns *RegistryNamespace) Validate() error {
 		return errors.New("empty namespace")
 	}
 
+	return ns.ValidateAuth()
+}
+
+// ValidateAuth checks the auth type and the credential it requires.
+func (ns *RegistryNamespace) ValidateAuth() error {
+	switch ns.AuthType {
+	case "", config.RegistryAuthTypeAccessKey:
+		if ns.RegProvider == config.RegistryTypeAWS && (ns.AccessKey == "" || ns.SecretKey == "") {
+			return errors.New("access_key and secret_key are required for ECR with access_key auth type")
+		}
+	case config.RegistryAuthTypeIAMRole:
+		if ns.RegProvider != config.RegistryTypeAWS {
+			return errors.New("iam_role auth type is only supported by ECR")
+		}
+	default:
+		return fmt.Errorf("unsupported auth_type: %s", ns.AuthType)
+	}
+
 	return nil
+}
+
+// UseIAMRole returns whether the registry uses the IAM role of aslan instead of the access key.
+func (ns *RegistryNamespace) UseIAMRole() bool {
+	return ns.RegProvider == config.RegistryTypeAWS && ns.AuthType == config.RegistryAuthTypeIAMRole
 }
 
 func (ns *RegistryNamespace) GetRegistryAddress() (string, error) {

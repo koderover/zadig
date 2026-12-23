@@ -374,7 +374,9 @@ func checkRollbackImages(containers []*commonmodels.Container, log *zap.SugaredL
 		registryID := matchedRegistry.info.ID.Hex()
 		registryInfo, ok := credentialRegistries[registryID]
 		if !ok {
-			registryInfo, err = FindRegistryById(registryID, true, log)
+			// ECR is queried by the AWS SDK, which needs the stored credential instead of the docker login credential
+			getRealCredential := matchedRegistry.info.RegProvider != config.RegistryTypeAWS
+			registryInfo, err = FindRegistryById(registryID, getRealCredential, log)
 			if err != nil {
 				log.Errorf("failed to get credentials for rollback image %s from registry %s: %v", container.Image, matchedRegistry.host, err)
 				continue
@@ -406,6 +408,7 @@ func checkRollbackImages(containers []*commonmodels.Container, log *zap.SugaredL
 				Sk:        registryInfo.SecretKey,
 				Region:    registryInfo.Region,
 				Namespace: registryInfo.Namespace,
+				AuthType:  registryInfo.AuthType,
 			},
 			Image: repositoryName,
 			Tag:   tag,

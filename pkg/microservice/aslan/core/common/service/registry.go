@@ -21,14 +21,12 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/kube"
 	commonutil "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/util"
 	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
-	"github.com/koderover/zadig/v2/pkg/util"
 )
 
 func FindRegistryById(registryId string, getRealCredential bool, log *zap.SugaredLogger) (reg *models.RegistryNamespace, err error) {
@@ -101,32 +99,24 @@ func ListRegistryNamespaces(encryptedKey string, getRealCredential bool, log *za
 		return resp, nil
 	}
 
+	ret := make([]*models.RegistryNamespace, 0, len(resp))
 	for _, reg := range resp {
-		switch reg.RegProvider {
-		case config.RegistryTypeSWR:
-			reg.SecretKey = util.ComputeHmacSha256(reg.AccessKey, reg.SecretKey)
-			reg.AccessKey = fmt.Sprintf("%s@%s", reg.Region, reg.AccessKey)
-		case config.RegistryTypeAWS:
-			realAK, realSK, err := commonutil.GetAWSRegistryCredential(reg.ID.Hex(), reg.AccessKey, reg.SecretKey, reg.Region)
+		if _, err := commonutil.DecodeRegistry(reg); err != nil {
+			// skip this registry so that one broken ECR credential does not fail every other registry
+			log.Errorf("Failed to get the real credential of registry: %s(%s), it is skipped, error: %s", reg.RegAddr, reg.ID.Hex(), err)
+			continue
+		}
+		if len(encryptedKey) > 0 {
+			reg.SecretKey, err = crypto.AesEncryptByKey(reg.SecretKey, aesKey.PlainText)
 			if err != nil {
-				err = fmt.Errorf("Failed to get keypair from aws registry credential, error: %w", err)
+				err = fmt.Errorf("RegistryNamespace.List AesEncryptByKey error: %w", err)
 				log.Error(err)
 				return nil, err
 			}
-			reg.AccessKey = realAK
-			reg.SecretKey = realSK
 		}
-		if len(encryptedKey) == 0 {
-			continue
-		}
-		reg.SecretKey, err = crypto.AesEncryptByKey(reg.SecretKey, aesKey.PlainText)
-		if err != nil {
-			err = fmt.Errorf("RegistryNamespace.List AesEncryptByKey error: %w", err)
-			log.Error(err)
-			return nil, err
-		}
+		ret = append(ret, reg)
 	}
-	return resp, nil
+	return ret, nil
 }
 
 func EnsureDefaultRegistrySecret(namespace, registryId, clusterID string, log *zap.SugaredLogger) error {

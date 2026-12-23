@@ -118,6 +118,7 @@ func OpenAPIListRegistry(c *gin.Context) {
 			Provider:  config.RegistryProvider(reg.RegProvider),
 			Region:    reg.Region,
 			IsDefault: reg.IsDefault,
+			AuthType:  reg.AuthType,
 			Namespace: reg.Namespace,
 		})
 	}
@@ -167,6 +168,7 @@ func OpenAPIListProjectRegistry(c *gin.Context) {
 			Provider:  config.RegistryProvider(reg.RegProvider),
 			Region:    reg.Region,
 			IsDefault: reg.IsDefault,
+			AuthType:  reg.AuthType,
 			Namespace: reg.Namespace,
 		})
 	}
@@ -201,6 +203,7 @@ func OpenAPIGetRegistry(c *gin.Context) {
 		Provider:  config.RegistryProvider(registry.RegProvider),
 		Region:    registry.Region,
 		IsDefault: registry.IsDefault,
+		AuthType:  registry.AuthType,
 		Namespace: registry.Namespace,
 	}
 	ctx.Resp = ret
@@ -240,6 +243,19 @@ func OpenAPIUpdateRegistry(c *gin.Context) {
 	registryInfo.RegProvider = string(args.Provider)
 	registryInfo.Region = args.Region
 	registryInfo.IsDefault = args.IsDefault
+	if args.AuthType != "" {
+		registryInfo.AuthType = args.AuthType
+	}
+	// Only ECR accepts AK/SK here; switching from iam_role requires explicit auth_type=access_key.
+	// other providers keep the original update behavior and their stored AK/SK
+	if registryInfo.RegProvider == config.RegistryTypeAWS && (args.AccessKey != "" || args.SecretKey != "") {
+		if registryInfo.UseIAMRole() {
+			ctx.RespErr = e.ErrInvalidParam.AddDesc("AK/SK cannot be supplied with iam_role; set auth_type=access_key to switch authentication")
+			return
+		}
+		registryInfo.AccessKey = args.AccessKey
+		registryInfo.SecretKey = args.SecretKey
+	}
 
 	if err := registryInfo.Validate(); err != nil {
 		ctx.RespErr = e.ErrInvalidParam.AddErr(err)
