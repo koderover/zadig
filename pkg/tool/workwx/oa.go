@@ -24,14 +24,16 @@ import (
 )
 
 func BuildApprovalSummary(lines ...string) []*ApprovalSummary {
-	var summaries []*ApprovalSummary
-	for _, line := range lines {
-		text := strings.Join(strings.Fields(line), " ")
-		summaries = append(summaries, &ApprovalSummary{
-			SummaryInfo: []*GeneralText{{Text: text, Lang: LanguageCN}},
-		})
+	if len(lines) == 0 {
+		return nil
 	}
-	return summaries
+	parts := make([]string, 0, len(lines))
+	for _, line := range lines {
+		parts = append(parts, strings.Join(strings.Fields(line), " "))
+	}
+	return []*ApprovalSummary{{
+		SummaryInfo: []*GeneralText{{Text: strings.Join(parts, "\n"), Lang: LanguageCN}},
+	}}
 }
 
 type createApprovalTemplateReq struct {
