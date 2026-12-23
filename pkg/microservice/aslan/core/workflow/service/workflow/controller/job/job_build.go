@@ -584,7 +584,7 @@ func (j BuildJobController) ToTask(taskID int64) ([]*commonmodels.JobTask, error
 		if jobTask.Infrastructure == setting.JobVMInfrastructure {
 			scripts = append(scripts, strings.Split(replaceWrapLine(buildInfo.Scripts), "\n")...)
 		} else {
-			if needRegistry {
+			if needRegistry && registry.HasCredentials() {
 				scripts = append(scripts, dockerLoginCmd)
 			}
 			scripts = append(scripts, strings.Split(replaceWrapLine(buildInfo.Scripts), "\n")...)
@@ -740,7 +740,7 @@ func (j BuildJobController) ToTask(taskID int64) ([]*commonmodels.JobTask, error
 		// init post build shell step
 		if buildInfo.PostBuild != nil && buildInfo.PostBuild.Scripts != "" {
 			scripts := make([]string, 0)
-			if needRegistry {
+			if needRegistry && registry.HasCredentials() {
 				scripts = append(scripts, dockerLoginCmd)
 			}
 			scripts = append(scripts, strings.Split(replaceWrapLine(buildInfo.PostBuild.Scripts), "\n")...)

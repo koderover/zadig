@@ -244,36 +244,39 @@ func mergeDefaultRegistryCredential(secret *corev1.Secret, reg *commonmodels.Reg
 
 	_, targetExisted := dockerConfig[reg.RegAddr]
 	managedAddress := secret.Annotations[zadigCreatedRegistryAddressAnnotation]
-	if managedAddress != "" && managedAddress != reg.RegAddr {
+	if managedAddress != "" && (managedAddress != reg.RegAddr || !reg.HasCredentials()) {
 		delete(dockerConfig, managedAddress)
 		delete(secret.Annotations, zadigCreatedRegistryAddressAnnotation)
 	}
 
-	credential, err := json.Marshal(dockerConfigCredential{
-		Username: reg.AccessKey,
-		Password: reg.SecretKey,
-		Email:    defaultRegistrySecretEmail,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to marshal registry credential for %s: %w", reg.RegAddr, err)
-	}
-	dockerConfig[reg.RegAddr] = credential
-
-	switch {
-	case managedAddress == reg.RegAddr:
-	case !targetExisted:
-		if secret.Annotations == nil {
-			secret.Annotations = make(map[string]string)
+	if reg.HasCredentials() {
+		credential, err := json.Marshal(dockerConfigCredential{
+			Username: reg.AccessKey,
+			Password: reg.SecretKey,
+			Email:    defaultRegistrySecretEmail,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to marshal registry credential for %s: %w", reg.RegAddr, err)
 		}
-		secret.Annotations[zadigCreatedRegistryAddressAnnotation] = reg.RegAddr
-	default:
-		delete(secret.Annotations, zadigCreatedRegistryAddressAnnotation)
+		dockerConfig[reg.RegAddr] = credential
+
+		switch {
+		case managedAddress == reg.RegAddr:
+		case !targetExisted:
+			if secret.Annotations == nil {
+				secret.Annotations = make(map[string]string)
+			}
+			secret.Annotations[zadigCreatedRegistryAddressAnnotation] = reg.RegAddr
+		default:
+			delete(secret.Annotations, zadigCreatedRegistryAddressAnnotation)
+		}
 	}
 
-	secret.Data[defaultRegistrySecretDataKey], err = json.Marshal(dockerConfig)
+	data, err := json.Marshal(dockerConfig)
 	if err != nil {
 		return fmt.Errorf("failed to marshal %s for secret %s/%s: %w", defaultRegistrySecretDataKey, secret.Namespace, secret.Name, err)
 	}
+	secret.Data[defaultRegistrySecretDataKey] = data
 	return nil
 }
 
