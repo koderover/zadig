@@ -18,10 +18,10 @@ package jobcontroller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
-	"github.com/pkg/errors"
 	"go.uber.org/zap"
 	"k8s.io/client-go/rest"
 	crClient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,6 +32,7 @@ import (
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/kube"
 	"github.com/koderover/zadig/v2/pkg/setting"
+	"github.com/koderover/zadig/v2/pkg/util"
 )
 
 type HelmChartDeployJobCtl struct {
@@ -133,36 +134,61 @@ func (c *HelmChartDeployJobCtl) Run(ctx context.Context) {
 
 	timeOut := c.timeout()
 
-	done := make(chan bool)
-	go func(chan bool) {
-		if err = kube.DeploySingleHelmRelease(productInfo, productChartService, nil, nil, c.jobTaskSpec.MaxHistory, timeOut, c.workflowCtx.WorkflowTaskCreatorUsername, false); err != nil {
-			err = errors.WithMessagef(
-				err,
-				"failed to upgrade helm chart %s/%s",
-				c.namespace, deploy.ReleaseName)
-			done <- false
-		} else {
-			done <- true
-		}
-	}(done)
+	deployTimeout := time.Duration(timeOut)*time.Second + time.Minute
+	target := c.namespace + "/" + deploy.ReleaseName
+	maxHistory := c.jobTaskSpec.MaxHistory
+	user := c.workflowCtx.WorkflowTaskCreatorUsername
 
-	if !c.jobTaskSpec.SkipCheckRunStatus {
-		// we add timeout check here in case helm stuck in pending status
-		select {
-		case result := <-done:
-			if !result {
-				logError(c.job, err.Error(), c.logger)
-				return
+	if c.jobTaskSpec.SkipCheckRunStatus {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			msg := fmt.Sprintf("failed to upgrade helm chart %s: %v", target, ctxErr)
+			logError(c.job, msg, c.logger)
+			if ctxErr == context.DeadlineExceeded {
+				c.job.Status = config.StatusTimeout
+			} else {
+				c.job.Status = config.StatusCancelled
 			}
-
-			break
-		case <-time.After(time.Second*time.Duration(timeOut) + time.Minute):
-			err = fmt.Errorf("failed to upgrade relase for service: %s, timeout", deploy.ReleaseName)
-		}
-		if err != nil {
-			logError(c.job, err.Error(), c.logger)
 			return
 		}
+
+		util.Go(func() {
+			deployCtx, cancel := context.WithTimeout(context.Background(), deployTimeout)
+			defer cancel()
+			if err := kube.DeploySingleHelmReleaseWithContext(deployCtx, productInfo, productChartService, nil, nil, maxHistory, timeOut, user, false); err != nil {
+				c.logger.Errorf("failed to upgrade helm chart %s: %v", target, err)
+			}
+		})
+		c.job.Status = config.StatusPassed
+		return
+	}
+
+	deadline := time.Now().Add(deployTimeout)
+	deployCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+
+	done := make(chan error, 1)
+	util.Go(func() {
+		done <- kube.DeploySingleHelmReleaseWithContext(deployCtx, productInfo, productChartService, nil, nil, maxHistory, timeOut, user, false)
+	})
+
+	select {
+	case err = <-done:
+		if err != nil && deployCtx.Err() != nil {
+			err = deployCtx.Err()
+		}
+	case <-deployCtx.Done():
+		err = deployCtx.Err()
+	}
+	if err != nil {
+		msg := fmt.Sprintf("failed to upgrade helm chart %s: %v", target, err)
+		logError(c.job, msg, c.logger)
+		switch {
+		case errors.Is(err, context.Canceled):
+			c.job.Status = config.StatusCancelled
+		case errors.Is(err, context.DeadlineExceeded):
+			c.job.Status = config.StatusTimeout
+		}
+		return
 	}
 
 	c.job.Status = config.StatusPassed

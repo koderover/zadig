@@ -17,6 +17,7 @@ func TestHelmClientCloneRendersWithClusterVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	client.ClusterID = "cluster-1"
 	client.KubeVersion, err = chartutil.ParseKubeVersion("v1.30.0")
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +26,12 @@ func TestHelmClientCloneRendersWithClusterVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if clone.ClusterID != "cluster-1" {
+		t.Fatalf("expected clone ClusterID %q, got %q", "cluster-1", clone.ClusterID)
+	}
+
+	origReleases := clone.ActionConfig.Releases
+	origKubeClient := clone.ActionConfig.KubeClient
 
 	chartDir := t.TempDir()
 	err = chartutil.SaveDir(&chart.Chart{
@@ -51,5 +58,11 @@ func TestHelmClientCloneRendersWithClusterVersion(t *testing.T) {
 	}
 	if !strings.Contains(string(manifest), `kubeVersion: "v1.30.0"`) {
 		t.Fatalf("rendered manifest does not use the cluster version:\n%s", manifest)
+	}
+	if clone.ActionConfig.Releases != origReleases {
+		t.Fatalf("TemplateChart mutated ActionConfig.Releases")
+	}
+	if clone.ActionConfig.KubeClient != origKubeClient {
+		t.Fatalf("TemplateChart mutated ActionConfig.KubeClient")
 	}
 }

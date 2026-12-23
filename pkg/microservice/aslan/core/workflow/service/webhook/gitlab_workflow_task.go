@@ -176,6 +176,9 @@ type gitlabPushEventMatcher struct {
 
 func (gpem *gitlabPushEventMatcher) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gpem.event
+	if isGitlabBranchDeletionPushEvent(ev) {
+		return false, nil
+	}
 	if !checkRepoNamespaceMatch(hookRepo, ev.Project.PathWithNamespace) {
 		return false, nil
 	}

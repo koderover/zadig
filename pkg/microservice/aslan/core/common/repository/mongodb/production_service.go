@@ -216,6 +216,9 @@ func (c *ProductionServiceColl) ListMaxRevisions(opt *ServiceListOption) ([]*mod
 		if opt.BuildName != "" {
 			postMatch["build_name"] = opt.BuildName
 		}
+		if opt.RepoName != "" {
+			postMatch["repo_name"] = opt.RepoName
+		}
 
 		if len(opt.NotInServices) > 0 {
 			var srs []bson.D
@@ -447,6 +450,7 @@ func (c *ProductionServiceColl) listMaxRevisions(preMatch, postMatch bson.M) ([]
 				"template_id": bson.M{"$last": "$template_id"},
 				"create_from": bson.M{"$last": "$create_from"},
 				"source":      bson.M{"$last": "$source"},
+				"repo_name":   bson.M{"$last": "$repo_name"},
 			},
 		},
 	}
@@ -461,6 +465,7 @@ func (c *ProductionServiceColl) listMaxRevisions(preMatch, postMatch bson.M) ([]
 	if err != nil {
 		return nil, err
 	}
+	defer cursor.Close(context.TODO())
 
 	if err := cursor.All(context.TODO(), &pipeResp); err != nil {
 		return nil, err
@@ -477,11 +482,12 @@ func (c *ProductionServiceColl) listMaxRevisions(preMatch, postMatch bson.M) ([]
 	}
 
 	query := bson.M{"_id": bson.M{"$in": ids}}
-	cursor, err = c.Collection.Find(context.TODO(), query)
+	findCursor, err := c.Collection.Find(context.TODO(), query)
 	if err != nil {
 		return nil, err
 	}
-	err = cursor.All(context.TODO(), &resp)
+	defer findCursor.Close(context.TODO())
+	err = findCursor.All(context.TODO(), &resp)
 	if err != nil {
 		return nil, err
 	}

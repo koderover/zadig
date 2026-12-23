@@ -97,7 +97,33 @@ func SkipUpgradeCRDsForAll(skip bool) SkipUpgradeCRDsFunc {
 	return func(*templatemodels.ServiceRender) bool { return true }
 }
 
+const maxGlobalHelmUpgradeConcurrency = 6
+
+var globalHelmUpgradeSem = make(chan struct{}, maxGlobalHelmUpgradeConcurrency)
+
 func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry bool, helmClient *helmtool.HelmClient) error {
+	return InstallOrUpgradeHelmChartWithValuesWithContext(context.Background(), param, isRetry, helmClient)
+}
+
+func InstallOrUpgradeHelmChartWithValuesWithContext(ctx context.Context, param *ReleaseInstallParam, isRetry bool, helmClient *helmtool.HelmClient) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case globalHelmUpgradeSem <- struct{}{}:
+		defer func() { <-globalHelmUpgradeSem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Helm can continue in the background after cancellation. Only cancel while queued.
+	ctx = context.WithoutCancel(ctx)
+
 	namespace, valuesYaml, renderChart, serviceObj := param.Namespace, param.MergedValues, param.RenderChart, param.ServiceObj
 	chartPath, err := PreLoadHelmServiceChart(serviceObj, param.Production, &chartInstantiateDeploy{
 		ChartName:                renderChart.ChartName,
@@ -131,15 +157,9 @@ func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry boo
 	}
 
 	// If the target environment is a shared environment and a sub env, we need to clear the deployed K8s Service.
-	ctx := context.TODO()
 	err = EnsureDeletePreCreatedServices(ctx, param.ProductName, param.Namespace, chartSpec, helmClient)
 	if err != nil {
 		return fmt.Errorf("failed to ensure deleting pre-created K8s Services for product %q in namespace %q: %s", param.ProductName, param.Namespace, err)
-	}
-
-	helmClient, err = helmClient.Clone()
-	if err != nil {
-		return fmt.Errorf("failed to clone helm client: %s", err)
 	}
 
 	var release *release.Release
@@ -158,18 +178,28 @@ func InstallOrUpgradeHelmChartWithValues(param *ReleaseInstallParam, isRetry boo
 		}
 	}
 
-	restCfg := helmClient.RestConfig
-	if restCfg == nil {
-		return fmt.Errorf("failed to get kubernetes client set, err: helm client rest config is nil")
-	}
-
-	clientSet, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return fmt.Errorf("failed to get kubernetes client set, err: %v", err)
-	}
-	err = cleanupStuckWorkloads(clientSet, stuckDeployments, stuckStatefulSets, log.SugaredLogger())
-	if err != nil {
-		return fmt.Errorf("failed to cleanup stuck workloads, err: %v", err)
+	if len(stuckDeployments) > 0 || len(stuckStatefulSets) > 0 {
+		var clientSet *kubernetes.Clientset
+		if helmClient.ClusterID != "" {
+			clientSet, err = clientmanager.NewKubeClientManager().GetKubernetesClientSet(helmClient.ClusterID)
+			if err != nil {
+				log.Warnf("failed to get cached kubernetes client set for cluster %s, falling back to RestConfig: %v", helmClient.ClusterID, err)
+			}
+		}
+		if clientSet == nil {
+			restCfg := helmClient.RestConfig
+			if restCfg == nil {
+				return fmt.Errorf("failed to get kubernetes client set, err: helm client rest config is nil")
+			}
+			clientSet, err = kubernetes.NewForConfig(restCfg)
+			if err != nil {
+				return fmt.Errorf("failed to get kubernetes client set, err: %v", err)
+			}
+		}
+		err = cleanupStuckWorkloads(clientSet, stuckDeployments, stuckStatefulSets, log.SugaredLogger())
+		if err != nil {
+			return fmt.Errorf("failed to cleanup stuck workloads, err: %v", err)
+		}
 	}
 
 	return nil
@@ -676,6 +706,17 @@ func EnsureDeleteZadigServiceBySvcName(ctx context.Context, env *commonmodels.Pr
 }
 func DeploySingleHelmRelease(product *commonmodels.Product, productSvc *commonmodels.ProductService,
 	svcTemp *commonmodels.Service, images []string, maxHistory, timeout int, user string, skipUpgradeCRDs bool) error {
+	return DeploySingleHelmReleaseWithContext(context.Background(), product, productSvc, svcTemp, images, maxHistory, timeout, user, skipUpgradeCRDs)
+}
+
+func DeploySingleHelmReleaseWithContext(ctx context.Context, product *commonmodels.Product, productSvc *commonmodels.ProductService,
+	svcTemp *commonmodels.Service, images []string, maxHistory, timeout int, user string, skipUpgradeCRDs bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	chartInfo := productSvc.GetServiceRender()
 
 	var (
@@ -769,7 +810,7 @@ func DeploySingleHelmRelease(product *commonmodels.Product, productSvc *commonmo
 	}
 
 	// when replace image, should not wait
-	err = InstallOrUpgradeHelmChartWithValues(param, false, helmClient)
+	err = InstallOrUpgradeHelmChartWithValuesWithContext(ctx, param, false, helmClient)
 	if err != nil {
 		return err
 	}
