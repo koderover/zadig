@@ -190,6 +190,10 @@ func OpenAPIDeleteDockerfileTemplate(c *gin.Context) {
 	}
 	internalhandler.InsertOperationLog(c, ctx.UserName+"(OpenAPI)", "", "删除", "模板库-Dockerfile", c.Param("id"), c.Param("id"), "", types.RequestBodyTypeJSON, ctx.Logger)
 	if err := templateservice.DeleteDockerfileTemplate(c.Param("id"), ctx.Logger); err != nil {
-		ctx.RespErr = e.ErrDeleteTemplate.AddErr(err)
+		if _, ok := err.(*e.HTTPError); ok {
+			ctx.RespErr = err
+		} else {
+			ctx.RespErr = e.NewWithDesc(e.ErrDeleteTemplate, err.Error())
+		}
 	}
 }
