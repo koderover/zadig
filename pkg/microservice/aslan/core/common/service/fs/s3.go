@@ -23,8 +23,6 @@ import (
 	"path"
 	"path/filepath"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/otiai10/copy"
 	"go.uber.org/zap"
 
@@ -115,9 +113,6 @@ func CopyArchivedFileInS3(sourceName, targetName, s3Base string) error {
 	}
 	sourcePath := filepath.Join(storage.Subfolder, s3Base, sourceName+".tar.gz")
 	targetPath := filepath.Join(storage.Subfolder, s3Base, targetName+".tar.gz")
-	if _, err = client.HeadObject(&s3.HeadObjectInput{Bucket: aws.String(storage.Bucket), Key: aws.String(sourcePath)}); err != nil {
-		return err
-	}
 	return client.CopyObject(storage.Bucket, sourcePath, targetPath)
 }
 
