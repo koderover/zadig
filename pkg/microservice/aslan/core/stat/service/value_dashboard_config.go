@@ -64,7 +64,12 @@ func GetValueDashboardConfig(ctx context.Context, year int) (*ValueConfigRespons
 		return nil, err
 	}
 
-	defaults, err := buildDefaultValueConfig(ctx, period)
+	jobs, err := collectValueJobStats(ctx, period, false, true)
+	if err != nil {
+		log.Errorf("计算 %d 年价值模型默认配置失败: %v", year, err)
+		return nil, e.NewWithDesc(e.ErrInternalError, "价值模型默认配置计算失败，请稍后重试")
+	}
+	defaults, err := buildDefaultValueConfig(ctx, period, jobs)
 	if err != nil {
 		log.Errorf("计算 %d 年价值模型默认配置失败: %v", year, err)
 		return nil, e.NewWithDesc(e.ErrInternalError, "价值模型默认配置计算失败，请稍后重试")
@@ -162,41 +167,8 @@ func validateValueConfig(cfg *models.ValueConfig) error {
 //     例如 30 秒约为 0.0083 小时，会变成 0.01，再乘以 1.3 仍是 0.01，节省时间被算成 0。
 //   - 从建项到首次上线周期、单次故障损失、研发综合年薪无法统计，「当前」使用固定值。
 //   - 单服务资源消耗没有资源价格和用量历史，不按增加 30% 计算，前后都使用固定值。
-func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod) (*models.ValueConfig, error) {
+func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod, jobs valueJobStats) (*models.ValueConfig, error) {
 	start, end := period.Start.Unix(), period.End.Unix()
-	production, nonProduction := true, false
-	// 各项平均耗时只取执行成功的任务。
-	passedJobs := func(types []string, production *bool) *commonrepo.JobDurationStatOption {
-		return &commonrepo.JobDurationStatOption{
-			StartTime:  start,
-			EndTime:    end,
-			Types:      types,
-			Statuses:   []string{string(config.StatusPassed)},
-			Production: production,
-		}
-	}
-
-	build, err := averageJobDuration(ctx, passedJobs([]string{string(config.JobZadigBuild)}, nil), secondsPerMinute, defaultBuildMinutes)
-	if err != nil {
-		return nil, fmt.Errorf("统计构建耗时失败: %w", err)
-	}
-	nonProdDeploy, err := averageJobDuration(ctx, passedJobs(valueDeployJobTypes, &nonProduction), secondsPerMinute, defaultNonProdDeployMinutes)
-	if err != nil {
-		return nil, fmt.Errorf("统计非生产部署耗时失败: %w", err)
-	}
-	// 单独执行的测试也会创建工作流任务，记录为 zadig-test 任务，这里一并统计。
-	test, err := averageJobDuration(ctx, passedJobs([]string{string(config.JobZadigTesting)}, nil), secondsPerMinute, defaultTestMinutes)
-	if err != nil {
-		return nil, fmt.Errorf("统计测试耗时失败: %w", err)
-	}
-	prodDeploy, err := averageJobDuration(ctx, passedJobs(valueDeployJobTypes, &production), secondsPerHour, defaultProdDeployHours)
-	if err != nil {
-		return nil, fmt.Errorf("统计生产部署耗时失败: %w", err)
-	}
-	change, err := averageJobDuration(ctx, passedJobs(valueChangeJobTypes, nil), secondsPerHour, defaultChangeHours)
-	if err != nil {
-		return nil, fmt.Errorf("统计配置/数据变更耗时失败: %w", err)
-	}
 	releasePrepare, err := releasePrepareDuration(ctx, start, end)
 	if err != nil {
 		return nil, err
@@ -208,12 +180,12 @@ func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod) (*models.
 
 	return &models.ValueConfig{
 		Delivery: models.ValueDeliveryConfig{
-			Build:          increasedPair(build),
-			NonProdDeploy:  increasedPair(nonProdDeploy),
-			Test:           increasedPair(test),
+			Build:          increasedPair(jobs.build.averageDuration(secondsPerMinute, defaultBuildMinutes)),
+			NonProdDeploy:  increasedPair(jobs.nonProdDeploy.averageDuration(secondsPerMinute, defaultNonProdDeployMinutes)),
+			Test:           increasedPair(jobs.test.averageDuration(secondsPerMinute, defaultTestMinutes)),
 			ReleasePrepare: increasedPair(releasePrepare),
-			ProdDeploy:     increasedPair(prodDeploy),
-			Change:         increasedPair(change),
+			ProdDeploy:     increasedPair(jobs.prodDeploy.averageDuration(secondsPerHour, defaultProdDeployHours)),
+			Change:         increasedPair(jobs.change.averageDuration(secondsPerHour, defaultChangeHours)),
 			FirstRelease:   increasedPair(defaultFirstReleaseDays),
 		},
 		Incident: models.ValueIncidentConfig{
@@ -227,34 +199,12 @@ func buildDefaultValueConfig(ctx context.Context, period *ValuePeriod) (*models.
 	}, nil
 }
 
-// averageJobDuration 返回任务的平均耗时，按 unitSeconds 换算单位，不做舍入。
-// 耗时为 0 的任务（例如 1 秒内完成）也计入平均值；只有完全没有任务时才返回 fallback。
-func averageJobDuration(ctx context.Context, opt *commonrepo.JobDurationStatOption, unitSeconds, fallback float64) (float64, error) {
-	stat, err := commonrepo.NewJobInfoColl().GetJobDurationStat(ctx, opt)
-	if err != nil {
-		return 0, err
-	}
-	if stat.Count == 0 {
-		return fallback, nil
-	}
-	return float64(stat.TotalDuration) / float64(stat.Count) / unitSeconds, nil
-}
-
 // releasePrepareDuration 返回发布计划结束规划时间减去开始规划时间的平均值，单位为小时。
 func releasePrepareDuration(ctx context.Context, start, end int64) (float64, error) {
-	plans, err := commonrepo.NewReleasePlanColl().ListPlanningFinished(ctx, start, end)
+	prepareCount, prepareSeconds, err := commonrepo.NewReleasePlanColl().PlanningDurationStats(ctx, start, end)
 	if err != nil {
 		return 0, fmt.Errorf("统计发布计划耗时失败: %w", err)
 	}
-
-	var prepareCount, prepareSeconds int64
-	for _, plan := range plans {
-		if plan.PlanningTime > 0 && plan.FinishPlanningTime >= plan.PlanningTime {
-			prepareCount++
-			prepareSeconds += plan.FinishPlanningTime - plan.PlanningTime
-		}
-	}
-
 	if prepareCount == 0 {
 		return defaultReleasePrepareHours, nil
 	}

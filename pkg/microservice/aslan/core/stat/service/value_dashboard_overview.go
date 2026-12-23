@@ -91,14 +91,7 @@ func GetValueOverview(ctx context.Context, year int) (*ValueOverview, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := saved
-	if cfg == nil {
-		if cfg, err = buildDefaultValueConfig(ctx, period); err != nil {
-			log.Errorf("计算 %d 年价值模型默认配置失败: %v", year, err)
-			return nil, e.NewWithDesc(e.ErrInternalError, "价值模型默认配置计算失败，请稍后重试")
-		}
-	}
-	return computeValueOverview(ctx, period, cfg)
+	return computeValueOverview(ctx, period, saved)
 }
 
 // PreviewValueOverview 按传入的配置计算价值测算结果，不保存配置。
@@ -121,10 +114,19 @@ func computeValueOverview(ctx context.Context, period *ValuePeriod, cfg *models.
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		var err error
-		if stats, err = collectValueStats(gctx, period); err != nil {
+		jobs, err := collectValueJobStats(gctx, period, true, cfg == nil)
+		if err == nil {
+			stats, err = collectValueStats(gctx, period, jobs)
+		}
+		if err != nil {
 			log.Errorf("统计 %d 年价值测算数据失败: %v", period.Year, err)
 			return e.NewWithDesc(e.ErrInternalError, "价值测算数据统计失败，请稍后重试")
+		}
+		if cfg == nil {
+			if cfg, err = buildDefaultValueConfig(gctx, period, jobs); err != nil {
+				log.Errorf("计算 %d 年价值模型默认配置失败: %v", period.Year, err)
+				return e.NewWithDesc(e.ErrInternalError, "价值模型默认配置计算失败，请稍后重试")
+			}
 		}
 		return nil
 	})

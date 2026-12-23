@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -46,54 +47,78 @@ func valueWorkdays(period *ValuePeriod) float64 {
 	return float64(weekdays) * valueWorkdaysPerYear / valueWeekdaysPerYear
 }
 
-// collectValueStats 统计价值测算用到的各类次数，各项互不依赖，同时查询。
-// 统计不区分触发方式，通过页面、OpenAPI、zadig-cli、Webhook、定时器执行的任务都会写入执行记录。
-func collectValueStats(ctx context.Context, period *ValuePeriod) (*ValueStats, error) {
-	start, end := period.Start.Unix(), period.End.Unix()
-	nonProduction := false
+type valueJobStat struct {
+	count, success, duration int64
+}
 
-	// 次数按实际执行的任务统计：成功、失败、超时、取消的任务都计入。
-	// 跳过的任务也会写入执行记录，但没有实际执行，不节省时间，因此不计入。
-	// 构建概况、部署概况的总次数沿用原有口径，计入跳过的任务，两者会略有差异。
-	// 调试运行不写入执行记录，不在统计范围内。
-	countJobs := func(ctx context.Context, types []string, production *bool) (int64, error) {
-		stat, err := commonrepo.NewJobInfoColl().GetJobDurationStat(ctx, &commonrepo.JobDurationStatOption{
-			StartTime:      start,
-			EndTime:        end,
-			Types:          types,
-			Production:     production,
-			ExcludeSkipped: true,
-		})
-		if err != nil {
-			return 0, err
-		}
-		return stat.Count, nil
+// averageDuration 按成功任务计算平均耗时，耗时为 0 也计入平均值。
+func (s valueJobStat) averageDuration(unitSeconds, fallback float64) float64 {
+	if s.success == 0 {
+		return fallback
 	}
+	return float64(s.duration) / float64(s.success) / unitSeconds
+}
 
-	stats := &ValueStats{}
+type valueJobStats struct {
+	build, nonProdDeploy, test, prodDeploy, change valueJobStat
+}
+
+// collectValueJobStats 一次查询获得用于测算的次数和用于默认配置的成功任务耗时。
+// 测算次数排除跳过的任务，构建和部署概况的总数仍按全部 Job 统计。
+func collectValueJobStats(ctx context.Context, period *ValuePeriod, needCounts, needDefaults bool) (valueJobStats, error) {
+	production, nonProduction := true, false
+	filters := []commonrepo.JobStatFilter{
+		{Types: []string{string(config.JobZadigBuild), string(config.JobZadigTesting)}, PassedOnly: !needCounts},
+		{Types: valueDeployJobTypes, Production: &nonProduction, PassedOnly: !needCounts},
+	}
+	if needDefaults {
+		filters = append(filters,
+			commonrepo.JobStatFilter{Types: valueDeployJobTypes, Production: &production, PassedOnly: true},
+			commonrepo.JobStatFilter{Types: valueChangeJobTypes, PassedOnly: true},
+		)
+	}
+	rows, err := commonrepo.NewJobInfoColl().GetJobTypeStats(ctx, period.Start.Unix(), period.End.Unix(), filters, needDefaults)
+	if err != nil {
+		return valueJobStats{}, fmt.Errorf("统计价值测算任务失败: %w", err)
+	}
+	var stats valueJobStats
+	for _, row := range rows {
+		var stat *valueJobStat
+		switch {
+		case row.Key.Type == string(config.JobZadigBuild):
+			stat = &stats.build
+		case row.Key.Type == string(config.JobZadigTesting):
+			stat = &stats.test
+		case slices.Contains(valueDeployJobTypes, row.Key.Type):
+			// 部署任务已按 production 为 true 或 false 过滤。
+			stat = &stats.nonProdDeploy
+			if row.Key.Production {
+				stat = &stats.prodDeploy
+			}
+		default:
+			stat = &stats.change
+		}
+		stat.count += row.Count
+		stat.success += row.Success
+		stat.duration += row.TotalDuration
+	}
+	return stats, nil
+}
+
+// collectValueStats 补齐价值测算需要的发布次数、项目数和服务数。
+func collectValueStats(ctx context.Context, period *ValuePeriod, jobs valueJobStats) (*ValueStats, error) {
+	start, end := period.Start.Unix(), period.End.Unix()
+	stats := &ValueStats{
+		BuildCount: jobs.build.count, NonProdDeployCount: jobs.nonProdDeploy.count, TestCount: jobs.test.count,
+	}
 	g, ctx := errgroup.WithContext(ctx)
-	g.Go(func() (err error) {
-		if stats.BuildCount, err = countJobs(ctx, []string{string(config.JobZadigBuild)}, nil); err != nil {
-			return fmt.Errorf("统计构建次数失败: %w", err)
+	g.Go(func() error {
+		releases, err := collectValueReleaseStats(ctx, period)
+		if err != nil {
+			return err
 		}
+		stats.ReleaseCount = releases.Total
 		return nil
-	})
-	g.Go(func() (err error) {
-		if stats.NonProdDeployCount, err = countJobs(ctx, valueDeployJobTypes, &nonProduction); err != nil {
-			return fmt.Errorf("统计非生产部署次数失败: %w", err)
-		}
-		return nil
-	})
-	g.Go(func() (err error) {
-		// 单独执行的测试也会创建工作流任务，记录为 zadig-test 任务，这里一并统计。
-		if stats.TestCount, err = countJobs(ctx, []string{string(config.JobZadigTesting)}, nil); err != nil {
-			return fmt.Errorf("统计测试次数失败: %w", err)
-		}
-		return nil
-	})
-	g.Go(func() (err error) {
-		stats.ReleaseCount, err = countValueReleases(ctx, period)
-		return err
 	})
 	g.Go(func() (err error) {
 		if stats.NewProjectCount, err = templaterepo.NewProductColl().CountByCreateTime(ctx, start, end); err != nil {

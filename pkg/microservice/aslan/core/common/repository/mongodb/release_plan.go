@@ -296,46 +296,39 @@ func (c *ReleasePlanColl) ListByCursor() (*mongo.Cursor, error) {
 	return c.Collection.Find(context.TODO(), query)
 }
 
-// ListPlanningFinished 列出结束规划时间在 [startTime, endTime) 内的发布计划，只返回统计耗时需要的时间字段。
-func (c *ReleasePlanColl) ListPlanningFinished(ctx context.Context, startTime, endTime int64) ([]*models.ReleasePlan, error) {
-	query := bson.M{
-		"finish_planning_time": bson.M{"$gte": startTime, "$lt": endTime},
+// PlanningDurationStats 返回有效规划的次数及总耗时（秒），耗时为 0 的计划也计入。
+func (c *ReleasePlanColl) PlanningDurationStats(ctx context.Context, start, end int64) (count, duration int64, err error) {
+	pipeline := []bson.M{
+		{"$match": bson.M{
+			"finish_planning_time": bson.M{"$gte": start, "$lt": end},
+			"planning_time":        bson.M{"$gt": 0},
+		}},
+		{"$project": bson.M{"duration": bson.M{"$subtract": bson.A{"$finish_planning_time", "$planning_time"}}}},
+		{"$match": bson.M{"duration": bson.M{"$gte": 0}}},
+		{"$group": bson.M{"_id": nil, "count": bson.M{"$sum": 1}, "duration": bson.M{"$sum": "$duration"}}},
 	}
-	opts := options.Find().SetProjection(bson.M{
-		"planning_time":        1,
-		"finish_planning_time": 1,
-	})
-
-	cursor, err := c.Collection.Find(ctx, query, opts)
-	if err != nil {
-		return nil, err
+	stats, err := aggregateStats[struct {
+		Count    int64 `bson:"count"`
+		Duration int64 `bson:"duration"`
+	}](ctx, c.Collection, pipeline)
+	if err != nil || len(stats) == 0 {
+		return 0, 0, err
 	}
-
-	resp := make([]*models.ReleasePlan, 0)
-	if err := cursor.All(ctx, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return stats[0].Count, stats[0].Duration, nil
 }
 
-// ListSucceeded 列出执行成功时间在 [startTime, endTime) 内、状态为执行成功的发布计划，只返回统计需要的时间字段。
-func (c *ReleasePlanColl) ListSucceeded(ctx context.Context, startTime, endTime int64) ([]*models.ReleasePlan, error) {
-	query := bson.M{
-		"status":       config.ReleasePlanStatusSuccess,
-		"success_time": bson.M{"$gte": startTime, "$lt": endTime},
-	}
-	opts := options.Find().SetProjection(bson.M{
-		"success_time": 1,
+type ReleasePlanMonthCount struct {
+	Month string `bson:"_id"`
+	Count int64  `bson:"count"`
+}
+
+// SucceededMonthlyCounts 按发布计划执行成功的时间统计各自然月的次数。
+func (c *ReleasePlanColl) SucceededMonthlyCounts(ctx context.Context, start, end int64) ([]ReleasePlanMonthCount, error) {
+	return aggregateStats[ReleasePlanMonthCount](ctx, c.Collection, []bson.M{
+		{"$match": bson.M{
+			"status":       config.ReleasePlanStatusSuccess,
+			"success_time": bson.M{"$gte": start, "$lt": end},
+		}},
+		{"$group": bson.M{"_id": monthGroupExpression("$success_time", start, end), "count": bson.M{"$sum": 1}}},
 	})
-
-	cursor, err := c.Collection.Find(ctx, query, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	resp := make([]*models.ReleasePlan, 0)
-	if err := cursor.All(ctx, &resp); err != nil {
-		return nil, err
-	}
-	return resp, nil
 }

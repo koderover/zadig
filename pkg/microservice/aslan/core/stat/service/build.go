@@ -17,11 +17,10 @@ limitations under the License.
 package service
 
 import (
-	"fmt"
+	"context"
 	"sort"
 	"time"
 
-	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
@@ -46,55 +45,30 @@ type dashboardBuildDaily struct {
 // GetBuildTotalAndSuccess 返回构建总次数、成功次数和每月趋势，时间范围为左闭右开 [StartDate, EndDate)。
 // 往年的结束时间传下一年 1 月 1 日零点，当年传当前时间。
 func GetBuildTotalAndSuccess(args *models.BuildStatOption, log *zap.SugaredLogger) (*dashboardBuild, error) {
-	// 趋势使用的每日构建统计按 create_time（当天零点）查询，且包含结束时间，这里减一秒，
-	// 与总次数的 [StartDate, EndDate) 保持一致，避免把结束时间那一天（例如下一年 1 月 1 日）算进趋势。
 	trendEnd := args.EndDate
-	if trendEnd > 0 {
-		trendEnd--
+	if now := time.Now().Unix(); args.StartDate <= 0 || trendEnd > now {
+		trendEnd = now
 	}
-	buildStats, err := repo.NewBuildStatColl().ListBuildStat(&models.BuildStatOption{StartDate: args.StartDate, EndDate: trendEnd})
+	months, err := commonrepo.NewJobInfoColl().GetMonthlyJobStats(context.Background(), commonrepo.MonthlyJobStatOption{
+		Types:     []string{string(config.JobZadigBuild)},
+		StartTime: args.StartDate, EndTime: trendEnd,
+		TrendStart: args.StartDate, TrendEnd: trendEnd,
+	})
 	if err != nil {
-		log.Errorf("failed to get monthly build trend, error: %s", err)
+		log.Errorf("failed to get monthly build stats, error: %s", err)
 		return nil, err
 	}
-
-	// 总次数和成功次数按传入的时间统计，供价值大盘按年查看；未传时间时统计全部历史数据。
-	buildJobStat, err := commonrepo.NewJobInfoColl().GetBuildJobsStats(args.StartDate, args.EndDate, []string{})
-	if err != nil && err != mongo.ErrNilDocument {
-		log.Errorf("failed to get total build job stats, error: %s", err)
-		return nil, fmt.Errorf("failed to get total build job stats, error: %s", err)
-	}
-
-	resp := &dashboardBuild{
-		DashboardBuildDailys: summarizeMonthlyBuilds(buildStats),
-	}
-
-	if buildJobStat != nil {
-		resp.Total = buildJobStat.Count
-		resp.Success = buildJobStat.Success
-	}
-
-	return resp, nil
-}
-
-// summarizeMonthlyBuilds 将每日构建统计按自然月合并，日期统一为月初，保持 data 的字段不变。
-func summarizeMonthlyBuilds(stats []*models.BuildStat) []*dashboardBuildDaily {
-	data := make([]*dashboardBuildDaily, 0)
-	months := make(map[string]*dashboardBuildDaily)
-	for _, stat := range stats {
-		date := time.Unix(stat.CreateTime, 0).Format("2006-01") + "-01"
-		point, ok := months[date]
-		if !ok {
-			point = &dashboardBuildDaily{Date: date}
-			months[date] = point
-			data = append(data, point)
+	resp := &dashboardBuild{DashboardBuildDailys: make([]*dashboardBuildDaily, 0, len(months))}
+	for _, month := range months {
+		resp.Total += month.Total
+		resp.Success += month.Success
+		if month.Date != "" {
+			resp.DashboardBuildDailys = append(resp.DashboardBuildDailys, &dashboardBuildDaily{
+				Date: month.Date, Success: month.Success, Failure: month.Failed + month.Timeout, Total: month.Total,
+			})
 		}
-		point.Success += stat.TotalSuccess
-		point.Failure += stat.TotalFailure + stat.TotalTimeout
-		point.Total += stat.TotalSuccess + stat.TotalFailure + stat.TotalTimeout
 	}
-	sort.Slice(data, func(i, j int) bool { return data[i].Date < data[j].Date })
-	return data
+	return resp, nil
 }
 
 func GetBuildStats(args *models.BuildStatOption, log *zap.SugaredLogger) (*dashboardBuild, error) {
