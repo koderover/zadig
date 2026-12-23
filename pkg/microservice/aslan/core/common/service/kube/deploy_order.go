@@ -47,8 +47,10 @@ func resourceGVKNKey(u *unstructured.Unstructured) string {
 	return fmt.Sprintf("%s-%s", u.GroupVersionKind(), u.GetName())
 }
 
-func resourceKindNameKey(u *unstructured.Unstructured) string {
-	return fmt.Sprintf("%s/%s", u.GetKind(), u.GetName())
+func resourceGroupKindNameKey(u *unstructured.Unstructured) string {
+	// All namespaced objects are applied to the same environment namespace.
+	// Different served versions of a resource refer to the same object.
+	return fmt.Sprintf("%s/%s", u.GroupVersionKind().GroupKind(), u.GetName())
 }
 
 func isCRD(u *unstructured.Unstructured) bool {
@@ -96,15 +98,15 @@ func deletionPriority(u *unstructured.Unstructured) int {
 func orderedResourcesToRemove(current, desired []*unstructured.Unstructured) []*unstructured.Unstructured {
 	keep := make(map[string]bool, len(desired))
 	for _, u := range desired {
-		keep[resourceKindNameKey(u)] = true
+		keep[resourceGroupKindNameKey(u)] = true
 	}
 	last := make(map[string]*unstructured.Unstructured, len(current))
 	for _, u := range current {
-		last[resourceKindNameKey(u)] = u
+		last[resourceGroupKindNameKey(u)] = u
 	}
 	ordered := make([]*unstructured.Unstructured, 0, len(current))
 	for _, u := range current {
-		key := resourceKindNameKey(u)
+		key := resourceGroupKindNameKey(u)
 		if !keep[key] && last[key] == u {
 			ordered = append(ordered, u)
 		}
