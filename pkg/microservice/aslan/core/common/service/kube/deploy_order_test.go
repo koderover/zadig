@@ -489,3 +489,34 @@ func TestAPIVersionChangePreservesResource(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginalManifestsAcrossVersions(t *testing.T) {
+	const manifest = "apiVersion: batch/v1beta1\nkind: CronJob\nmetadata:\n  name: backup"
+	current, resources, err := ManifestToUnstructured(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := originalManifestLookup(current, resources)
+	next := current[0].DeepCopy()
+	next.SetAPIVersion("batch/v1")
+	if got := lookup(next); got != manifest {
+		t.Fatalf("expected previous CronJob manifest, got %q", got)
+	}
+	next.SetAPIVersion("other.example.org/v1")
+	if lookup(next) != "" {
+		t.Fatal("unexpected match across API groups")
+	}
+}
+
+func TestOriginalManifestPrefersExactVersion(t *testing.T) {
+	const stable = "apiVersion: batch/v1\nkind: CronJob\nmetadata:\n  name: backup"
+	beta := strings.Replace(stable, "batch/v1", "batch/v1beta1", 1)
+	current, resources, err := ManifestToUnstructured(stable + "\n---\n" + beta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := originalManifestLookup(current, resources)
+	if got := lookup(current[0]); got != stable {
+		t.Fatalf("later beta manifest shadowed exact match: %q", got)
+	}
+}

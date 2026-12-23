@@ -285,6 +285,19 @@ func ManifestToUnstructured(manifest string) ([]*unstructured.Unstructured, map[
 	return resources, resourceMap, errList.ErrorOrNil()
 }
 
+func originalManifestLookup(current []*unstructured.Unstructured, resources map[string]*Resource) func(*unstructured.Unstructured) string {
+	manifests := make(map[string]string, len(resources))
+	for _, old := range current {
+		manifests[resourceGroupKindNameKey(old)] = resources[resourceGVKNKey(old)].Manifest
+	}
+	return func(u *unstructured.Unstructured) string {
+		if exact, ok := resources[resourceGVKNKey(u)]; ok {
+			return exact.Manifest
+		}
+		return manifests[resourceGroupKindNameKey(u)]
+	}
+}
+
 func CheckReleaseDuplicate(serviceName string, releaseName string, productInfo *commonmodels.Product) error {
 	for _, svc := range productInfo.GetSvcList() {
 		if svc.ServiceName == serviceName {
@@ -710,10 +723,12 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 			mapper.Reset()
 		}
 	}
+	lookupOriginal := originalManifestLookup(curResources, curResourceMap)
 	for _, u := range updateResources {
 		if isCRD(u) {
 			continue
 		}
+		originalYAML := lookupOriginal(u)
 		switch u.GetKind() {
 		case setting.Ingress:
 			ls := MergeLabels(labels, u.GetLabels())
@@ -729,11 +744,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 				log.Errorf("Failed to marshal ingress %s to YAML: %v", u.GetName(), marshalErr)
 				errList = multierror.Append(errList, marshalErr)
 				continue
-			}
-			gvkn := resourceGVKNKey(u)
-			originalYAML := ""
-			if curRes, ok := curResourceMap[gvkn]; ok {
-				originalYAML = curRes.Manifest
 			}
 			err = updater.CreateOrPatchIngressV2(context.TODO(), productInfo.ClusterID, namespace, originalYAML, string(targetYAML), applyParam.OverrideResource)
 			if err != nil {
@@ -753,11 +763,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 				log.Errorf("Failed to marshal service %s to YAML: %v", u.GetName(), marshalErr)
 				errList = multierror.Append(errList, marshalErr)
 				continue
-			}
-			gvkn := resourceGVKNKey(u)
-			originalYAML := ""
-			if curRes, ok := curResourceMap[gvkn]; ok {
-				originalYAML = curRes.Manifest
 			}
 			err = updater.CreateOrPatchServiceV2(context.TODO(), productInfo.ClusterID, namespace, originalYAML, string(targetYAML), applyParam.OverrideResource)
 			if err != nil {
@@ -869,11 +874,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 					errList = multierror.Append(errList, marshalErr)
 					continue
 				}
-				gvkn := resourceGVKNKey(u)
-				originalYAML := ""
-				if curRes, ok := curResourceMap[gvkn]; ok {
-					originalYAML = curRes.Manifest
-				}
 				err = updater.CreateOrPatchDeploymentV2(context.TODO(), productInfo.ClusterID, namespace, originalYAML, string(resYAML), applyParam.OverrideResource)
 				if err != nil {
 					log.Errorf("Failed to create or update %s, manifest is\n%v\n, error: %v", u.GetKind(), res, err)
@@ -905,11 +905,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 					errList = multierror.Append(errList, marshalErr)
 					continue
 				}
-				gvkn := resourceGVKNKey(u)
-				originalYAML := ""
-				if curRes, ok := curResourceMap[gvkn]; ok {
-					originalYAML = curRes.Manifest
-				}
 				err = updater.CreateOrPatchDaemonSet(context.TODO(), productInfo.ClusterID, namespace, originalYAML, string(resYAML), applyParam.OverrideResource)
 				if err != nil {
 					log.Errorf("Failed to create or update %s, manifest is\n%v\n, error: %v", u.GetKind(), res, err)
@@ -939,11 +934,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 					log.Errorf("Failed to marshal statefulset %s to YAML: %v", res.Name, marshalErr)
 					errList = multierror.Append(errList, marshalErr)
 					continue
-				}
-				gvkn := resourceGVKNKey(u)
-				originalYAML := ""
-				if curRes, ok := curResourceMap[gvkn]; ok {
-					originalYAML = curRes.Manifest
 				}
 				err = updater.CreateOrPatchStatefulSetV2(context.TODO(), productInfo.ClusterID, namespace, originalYAML, string(resYAML), applyParam.OverrideResource)
 				if err != nil {
@@ -1041,11 +1031,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 					errList = multierror.Append(errList, marshalErr)
 					continue
 				}
-				gvkn := resourceGVKNKey(u)
-				originalYAML := ""
-				if curRes, ok := curResourceMap[gvkn]; ok {
-					originalYAML = curRes.Manifest
-				}
 				err = updater.CreateOrPatchCronJobV2(context.TODO(), productInfo.ClusterID, namespace, originalYAML, string(resYAML), applyParam.OverrideResource)
 				if err != nil {
 					log.Errorf("Failed to create or update %s, manifest is\n%v\n, error: %v", u.GetKind(), obj, err)
@@ -1079,11 +1064,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 					errList = multierror.Append(errList, marshalErr)
 					continue
 				}
-				gvkn := resourceGVKNKey(u)
-				originalYAML := ""
-				if curRes, ok := curResourceMap[gvkn]; ok {
-					originalYAML = curRes.Manifest
-				}
 				err = updater.CreateOrPatchCronJobV2(context.TODO(), productInfo.ClusterID, namespace, originalYAML, string(resYAML), applyParam.OverrideResource)
 				if err != nil {
 					log.Errorf("Failed to create or update %s, manifest is\n%v\n, error: %v", u.GetKind(), obj, err)
@@ -1103,11 +1083,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 				errList = multierror.Append(errList, marshalErr)
 				continue
 			}
-			gvkn := resourceGVKNKey(u)
-			originalYAML := ""
-			if curRes, ok := curResourceMap[gvkn]; ok {
-				originalYAML = curRes.Manifest
-			}
 			err = updater.CreateOrPatchClusterRoleV2(context.TODO(), productInfo.ClusterID, originalYAML, string(targetYAML), applyParam.OverrideResource)
 			if err != nil {
 				log.Errorf("Failed to create or update %s, manifest is\n%v\n, error: %v", u.GetKind(), u, err)
@@ -1125,11 +1100,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 				log.Errorf("Failed to marshal clusterrolebinding %s to YAML: %v", u.GetName(), marshalErr)
 				errList = multierror.Append(errList, marshalErr)
 				continue
-			}
-			gvkn := resourceGVKNKey(u)
-			originalYAML := ""
-			if curRes, ok := curResourceMap[gvkn]; ok {
-				originalYAML = curRes.Manifest
 			}
 			err = updater.CreateOrPatchClusterRoleBindingV2(context.TODO(), productInfo.ClusterID, originalYAML, string(targetYAML), applyParam.OverrideResource)
 			if err != nil {
@@ -1151,11 +1121,6 @@ func CreateOrPatchResource(applyParam *ResourceApplyParam, log *zap.SugaredLogge
 				log.Errorf("Failed to marshal %s %s to YAML: %v", u.GetKind(), u.GetName(), marshalErr)
 				errList = multierror.Append(errList, marshalErr)
 				continue
-			}
-			gvkn := resourceGVKNKey(u)
-			originalYAML := ""
-			if curRes, ok := curResourceMap[gvkn]; ok {
-				originalYAML = curRes.Manifest
 			}
 
 			switch u.GetKind() {
