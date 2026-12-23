@@ -136,6 +136,11 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 			logError(c.job, msg, c.logger)
 			return
 		}
+		if currentTmplSvc.HelmChart == nil {
+			msg := fmt.Sprintf("service %s/%s revision %d has no Helm Chart configuration", currentTmplSvc.ProductName, currentTmplSvc.ServiceName, currentTmplSvc.Revision)
+			logError(c.job, msg, c.logger)
+			return
+		}
 
 		currentResourceMap, err = genHelmResourceMap(helmDeploySvc, productInfo, currentEnvSvc, currentTmplSvc, helmClient)
 		if err != nil {
@@ -152,6 +157,12 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 		logError(c.job, msg, c.logger)
 		return
 	}
+	if latestTmplSvc.HelmChart == nil {
+		msg := fmt.Sprintf("service %s/%s revision %d has no Helm Chart configuration", latestTmplSvc.ProductName, latestTmplSvc.ServiceName, latestTmplSvc.Revision)
+		logError(c.job, msg, c.logger)
+		return
+	}
+	chartValues := latestTmplSvc.HelmChart.ValuesYaml
 	newEnvService.DeployStrategy = setting.ServiceDeployStrategyDeploy
 	productInfo.ServiceDeployStrategy[c.jobTaskSpec.ServiceName] = setting.ServiceDeployStrategyDeploy
 	if slices.Contains(c.jobTaskSpec.DeployContents, config.DeployVars) && c.jobTaskSpec.OverrideKVs != "" {
@@ -168,7 +179,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 	finalValuesYaml := ""
 	if len(c.jobTaskSpec.DeployContents) == 1 && slices.Contains(c.jobTaskSpec.DeployContents, config.DeployImage) {
 		// only deploy image
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, latestTmplSvc.HelmChart.ValuesYaml, productInfo.DefaultValues, c.jobTaskSpec.GetDeployImages())
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, chartValues, productInfo.DefaultValues, c.jobTaskSpec.GetDeployImages())
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -176,7 +187,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 		}
 	} else if len(c.jobTaskSpec.DeployContents) == 1 && slices.Contains(c.jobTaskSpec.DeployContents, config.DeployConfig) {
 		// only deploy config
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, latestTmplSvc.HelmChart.ValuesYaml, productInfo.DefaultValues, nil)
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, chartValues, productInfo.DefaultValues, nil)
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -219,7 +230,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 			newEnvService.GetServiceRender().SetOverrideYaml(finalValuesYaml)
 		}
 
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, latestTmplSvc.HelmChart.ValuesYaml, productInfo.DefaultValues, images)
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, chartValues, productInfo.DefaultValues, images)
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
