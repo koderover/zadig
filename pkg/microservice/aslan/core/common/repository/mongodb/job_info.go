@@ -148,72 +148,6 @@ func (c *JobInfoColl) GetBuildJobs(startTime, endTime int64, projectName string)
 	return resp, err
 }
 
-func (c *JobInfoColl) GetBuildJobsStats(startTime, endTime int64, projectNames []string) (*models.ServiceDeployCountWithStatus, error) {
-	query := bson.M{}
-	if startTime > 0 && endTime > 0 {
-		query["start_time"] = bson.M{"$gte": startTime, "$lt": endTime}
-	}
-	query["type"] = config.JobZadigBuild
-
-	if len(projectNames) != 0 {
-		query["product_name"] = bson.M{"$in": projectNames}
-	}
-
-	pipeline := make([]bson.M, 0)
-	// find all the deployment jobs
-	pipeline = append(pipeline, bson.M{
-		"$match": query,
-	})
-
-	// group them by project, production and service and get the count of all/failed/success jobs
-	pipeline = append(pipeline, bson.M{
-		"$group": bson.M{
-			"_id":   1,
-			"count": bson.M{"$sum": 1},
-			"success": bson.M{"$sum": bson.M{
-				"$cond": bson.D{
-					{"if", bson.D{{"$eq", bson.A{"$status", "passed"}}}},
-					{"then", 1},
-					{"else", 0},
-				},
-			}},
-			"failed": bson.M{"$sum": bson.M{
-				"$cond": bson.D{
-					{"if", bson.D{{"$in", bson.A{"$status", bson.A{"timeout", "failed"}}}}},
-					{"then", 1},
-					{"else", 0},
-				},
-			}},
-		},
-	})
-
-	// then do a projection returning all the field back to its position
-	pipeline = append(pipeline, bson.M{
-		"$project": bson.M{
-			"_id":     0,
-			"count":   1,
-			"success": 1,
-			"failed":  1,
-		},
-	})
-
-	cursor, err := c.Aggregate(context.TODO(), pipeline)
-	if err != nil {
-		return nil, err
-	}
-
-	ok := cursor.Next(context.TODO())
-	if !ok {
-		return nil, nil
-	}
-
-	result := new(models.ServiceDeployCountWithStatus)
-	if err := cursor.Decode(&result); err != nil {
-		return nil, err
-	}
-	return result, err
-}
-
 func (c *JobInfoColl) GetDeployJobs(startTime, endTime int64, projectNames []string, productionType config.ProductionType) ([]*models.JobInfo, error) {
 	query := bson.M{}
 	query["start_time"] = bson.M{"$gte": startTime, "$lt": endTime}
@@ -697,6 +631,67 @@ func (c *JobInfoColl) GetDeployTrend(startTime, endTime int64, projectName []str
 	}
 	err = cursor.All(context.Background(), &resp)
 	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// ProductionDeployTask 是包含生产部署任务的一次工作流执行。
+type ProductionDeployTask struct {
+	WorkflowNameAndID `bson:",inline"`
+	// DeployTime 是该次执行在查询范围内最早的生产部署任务的开始时间。
+	DeployTime int64 `bson:"deploy_time"`
+}
+
+// ListProductionDeployTasksByCursor 列出生产部署任务开始时间在 [startTime, endTime) 内的工作流执行，同一次执行只返回一条。
+// 跳过的部署任务没有部署到生产环境，不计入；一次执行中的生产部署全部被跳过时，该执行不会返回。
+// 每次执行单独返回一条，不按工作流汇总成数组，避免单个工作流执行次数很多时超出 MongoDB 单个文档 16 MB 的限制。
+func (c *JobInfoColl) ListProductionDeployTasksByCursor(ctx context.Context, startTime, endTime int64, deployTypes []string, batchSize int32) (*mongo.Cursor, error) {
+	pipeline := []bson.M{
+		{"$match": bson.M{
+			"start_time": bson.M{"$gte": startTime, "$lt": endTime},
+			"type":       bson.M{"$in": deployTypes},
+			"production": true,
+			"status":     bson.M{"$ne": string(config.StatusSkipped)},
+		}},
+		{"$group": bson.M{
+			"_id":         bson.M{"workflow_name": "$workflow_name", "task_id": "$task_id"},
+			"deploy_time": bson.M{"$min": "$start_time"},
+		}},
+		{"$project": bson.M{"_id": 0, "workflow_name": "$_id.workflow_name", "task_id": "$_id.task_id", "deploy_time": 1}},
+	}
+
+	return c.Aggregate(ctx, pipeline, options.Aggregate().SetBatchSize(batchSize))
+}
+
+// ListProductionDeployedBefore 返回 tasks 中在 [earliest, before) 内已有生产部署任务的执行。
+// earliest 传这些执行中最早的工作流创建时间，执行创建之前不可能有部署，查询范围因此很小。
+func (c *JobInfoColl) ListProductionDeployedBefore(ctx context.Context, tasks []WorkflowNameAndID, earliest, before int64, deployTypes []string) ([]WorkflowNameAndID, error) {
+	resp := make([]WorkflowNameAndID, 0)
+	if len(tasks) == 0 {
+		return resp, nil
+	}
+
+	orConditions := make([]bson.M, 0, len(tasks))
+	for _, task := range tasks {
+		orConditions = append(orConditions, bson.M{"workflow_name": task.WorkflowName, "task_id": task.TaskID})
+	}
+	pipeline := []bson.M{
+		{"$match": bson.M{
+			"start_time": bson.M{"$gte": earliest, "$lt": before},
+			"type":       bson.M{"$in": deployTypes},
+			"production": true,
+			"status":     bson.M{"$ne": string(config.StatusSkipped)},
+			"$or":        orConditions,
+		}},
+		{"$group": bson.M{"_id": bson.M{"workflow_name": "$workflow_name", "task_id": "$task_id"}}},
+		{"$project": bson.M{"_id": 0, "workflow_name": "$_id.workflow_name", "task_id": "$_id.task_id"}},
+	}
+	cursor, err := c.Aggregate(ctx, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	if err := cursor.All(ctx, &resp); err != nil {
 		return nil, err
 	}
 	return resp, nil

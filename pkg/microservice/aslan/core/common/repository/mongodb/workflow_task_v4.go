@@ -53,8 +53,8 @@ type ListWorkflowTaskV4Option struct {
 }
 
 type WorkflowNameAndID struct {
-	WorkflowName string
-	TaskID       int64
+	WorkflowName string `bson:"workflow_name"`
+	TaskID       int64  `bson:"task_id"`
 }
 
 type ListWorkflowTaskV4ByNameAndIDsOption struct {
@@ -576,4 +576,29 @@ func (c *WorkflowTaskv4Coll) ListByFilter(filter *WorkFlowTaskFilter, pageNum, p
 		return nil, 0, err
 	}
 	return tasks, count, nil
+}
+
+type ReleaseWorkflowTask struct {
+	WorkflowNameAndID `bson:",inline"`
+	CreateTime        int64 `bson:"create_time"`
+}
+
+// ListReleaseTasks 只查成功且未关联发布计划的执行。已归档、已删除的历史执行仍参与统计。
+func (c *WorkflowTaskv4Coll) ListReleaseTasks(ctx context.Context, ids map[string][]int64) ([]ReleaseWorkflowTask, error) {
+	// 按工作流分组，使用 workflow_name、task_id 上的索引。
+	orConditions := make([]bson.M, 0, len(ids))
+	for workflow, taskIDs := range ids {
+		orConditions = append(orConditions, bson.M{"workflow_name": workflow, "task_id": bson.M{"$in": taskIDs}})
+	}
+	query := bson.M{"$or": orConditions, "status": config.StatusPassed, "release_plan": nil}
+	opts := options.Find().SetProjection(bson.M{"_id": 0, "workflow_name": 1, "task_id": 1, "create_time": 1})
+	cursor, err := c.Collection.Find(ctx, query, opts)
+	if err != nil {
+		return nil, err
+	}
+	var tasks []ReleaseWorkflowTask
+	if err := cursor.All(ctx, &tasks); err != nil {
+		return nil, err
+	}
+	return tasks, nil
 }

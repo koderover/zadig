@@ -1,4 +1,4 @@
-package handler
+package service
 
 import (
 	"context"
@@ -218,7 +218,7 @@ func TestAIReviewQueryRegression(t *testing.T) {
 			}
 		}
 		request := &AIReviewStatsOverviewRequest{AIReviewStatsTimeRange: AIReviewStatsTimeRange{StartTime: 600, EndTime: 1100}}
-		response, err := queryAIReviewOverview(ctx, request, AIReviewStatsScope{})
+		response, err := QueryAIReviewOverview(ctx, request, AIReviewStatsScope{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -17,11 +17,10 @@ limitations under the License.
 package service
 
 import (
-	"fmt"
+	"context"
 	"sort"
 	"time"
 
-	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
@@ -43,46 +42,32 @@ type dashboardBuildDaily struct {
 	Total   int    `json:"total"`
 }
 
+// GetBuildTotalAndSuccess 返回构建总次数、成功次数和每月趋势，时间范围为左闭右开 [StartDate, EndDate)。
+// 往年的结束时间传下一年 1 月 1 日零点，当年传当前时间。
 func GetBuildTotalAndSuccess(args *models.BuildStatOption, log *zap.SugaredLogger) (*dashboardBuild, error) {
-	buildWeeklyTrend, err := GetBuildTrendMeasure(args.StartDate, args.EndDate, []string{}, log)
+	trendEnd := args.EndDate
+	if now := time.Now().Unix(); args.StartDate <= 0 || trendEnd > now {
+		trendEnd = now
+	}
+	months, err := commonrepo.NewJobInfoColl().GetMonthlyJobStats(context.Background(), commonrepo.MonthlyJobStatOption{
+		Types:     []string{string(config.JobZadigBuild)},
+		StartTime: args.StartDate, EndTime: trendEnd,
+		TrendStart: args.StartDate, TrendEnd: trendEnd,
+	})
 	if err != nil {
-		if err == mongo.ErrNoDocuments {
-			return &dashboardBuild{
-				Total:                0,
-				Success:              0,
-				DashboardBuildDailys: nil,
-			}, nil
-		}
-		log.Errorf("failed to get weekly build trend, error: %s", err)
+		log.Errorf("failed to get monthly build stats, error: %s", err)
 		return nil, err
 	}
-
-	weeklyBuildData := make([]*dashboardBuildDaily, 0)
-
-	for _, weeklyData := range buildWeeklyTrend.Sum {
-		weeklyBuildData = append(weeklyBuildData, &dashboardBuildDaily{
-			Date:    time.Unix(weeklyData.Day, 0).Format(config.Date),
-			Success: weeklyData.Success,
-			Failure: weeklyData.Failure + weeklyData.Timeout,
-			Total:   weeklyData.Success + weeklyData.Failure + weeklyData.Timeout,
-		})
+	resp := &dashboardBuild{DashboardBuildDailys: make([]*dashboardBuildDaily, 0, len(months))}
+	for _, month := range months {
+		resp.Total += month.Total
+		resp.Success += month.Success
+		if month.Date != "" {
+			resp.DashboardBuildDailys = append(resp.DashboardBuildDailys, &dashboardBuildDaily{
+				Date: month.Date, Success: month.Success, Failure: month.Failed + month.Timeout, Total: month.Total,
+			})
+		}
 	}
-
-	buildJobStat, err := commonrepo.NewJobInfoColl().GetBuildJobsStats(0, 0, []string{})
-	if err != nil && err != mongo.ErrNilDocument {
-		log.Errorf("failed to get total build job stats, error: %s", err)
-		return nil, fmt.Errorf("failed to get total build job stats, error: %s", err)
-	}
-
-	resp := &dashboardBuild{
-		DashboardBuildDailys: weeklyBuildData,
-	}
-
-	if buildJobStat != nil {
-		resp.Total = buildJobStat.Count
-		resp.Success = buildJobStat.Success
-	}
-
 	return resp, nil
 }
 
