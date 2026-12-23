@@ -31,6 +31,7 @@ import (
 func GetContainerLogs(namespace, podName, containerName string, follow bool, tailLines int64, out io.Writer, clientset *kubernetes.Clientset) error {
 	readCloser, err := GetContainerLogStream(context.TODO(), namespace, podName, containerName, follow, tailLines, nil, clientset)
 	if err != nil {
+		streamErr := err
 		log.Warnf("Failed to get pod log from stream: %s. Try to get logs from pod object.", err)
 
 		// For Serverless K8s, we may not be able to get logs from Pod in the Failed state, but we can configure
@@ -40,20 +41,31 @@ func GetContainerLogs(namespace, podName, containerName string, follow bool, tai
 			return fmt.Errorf("failed to get pod %s in %s: %s", podName, namespace, err)
 		}
 
-		// Note: Do two protections to avoid panic.
-		if pod.Status.Phase == corev1.PodPending || pod.Status.Phase == corev1.PodUnknown {
+		if containerName == "" && len(pod.Spec.Containers) == 1 {
+			containerName = pod.Spec.Containers[0].Name
+		}
+
+		isInitContainer := false
+		for _, container := range pod.Spec.InitContainers {
+			if container.Name == containerName {
+				isInitContainer = true
+				break
+			}
+		}
+		if pod.Status.Phase == corev1.PodUnknown || (pod.Status.Phase == corev1.PodPending && !isInitContainer) {
 			return fmt.Errorf("phase of Pod %s in ns %s is %s", pod.Name, pod.Namespace, pod.Status.Phase)
 		}
-		if len(pod.Status.ContainerStatuses) == 0 {
-			return fmt.Errorf("length of container statuses is 0 for pod %s in ns %s", podName, namespace)
-		}
 
-		if pod.Status.ContainerStatuses[0].State.Terminated == nil {
-			return fmt.Errorf("failed to get pod status' terminated message")
+		for _, statuses := range [][]corev1.ContainerStatus{pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses, pod.Status.EphemeralContainerStatuses} {
+			for _, status := range statuses {
+				if status.Name != containerName || status.State.Terminated == nil || status.State.Terminated.Message == "" {
+					continue
+				}
+				_, err = io.WriteString(out, status.State.Terminated.Message)
+				return err
+			}
 		}
-
-		_, err = out.Write([]byte(pod.Status.ContainerStatuses[0].State.Terminated.Message))
-		return err
+		return streamErr
 	}
 
 	defer func() {
