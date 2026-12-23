@@ -101,6 +101,21 @@ func archiveAndUploadFiles(fileTree fs.FS, names []string, s3Base string, s3Stor
 	return nil
 }
 
+// CopyArchivedFileInS3 copies an existing archive within the default storage.
+func CopyArchivedFileInS3(sourceName, targetName, s3Base string) error {
+	storage, err := s3service.FindDefaultS3()
+	if err != nil {
+		return err
+	}
+	client, err := s3tool.NewClient(storage.Endpoint, storage.Ak, storage.Sk, storage.Region, storage.Insecure, storage.Provider)
+	if err != nil {
+		return err
+	}
+	sourcePath := filepath.Join(storage.Subfolder, s3Base, sourceName+".tar.gz")
+	targetPath := filepath.Join(storage.Subfolder, s3Base, targetName+".tar.gz")
+	return client.CopyObject(storage.Bucket, sourcePath, targetPath)
+}
+
 func DownloadAndExtractFilesFromS3(name, localBase, s3Base string, logger *zap.SugaredLogger) error {
 	tmpDir, err := os.MkdirTemp("", "")
 	if err != nil {
