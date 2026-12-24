@@ -1150,7 +1150,7 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 	}
 
 	if moduleSnapshot == nil {
-		moduleSnapshot, err = repository.LoadServiceModuleSnapshot(context.Background(), productName, productInfo.Production, templateSvcs)
+		moduleSnapshot, err = repository.LoadServiceModuleSnapshot(context.Background(), productName, productInfo.Production, templateSvcs, productTemplateSvcs)
 		if err != nil {
 			return nil, e.ErrGetService.AddErr(errors.Wrapf(err, "failed to load service modules for %s", productName))
 		}
@@ -1169,8 +1169,14 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 			}
 		}
 
-		// Manual modules are service-wide and do not require a template update.
 		newModules := sets.KeySet(modules)
+		// Environments created via OpenAPI can omit containers already in the deployed revision.
+		if deployed := productTemplateSvcMap[name]; deployed != nil {
+			for _, module := range moduleSnapshot.Resolved[name][deployed.Revision] {
+				newModules.Delete(module.Name)
+			}
+		}
+		// Manual modules are service-wide and do not require a template update.
 		for _, module := range moduleSnapshot.Manual[name] {
 			newModules.Delete(module.Name)
 		}

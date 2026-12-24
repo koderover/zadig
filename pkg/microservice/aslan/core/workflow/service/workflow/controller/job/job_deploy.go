@@ -132,7 +132,7 @@ func (c *deployPresetContext) load(project string, production bool, envSource co
 	for _, service := range environmentServices {
 		serviceByRevision[deployPresetServiceRevision{service.ServiceName, service.Revision}] = service
 	}
-	serviceModules, err := repository.LoadServiceModuleSnapshot(context.Background(), project, production, latestServices)
+	serviceModules, err := repository.LoadServiceModuleSnapshot(context.Background(), project, production, latestServices, environmentServices)
 	if err != nil {
 		return fmt.Errorf("failed to load service modules for project %s: %w", project, err)
 	}
