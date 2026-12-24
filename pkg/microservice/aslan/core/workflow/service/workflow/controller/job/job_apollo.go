@@ -99,6 +99,7 @@ func (j ApolloJobController) Validate(isExecution bool) error {
 
 		nsMap := make(map[string]*commonmodels.ApolloNamespace)
 		createdNamespaceMap := make(map[string]struct{})
+		createAppInfoMap := make(map[string]*commonmodels.ApolloAppInfo)
 		for _, ns := range j.jobSpec.NamespaceList {
 			if ns == nil {
 				return fmt.Errorf("apollo namespace is not allowed to be nil")
@@ -110,6 +111,9 @@ func (j ApolloJobController) Validate(isExecution bool) error {
 
 			switch ns.Action {
 			case commonmodels.ApolloActionUpdate:
+				if ns.CreateApp {
+					return fmt.Errorf("apollo namespace %s does not support create_app when updating", identity)
+				}
 				namespaceKey := fmt.Sprintf("%s++%s++%s++%s", ns.ClusterID, ns.AppID, ns.Env, ns.Namespace)
 				if _, ok := nsMap[namespaceKey]; ok {
 					return fmt.Errorf("duplicate apollo namespace %s", identity)
@@ -136,6 +140,15 @@ func (j ApolloJobController) Validate(isExecution bool) error {
 				}
 				if ns.Env != "" || ns.ClusterID != "" {
 					return fmt.Errorf("apollo namespace %s requires empty env and clusterID when creating", identity)
+				}
+				if ns.CreateApp {
+					if err := normalizeAndValidateApolloAppInfo(ns.AppInfo, identity); err != nil {
+						return err
+					}
+					if existing, ok := createAppInfoMap[ns.AppID]; ok && *existing != *ns.AppInfo {
+						return fmt.Errorf("apollo namespace %s has conflicting app_info for appID %s", identity, ns.AppID)
+					}
+					createAppInfoMap[ns.AppID] = ns.AppInfo
 				}
 				switch ns.Type {
 				case apollo.FormatYAML, apollo.FormatYML, apollo.FormatJSON, apollo.FormatProperties, apollo.FormatXML:
@@ -267,6 +280,7 @@ func (j ApolloJobController) ToTask(taskID int64) ([]*commonmodels.JobTask, erro
 						namespace.Action = commonmodels.ApolloActionUpdate
 					}
 					if namespace.Action == commonmodels.ApolloActionCreate {
+						namespace.AppID = strings.TrimSpace(namespace.AppID)
 						namespace.Namespace = strings.TrimSpace(namespace.Namespace)
 						if namespace.Type == "" {
 							namespace.Type = apollo.FormatYAML
@@ -319,4 +333,20 @@ func (j ApolloJobController) RenderDynamicVariableOptions(key string, option *Re
 
 func (j ApolloJobController) IsServiceTypeJob() bool {
 	return false
+}
+
+func normalizeAndValidateApolloAppInfo(appInfo *commonmodels.ApolloAppInfo, identity string) error {
+	if appInfo == nil {
+		return fmt.Errorf("apollo namespace %s requires app_info when create_app is true", identity)
+	}
+	appInfo.Name = strings.TrimSpace(appInfo.Name)
+	appInfo.OrgID = strings.TrimSpace(appInfo.OrgID)
+	appInfo.OrgName = strings.TrimSpace(appInfo.OrgName)
+	if appInfo.Name == "" {
+		return fmt.Errorf("apollo namespace %s requires app_info.name when create_app is true", identity)
+	}
+	if appInfo.OrgID == "" || appInfo.OrgName == "" {
+		return fmt.Errorf("apollo namespace %s requires app_info.org_id and app_info.org_name when create_app is true", identity)
+	}
+	return nil
 }

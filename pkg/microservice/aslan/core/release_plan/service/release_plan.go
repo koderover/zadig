@@ -2518,6 +2518,8 @@ func convertWorkflowV4ToOpenAPIWorkflowV4(workflow *commonmodels.WorkflowV4) (*w
 					namespaceList = append(namespaceList, &webhooknotify.OpenAPIWorkflowApolloNamespace{
 						Action:         action,
 						AppID:          namespace.AppID,
+						CreateApp:      namespace.CreateApp,
+						AppInfo:        namespace.AppInfo,
 						ClusterID:      namespace.ClusterID,
 						Env:            namespace.Env,
 						Namespace:      namespace.Namespace,

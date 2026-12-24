@@ -410,6 +410,19 @@ func validateConfigurationManagementType(management *commonmodels.ConfigurationM
 	return nil
 }
 
+func ListApolloOrganizations(id string, log *zap.SugaredLogger) ([]*apollo.Organization, error) {
+	info, err := mongodb.NewConfigurationManagementColl().GetApolloByID(context.Background(), id)
+	if err != nil {
+		return nil, errors.Errorf("failed to get apollo info from mongo: %v", err)
+	}
+	cli := apollo.NewClient(info.ServerAddress, info.Token)
+	orgs, err := cli.ListOrganizations(log)
+	if err != nil {
+		return nil, e.ErrGetApolloInfo.AddErr(err)
+	}
+	return orgs, nil
+}
+
 func ListApolloApps(id string, log *zap.SugaredLogger) ([]string, error) {
 	info, err := mongodb.NewConfigurationManagementColl().GetApolloByID(context.Background(), id)
 	if err != nil {

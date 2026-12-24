@@ -658,6 +658,7 @@ type JobTaskApolloSpec struct {
 
 type JobTaskApolloNamespace struct {
 	ApolloNamespace     `bson:",inline" json:",inline" yaml:",inline"`
+	AppCreated          bool   `bson:"appCreated"          json:"appCreated,omitempty"          yaml:"appCreated,omitempty"`
 	AppNamespaceCreated bool   `bson:"appNamespaceCreated" json:"appNamespaceCreated,omitempty" yaml:"appNamespaceCreated,omitempty"`
 	Status              string `bson:"status"              json:"status"                        yaml:"status"`
 	Error               string `bson:"error"               json:"error"                         yaml:"error"`

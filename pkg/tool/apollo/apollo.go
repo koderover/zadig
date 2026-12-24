@@ -19,9 +19,12 @@ package apollo
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"strings"
+
+	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 )
@@ -152,9 +155,62 @@ type AppNamespace struct {
 	DataChangeLastModifiedBy string `json:"dataChangeLastModifiedBy"`
 }
 
+type CreateAppArgs struct {
+	AppID               string `json:"appId"`
+	Name                string `json:"name"`
+	OrgID               string `json:"orgId"`
+	OrgName             string `json:"orgName"`
+	OwnerName           string `json:"ownerName"`
+	DataChangeCreatedBy string `json:"dataChangeCreatedBy"`
+}
+
+func (c *Client) CreateApp(app *CreateAppArgs) error {
+	body := struct {
+		App                 *CreateAppArgs `json:"app"`
+		AssignAppRoleToSelf bool           `json:"assignAppRoleToSelf"`
+	}{App: app, AssignAppRoleToSelf: true}
+	_, err := c.R().SetBodyJsonMarshal(body).Post(c.BaseURL + "/openapi/v1/apps")
+	return err
+}
+
+type Organization struct {
+	OrgID   string `json:"orgId"`
+	OrgName string `json:"orgName"`
+}
+
+func (c *Client) ListOrganizations(logger *zap.SugaredLogger) ([]*Organization, error) {
+	var list []*Organization
+	resp, err := c.R().SetSuccessResult(&list).Get(c.BaseURL + "/openapi/v1/organizations")
+	if resp != nil {
+		switch resp.GetStatusCode() {
+		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
+			logger.Warnf("apollo organizations unavailable (HTTP %d), returning empty list", resp.GetStatusCode())
+			return []*Organization{}, nil
+		}
+	}
+	if err == nil && list == nil {
+		list = []*Organization{}
+	}
+	return list, err
+}
+
 func (c *Client) ListApp() (list []*AppInfo, err error) {
 	_, err = c.R().SetSuccessResult(&list).Get(c.BaseURL + "/openapi/v1/apps")
 	return
+}
+
+func (c *Client) AppExists(appID string) (bool, error) {
+	var list []*AppInfo
+	_, err := c.R().SetQueryParam("appIds", appID).SetSuccessResult(&list).Get(c.BaseURL + "/openapi/v1/apps")
+	if err != nil {
+		return false, err
+	}
+	for _, app := range list {
+		if app != nil && app.AppID == appID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (c *Client) ListAppEnvsAndClusters(appID string) (envList []*EnvAndCluster, err error) {
