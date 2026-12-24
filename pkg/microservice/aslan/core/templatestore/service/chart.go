@@ -44,7 +44,6 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/service/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
-	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 	s3tool "github.com/koderover/zadig/v2/pkg/tool/s3"
 	fsutil "github.com/koderover/zadig/v2/pkg/util/fs"
@@ -415,7 +414,7 @@ func RemoveChartTemplate(name string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(ref) > 0 {
-		return e.NewWithDesc(e.ErrDeleteTemplate, "模板正在被服务使用，请先解除引用后再删除")
+		return errors.New("this template is in use")
 	}
 	err = mongodb.NewChartColl().Delete(name)
 	if err != nil {
