@@ -138,6 +138,7 @@ type ServiceProductMap struct {
 type EnvService struct {
 	ServiceName        string                          `json:"service_name"`
 	ServiceModules     []*commonmodels.Container       `json:"service_modules"`
+	NewModules         []string                        `json:"new_modules,omitempty"`
 	VariableYaml       string                          `json:"variable_yaml"`
 	OverrideKVs        string                          `json:"override_kvs"`
 	VariableKVs        []*commontypes.RenderVariableKV `json:"variable_kvs"`
@@ -1148,48 +1149,43 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 		productTemplateSvcMap[svc.ServiceName] = svc
 	}
 
-	svcModulesMap := make(map[string]map[string]*commonmodels.Container)
+	if moduleSnapshot == nil {
+		moduleSnapshot, err = repository.LoadServiceModuleSnapshot(context.Background(), productName, productInfo.Production, templateSvcs)
+		if err != nil {
+			return nil, e.ErrGetService.AddErr(errors.Wrapf(err, "failed to load service modules for %s", productName))
+		}
+	}
+
 	templateSvcMap := make(map[string]*commonmodels.Service)
 	for _, svc := range templateSvcs {
 		templateSvcMap[svc.ServiceName] = svc
-
-		svcModulesMap[svc.ServiceName] = make(map[string]*commonmodels.Container)
-		var resolved []*commonmodels.Container
-		if moduleSnapshot != nil {
-			resolved = moduleSnapshot.Resolved[svc.ServiceName][svc.Revision]
-		} else {
-			var rerr error
-			resolved, _, rerr = repository.ResolveServiceModules(context.Background(), svc.ProductName, svc.ServiceName, productInfo.Production, svc.Revision)
-			if rerr != nil {
-				return nil, e.ErrGetService.AddErr(errors.Wrapf(rerr, "failed to resolve modules for %s/%s rev %d", svc.ProductName, svc.ServiceName, svc.Revision))
-			}
-		}
-		for _, container := range resolved {
-			svcModulesMap[svc.ServiceName][container.Name] = container
-		}
 	}
 
-	for _, svc := range productInfo.GetServiceMap() {
-		// prodcutInfo override default
-		if _, ok := svcModulesMap[svc.ServiceName]; !ok {
-			svcModulesMap[svc.ServiceName] = make(map[string]*commonmodels.Container)
-		}
-
-		for _, container := range svc.Containers {
-			svcModulesMap[svc.ServiceName][container.Name] = container
-		}
-	}
-
-	getSvcModules := func(svcName string) []*commonmodels.Container {
-		ret := make([]*commonmodels.Container, 0)
-		if modulesMap, ok := svcModulesMap[svcName]; ok {
-			for _, module := range modulesMap {
-				copy := *module
-				copy.ImageName = commonutil.ExtractImageName(module.Image)
-				ret = append(ret, &copy)
+	getSvcModules := func(name string, envContainers []*commonmodels.Container) ([]*commonmodels.Container, []string) {
+		modules := make(map[string]*commonmodels.Container)
+		if svc := templateSvcMap[name]; svc != nil {
+			for _, module := range moduleSnapshot.Resolved[name][svc.Revision] {
+				modules[module.Name] = module
 			}
 		}
-		return ret
+
+		// Manual modules are service-wide and do not require a template update.
+		newModules := sets.KeySet(modules)
+		for _, module := range moduleSnapshot.Manual[name] {
+			newModules.Delete(module.Name)
+		}
+		for _, container := range envContainers {
+			modules[container.Name] = container
+			newModules.Delete(container.Name)
+		}
+
+		ret := make([]*commonmodels.Container, 0, len(modules))
+		for _, module := range modules {
+			copy := *module
+			copy.ImageName = commonutil.ExtractImageName(module.Image)
+			ret = append(ret, &copy)
+		}
+		return ret, sets.List(newModules)
 	}
 
 	svcUpdatable := func(svcName string, revision int64) bool {
@@ -1247,9 +1243,11 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 	deployType := project.ProductFeature.DeployType
 	for serviceName, productSvc := range productInfo.GetServiceMap() {
 		svcList.Insert(serviceName)
+		modules, newModules := getSvcModules(serviceName, productSvc.Containers)
 		svc := &EnvService{
 			ServiceName:    serviceName,
-			ServiceModules: getSvcModules(serviceName),
+			ServiceModules: modules,
+			NewModules:     newModules,
 			Updatable:      svcUpdatable(serviceName, productSvc.Revision),
 			Deployed:       true,
 		}
@@ -1272,9 +1270,10 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 		if svcList.Has(templateSvc.ServiceName) {
 			continue
 		}
+		modules, _ := getSvcModules(templateSvc.ServiceName, nil)
 		svc := &EnvService{
 			ServiceName:    templateSvc.ServiceName,
-			ServiceModules: getSvcModules(templateSvc.ServiceName),
+			ServiceModules: modules,
 			Updatable:      true,
 			Deployed:       false,
 		}

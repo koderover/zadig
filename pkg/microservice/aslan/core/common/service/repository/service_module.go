@@ -44,10 +44,14 @@ type ServiceModuleSnapshot struct {
 	RecordCount int
 }
 
-// LoadServiceModuleSnapshot loads all records required for serviceRevisions
+// LoadServiceModuleSnapshot loads all records required for the given services
 // in one MongoDB find and prepares the same merge results as
 // ResolveServiceModules.
-func LoadServiceModuleSnapshot(ctx context.Context, projectName string, production bool, serviceRevisions map[string][]int64) (*ServiceModuleSnapshot, error) {
+func LoadServiceModuleSnapshot(ctx context.Context, projectName string, production bool, services []*models.Service) (*ServiceModuleSnapshot, error) {
+	serviceRevisions := make(map[string][]int64, len(services))
+	for _, svc := range services {
+		serviceRevisions[svc.ServiceName] = append(serviceRevisions[svc.ServiceName], svc.Revision)
+	}
 	records, err := pickServiceModuleColl(production).ListByServiceRevisions(ctx, projectName, serviceRevisions)
 	if err != nil {
 		return nil, err
