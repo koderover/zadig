@@ -117,7 +117,7 @@ func DeleteScanningTemplate(id string, logger *zap.SugaredLogger) error {
 	}
 	if count > 0 {
 		logger.Errorf("scanning template of id: %s is in use, it cannot be deleted", id)
-		return errTemplateInUse
+		return templateInUseError("代码扫描任务")
 	}
 
 	err = commonrepo.NewScanningTemplateColl().DeleteByID(id)

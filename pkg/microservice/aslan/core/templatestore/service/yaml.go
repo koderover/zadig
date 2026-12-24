@@ -879,7 +879,7 @@ func DeleteYamlTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(ref) > 0 {
-		return errTemplateInUse
+		return templateInUseError("服务")
 	}
 	productionRef, err := commonrepo.NewProductionServiceColl().GetYamlTemplateLatestReference(id)
 	if err != nil {
@@ -887,7 +887,7 @@ func DeleteYamlTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(productionRef) > 0 {
-		return errTemplateInUse
+		return templateInUseError("服务")
 	}
 
 	origin, err := commonrepo.NewYamlTemplateColl().GetById(id)

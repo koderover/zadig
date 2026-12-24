@@ -93,7 +93,7 @@ func RemoveBuildTemplate(id string, logger *zap.SugaredLogger) error {
 		return fmt.Errorf("failed to find builds with template id: %s, err: %s", id, err)
 	}
 	if len(usedModules) > 0 {
-		return errTemplateInUse
+		return templateInUseError("项目构建")
 	}
 
 	err = commonrepo.NewBuildTemplateColl().DeleteByID(id)

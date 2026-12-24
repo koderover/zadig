@@ -288,7 +288,7 @@ func DeleteWorkflowTemplateByID(userName, idStr string, force bool, logger *zap.
 	}
 	if len(references) > 0 && !force {
 		logger.Errorf("workflow template %s is referenced by %d template-bound workflows", idStr, len(references))
-		return nil, errTemplateInUse
+		return nil, templateInUseError("工作流")
 	}
 
 	resp := &DeleteWorkflowTemplateResponse{

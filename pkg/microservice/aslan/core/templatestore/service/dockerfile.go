@@ -76,7 +76,7 @@ func DeleteDockerfileTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(ref) > 0 {
-		return errTemplateInUse
+		return templateInUseError("项目构建")
 	}
 	buildTemplateReferences, err := commonrepo.NewBuildTemplateColl().GetDockerfileTemplateReference(id)
 	if err != nil {
@@ -84,7 +84,7 @@ func DeleteDockerfileTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(buildTemplateReferences) > 0 {
-		return errTemplateInUse
+		return templateInUseError("构建模板")
 	}
 	err = commonrepo.NewDockerfileTemplateColl().DeleteByID(id)
 	if err != nil {
