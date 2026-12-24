@@ -48,10 +48,7 @@ type ServiceModuleSnapshot struct {
 // LoadServiceModuleSnapshot loads latest and deployed revisions in one MongoDB query.
 func LoadServiceModuleSnapshot(ctx context.Context, projectName string, production bool, latest, deployed []*models.Service) (*ServiceModuleSnapshot, error) {
 	serviceRevisions := make(map[string][]int64, len(latest))
-	for _, svc := range latest {
-		serviceRevisions[svc.ServiceName] = []int64{svc.Revision}
-	}
-	for _, svc := range deployed {
+	for _, svc := range slices.Concat(latest, deployed) {
 		revisions := serviceRevisions[svc.ServiceName]
 		if !slices.Contains(revisions, svc.Revision) {
 			serviceRevisions[svc.ServiceName] = append(revisions, svc.Revision)
