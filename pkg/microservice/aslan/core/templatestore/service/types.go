@@ -17,10 +17,14 @@ limitations under the License.
 package service
 
 import (
+	"errors"
+
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
 	"github.com/koderover/zadig/v2/pkg/setting"
 )
+
+var errTemplateInUse = errors.New("this template is in use")
 
 type WorkflowtemplatePreView struct {
 	ID           primitive.ObjectID       `json:"id"`

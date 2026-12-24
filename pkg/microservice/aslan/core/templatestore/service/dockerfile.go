@@ -26,7 +26,6 @@ import (
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/template"
-	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 )
 
 func CreateDockerfileTemplate(template *template.DockerfileTemplate, logger *zap.SugaredLogger) error {
@@ -77,7 +76,7 @@ func DeleteDockerfileTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(ref) > 0 {
-		return e.NewWithDesc(e.ErrDeleteTemplate, "模板正在被项目构建使用，请先解除引用后再删除")
+		return errTemplateInUse
 	}
 	buildTemplateReferences, err := commonrepo.NewBuildTemplateColl().GetDockerfileTemplateReference(id)
 	if err != nil {
@@ -85,7 +84,7 @@ func DeleteDockerfileTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(buildTemplateReferences) > 0 {
-		return e.NewWithDesc(e.ErrDeleteTemplate, "模板正在被构建模板使用，请先解除引用后再删除")
+		return errTemplateInUse
 	}
 	err = commonrepo.NewDockerfileTemplateColl().DeleteByID(id)
 	if err != nil {

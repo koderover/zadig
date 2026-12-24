@@ -414,7 +414,7 @@ func RemoveChartTemplate(name string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(ref) > 0 {
-		return errors.New("this template is in use")
+		return errTemplateInUse
 	}
 	err = mongodb.NewChartColl().Delete(name)
 	if err != nil {
