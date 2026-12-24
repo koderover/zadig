@@ -515,7 +515,7 @@ func outputScript(outputs []*commonmodels.Output, infrastructure string) []strin
 	if infrastructure == "" || infrastructure == setting.JobK8sInfrastructure {
 		resp = []string{"set +ex"}
 		for _, output := range outputs {
-			resp = append(resp, fmt.Sprintf("echo $%s > %s", output.Name, path.Join(job.JobOutputDir, output.Name)))
+			resp = append(resp, fmt.Sprintf("printf '%%s' \"$%s\" > %s", output.Name, path.Join(job.JobOutputDir, output.Name)))
 		}
 	}
 	return resp

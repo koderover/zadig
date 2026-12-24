@@ -148,7 +148,7 @@ func generateBatchFile(spec *StepBatchFileSpec, dirs *types.AgentWorkDirs, jobOu
 func outputBatchFile(outputsDir string, outputs []string) []string {
 	resp := []string{"@echo off"}
 	for _, output := range outputs {
-		resp = append(resp, fmt.Sprintf("echo %%%s%% > %s", output, filepath.Join(outputsDir, output)))
+		resp = append(resp, fmt.Sprintf("> \"%s\" echo(%%%s%%", filepath.Join(outputsDir, output), output))
 	}
 	resp = append(resp, "@echo on")
 	return resp
