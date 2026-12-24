@@ -60,7 +60,7 @@ helm history "$ZADIG_RELEASE" --kube-context "$ZADIG_CONTEXT" -n "$ZADIG_NAMESPA
 
 核对 `helm history` 中当前部署的 Chart 为 v5.1.0 及以上。
 
-关闭业务入口和触发、结束运行任务后，先记录副本数，再停服务。以下目录包含密钥，按客户密钥管理要求保管；不要开启 shell 的 `set -x`。命令中的 Deployment 名称为 Chart 默认名称，自定义部署先核对名称。
+关闭业务入口和触发、结束运行任务后，先记录副本数，再停服务。以下目录包含密钥，按客户密钥管理要求保管；不要开启 shell 的 `set -x`。命令使用 Chart 默认的 Deployment 名称和 Pod 标签，自定义部署先核对两者。
 
 脚本作用：
 1. 创建权限为 700 的维护目录，把上面的变量写入 `session.sh`，终端断开后可以恢复。
@@ -99,10 +99,12 @@ kubectl --context "$ZADIG_CONTEXT" -n "$ZADIG_NAMESPACE" scale deployment/user d
 for service in user aslan hub-server cron; do
   kubectl --context "$ZADIG_CONTEXT" -n "$ZADIG_NAMESPACE" rollout status "deployment/$service" --timeout=10m
 done
+kubectl --context "$ZADIG_CONTEXT" -n "$ZADIG_NAMESPACE" wait --for=delete pod --timeout=10m \
+  -l "app.kubernetes.io/instance=$ZADIG_RELEASE,app.kubernetes.io/component in (user,aslan,hub-server,cron)"
 )
 ```
 
-确认整个命令块成功，核对相关 Pod 已退出、没有其他写入者后，完成前述数据库等最终备份，再保存当前 Secret 和完整 Helm values。备份失败时不得继续迁移。
+`rollout status` 确认缩容已生效，`wait --for=delete` 等待该 release 的四个服务的 Pod 从集群删除，包括仍处于 Terminating 的 Pod。确认整个命令块成功且没有其他写入者后，完成前述数据库等最终备份，再保存当前 Secret 和完整 Helm values。备份失败时不得继续迁移。
 
 下面这段把当前 `zadig-aes-key` 和 release 的全部 values 导出到维护目录，前者用于构造旧密钥 Secret，后者作为备份。
 
