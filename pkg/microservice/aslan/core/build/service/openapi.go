@@ -490,6 +490,7 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 	}
 
 	resp := &OpenAPIBuildDetailResp{
+		VMLabels:    []string{},
 		Name:        build.Name,
 		ProjectName: build.ProductName,
 		BuildScript: build.Scripts,
@@ -516,7 +517,6 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		resp.Infrastructure = template.Infrastructure
 		labels = template.VmLabels
 	}
-	resp.VMLabels = append([]string{}, labels...)
 
 	resp.Repos = make([]*OpenAPIRepo, 0)
 	if serviceName == "" || serviceModule == "" || build.TemplateID == "" {
@@ -590,7 +590,9 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 			return nil, e.ErrGetBasicImage
 		}
 	}
-	if resp.Infrastructure != setting.JobVMInfrastructure || executionConfig.ClusterID != "" {
+	if resp.Infrastructure == setting.JobVMInfrastructure {
+		resp.VMLabels = append(resp.VMLabels, labels...)
+	} else {
 		cluster, err := commonrepo.NewK8SClusterColl().FindByID(executionConfig.ClusterID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", executionConfig.ClusterID, err)
