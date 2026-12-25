@@ -19,11 +19,11 @@ package service
 import (
 	"fmt"
 
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
-	systemService "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/system/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
@@ -575,16 +575,17 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		},
 		UseHostDockerDaemon: build.PreBuild.UseHostDockerDaemon,
 	}
-	isVM := resp.Infrastructure == setting.JobVMInfrastructure
-	if !isVM || build.PreBuild.ImageID != "" {
-		basic, err := systemService.GetBasicImage(build.PreBuild.ImageID, logger)
-		if err != nil {
-			return nil, err
+	if build.PreBuild.ImageID != "" {
+		basic, err := commonrepo.NewBasicImageColl().Find(build.PreBuild.ImageID)
+		if err == nil {
+			resp.BuildEnv.BasicImageID = basic.ID.Hex()
+			resp.BuildEnv.BasicImageLabel = basic.Label
+		} else if err != mongo.ErrNoDocuments {
+			logger.Errorf("failed to find basic image %s: %v", build.PreBuild.ImageID, err)
+			return nil, e.ErrGetBasicImage
 		}
-		resp.BuildEnv.BasicImageID = basic.ID.Hex()
-		resp.BuildEnv.BasicImageLabel = basic.Label
 	}
-	if !isVM || build.PreBuild.ClusterID != "" {
+	if resp.Infrastructure != setting.JobVMInfrastructure || build.PreBuild.ClusterID != "" {
 		cluster, err := commonrepo.NewK8SClusterColl().FindByID(build.PreBuild.ClusterID)
 		if err != nil {
 			return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", build.PreBuild.ClusterID, err)
