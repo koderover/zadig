@@ -172,6 +172,19 @@ func ValidateConfigurationManagement(c *gin.Context) {
 	ctx.RespErr = service.ValidateConfigurationManagement(string(b), ctx.Logger)
 }
 
+func ListApolloOrganizations(c *gin.Context) {
+	ctx, err := internalhandler.NewContextWithAuthorization(c)
+	defer func() { internalhandler.JSONResponse(c, ctx) }()
+
+	if err != nil {
+		ctx.RespErr = fmt.Errorf("authorization Info Generation failed: err %s", err)
+		ctx.UnAuthorized = true
+		return
+	}
+
+	ctx.Resp, ctx.RespErr = service.ListApolloOrganizations(c.Param("id"), ctx.Logger)
+}
+
 func ListApolloApps(c *gin.Context) {
 	ctx, err := internalhandler.NewContextWithAuthorization(c)
 	defer func() { internalhandler.JSONResponse(c, ctx) }()

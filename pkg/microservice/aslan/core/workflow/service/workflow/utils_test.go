@@ -85,9 +85,11 @@ func TestMergeApolloRetryState(t *testing.T) {
 				ApolloNamespace: commonmodels.ApolloNamespace{
 					Action:    commonmodels.ApolloActionCreate,
 					AppID:     "app",
+					CreateApp: true,
 					Namespace: "feature.yaml",
 					Type:      "yaml",
 				},
+				AppCreated:          true,
 				AppNamespaceCreated: true,
 				Status:              string(config.StatusFailed),
 			},
@@ -160,6 +162,7 @@ func TestMergeApolloRetryState(t *testing.T) {
 	require.Empty(t, retrySpec.NamespaceList[2].Error)
 	require.Equal(t, string(config.StatusCreated), retrySpec.NamespaceList[3].Status)
 	require.Empty(t, retrySpec.NamespaceList[3].Error)
+	require.True(t, retrySpec.NamespaceList[4].AppCreated)
 	require.True(t, retrySpec.NamespaceList[4].AppNamespaceCreated)
 	require.Equal(t, "feature.yaml", retrySpec.NamespaceList[4].Namespace)
 	require.Equal(t, string(config.StatusCreated), retrySpec.NamespaceList[4].Status)

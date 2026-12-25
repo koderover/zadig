@@ -643,6 +643,10 @@ type OpenAPIWorkflowApolloNamespace struct {
 	Action commonmodels.ApolloActionType `json:"action"`
 	// 应用 ID
 	AppID string `json:"appID"`
+	// 是否新建应用
+	CreateApp bool `json:"create_app,omitempty"`
+	// 新建应用信息
+	AppInfo *commonmodels.ApolloAppInfo `json:"app_info,omitempty"`
 	// 集群 ID
 	ClusterID string `json:"clusterID"`
 	// 环境
