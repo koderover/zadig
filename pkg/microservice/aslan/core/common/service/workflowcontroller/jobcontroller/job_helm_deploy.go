@@ -135,8 +135,13 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 			logError(c.job, msg, c.logger)
 			return
 		}
+		currentChartValues, err := currentTmplSvc.GetHelmChartValues()
+		if err != nil {
+			logError(c.job, err.Error(), c.logger)
+			return
+		}
 
-		currentResourceMap, err = genHelmResourceMap(helmDeploySvc, productInfo, currentEnvSvc, currentTmplSvc, helmClient)
+		currentResourceMap, err = genHelmResourceMap(helmDeploySvc, productInfo, currentEnvSvc, currentTmplSvc, currentChartValues, helmClient)
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate unstructured list, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -149,6 +154,11 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 	if err != nil {
 		msg := fmt.Sprintf("failed to generate new env service, error: %v", err)
 		logError(c.job, msg, c.logger)
+		return
+	}
+	chartValues, err := latestTmplSvc.GetHelmChartValues()
+	if err != nil {
+		logError(c.job, err.Error(), c.logger)
 		return
 	}
 	newEnvService.DeployStrategy = setting.ServiceDeployStrategyDeploy
@@ -167,7 +177,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 	finalValuesYaml := ""
 	if len(c.jobTaskSpec.DeployContents) == 1 && slices.Contains(c.jobTaskSpec.DeployContents, config.DeployImage) {
 		// only deploy image
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, productInfo.DefaultValues, c.jobTaskSpec.GetDeployImages())
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, chartValues, productInfo.DefaultValues, c.jobTaskSpec.GetDeployImages())
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -175,7 +185,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 		}
 	} else if len(c.jobTaskSpec.DeployContents) == 1 && slices.Contains(c.jobTaskSpec.DeployContents, config.DeployConfig) {
 		// only deploy config
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, productInfo.DefaultValues, nil)
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, chartValues, productInfo.DefaultValues, nil)
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -218,7 +228,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 			newEnvService.GetServiceRender().SetOverrideYaml(finalValuesYaml)
 		}
 
-		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, productInfo.DefaultValues, images)
+		finalValuesYaml, err = helmDeploySvc.GenMergedValues(newEnvService, chartValues, productInfo.DefaultValues, images)
 		if err != nil {
 			msg := fmt.Sprintf("failed to generate merged values yaml, err: %s", err)
 			logError(c.job, msg, c.logger)
@@ -226,7 +236,7 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 		}
 	}
 
-	newResourceMap, err := genHelmResourceMap(helmDeploySvc, productInfo, newEnvService, latestTmplSvc, helmClient)
+	newResourceMap, err := genHelmResourceMap(helmDeploySvc, productInfo, newEnvService, latestTmplSvc, chartValues, helmClient)
 	if err != nil {
 		msg := fmt.Sprintf("failed to generate unstructured list, err: %s", err)
 		logError(c.job, msg, c.logger)
@@ -379,13 +389,13 @@ type ManifestStruct struct {
 	Unstructured *unstructured.Unstructured
 }
 
-func genHelmResourceMap(helmDeploySvc *helmservice.HelmDeployService, env *commonmodels.Product, envSvc *commonmodels.ProductService, tmplSvc *commonmodels.Service, helmClient *helmtool.HelmClient) (map[string]*kube.Resource, error) {
-	yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, env.DefaultValues, nil)
+func genHelmResourceMap(helmDeploySvc *helmservice.HelmDeployService, env *commonmodels.Product, envSvc *commonmodels.ProductService, tmplSvc *commonmodels.Service, chartValues string, helmClient *helmtool.HelmClient) (map[string]*kube.Resource, error) {
+	yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, chartValues, env.DefaultValues, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 	}
 
-	valuesYaml, err := helmDeploySvc.GeneFullValues(tmplSvc.HelmChart.ValuesYaml, yamlContent)
+	valuesYaml, err := helmDeploySvc.GeneFullValues(chartValues, yamlContent)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate full values yaml, err: %s", err)
 	}

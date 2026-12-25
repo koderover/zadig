@@ -484,13 +484,17 @@ func OpenAPICreateHelmDeliveryVersion(openAPIReq *OpenAPICreateHelmDeliveryVersi
 				return fmt.Errorf("failed to find template service of revision: %d, error: %s", envSvc.Revision, err)
 			}
 
+			chartValues, err := envTemplateService.GetHelmChartValues()
+			if err != nil {
+				return err
+			}
 			helmDeploySvc := helmservice.NewHelmDeployService()
-			yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, env.DefaultValues, nil)
+			yamlContent, err := helmDeploySvc.GenMergedValues(envSvc, chartValues, env.DefaultValues, nil)
 			if err != nil {
 				return fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 			}
 
-			currentYaml, err := helmDeploySvc.GeneFullValues(envTemplateService.HelmChart.ValuesYaml, yamlContent)
+			currentYaml, err := helmDeploySvc.GeneFullValues(chartValues, yamlContent)
 			if err != nil {
 				return fmt.Errorf("failed to generate full values yaml, err: %s", err)
 			}

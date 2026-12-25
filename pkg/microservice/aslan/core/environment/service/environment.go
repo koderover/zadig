@@ -1808,7 +1808,7 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 			}
 
 			helmDeploySvc := helmservice.NewHelmDeployService()
-			mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+			mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, currentChartValuesYaml, prod.DefaultValues, nil)
 			if err != nil {
 				return nil, fmt.Errorf("failed to merge override values, err: %s", err)
 			}
@@ -1837,15 +1837,19 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 				}
 			}
 		} else {
+			chartValues, err := envTemplateServiceRevision.GetHelmChartValues()
+			if err != nil {
+				return nil, err
+			}
 			currentReleaseName = util.GeneReleaseName(envTemplateServiceRevision.GetReleaseNaming(), projectName, prod.Namespace, envName, envTemplateServiceRevision.ServiceName)
 
 			helmDeploySvc := helmservice.NewHelmDeployService()
-			yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+			yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, chartValues, prod.DefaultValues, nil)
 			if err != nil {
 				return nil, fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 			}
 
-			currentYaml, err = helmDeploySvc.GeneFullValues(envTemplateServiceRevision.HelmChart.ValuesYaml, yamlContent)
+			currentYaml, err = helmDeploySvc.GeneFullValues(chartValues, yamlContent)
 			if err != nil {
 				return nil, fmt.Errorf("failed to generate full values yaml, err: %s", err)
 			}
@@ -1890,7 +1894,7 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 		prodSvc.GetServiceRender().OverrideValues = overrideValues
 
 		helmDeploySvc := helmservice.NewHelmDeployService()
-		mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+		mergedYaml, err := helmDeploySvc.GenMergedValues(prodSvc, latestChartValuesYaml, prod.DefaultValues, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to merge override values, err: %s", err)
 		}
@@ -1922,6 +1926,10 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 		currentYaml = strings.TrimSuffix(currentYaml, "\n")
 		latestYaml = strings.TrimSuffix(latestYaml, "\n")
 	} else {
+		chartValues, err := latestTmplSvc.GetHelmChartValues()
+		if err != nil {
+			return nil, err
+		}
 		latestReleaseName = util.GeneReleaseName(latestTmplSvc.GetReleaseNaming(), projectName, prod.Namespace, envName, latestTmplSvc.ServiceName)
 
 		overrideValues, err := mergeEstimatedOverrideValues(prodSvc.GetServiceRender().OverrideValues, arg.OverrideValues, arg.ServiceVariableConfig, serviceOrReleaseName)
@@ -1952,12 +1960,12 @@ func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName st
 		prodSvc.GetServiceRender().OverrideValues = overrideValues
 
 		helmDeploySvc := helmservice.NewHelmDeployService()
-		yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, prod.DefaultValues, nil)
+		yamlContent, err := helmDeploySvc.GenMergedValues(prodSvc, chartValues, prod.DefaultValues, nil)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate merged values yaml, err: %s", err)
 		}
 
-		latestYaml, err = helmDeploySvc.GeneFullValues(latestTmplSvc.HelmChart.ValuesYaml, yamlContent)
+		latestYaml, err = helmDeploySvc.GeneFullValues(chartValues, yamlContent)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate full values yaml, err: %s", err)
 		}

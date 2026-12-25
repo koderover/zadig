@@ -623,10 +623,11 @@ func MergeHelmContainers(current, templates []*commonmodels.Container) []*common
 }
 
 // GeneMergedValues generate values.yaml used to install or upgrade helm chart, like param in after option -f
+// chartValues: default values from the selected chart, used only to resolve recorded images
 // defaultValues: global values yaml
 // productSvc: environment service, contains service's values yaml, override kvs and zadig recorded containers. And productSvc will be updated with correct image and values yaml in this function
 // images: ovrride images, used to deploy image feature in workflow and update container image feature in environment
-func (s *HelmDeployService) GenMergedValues(productSvc *commonmodels.ProductService, defaultValues string, images []string) (string, error) {
+func (s *HelmDeployService) GenMergedValues(productSvc *commonmodels.ProductService, chartValues, defaultValues string, images []string) (string, error) {
 	envValuesYaml := productSvc.GetServiceRender().GetOverrideYaml()
 	overrideKVs := productSvc.GetServiceRender().OverrideValues
 
@@ -715,9 +716,14 @@ func (s *HelmDeployService) GenMergedValues(productSvc *commonmodels.ProductServ
 		return "", fmt.Errorf("failed to merge override values, err: %s", err)
 	}
 
-	// 4. update container image in productSvc
+	// 4. Resolve recorded images from the same defaults and overrides as Helm.
+	// Keep chart defaults out of persisted overrides and the returned deployment values.
+	fullValuesYaml, err := s.GeneFullValues(chartValues, finalValuesYaml)
+	if err != nil {
+		return "", err
+	}
 	valuesMap = make(map[string]interface{})
-	err = yaml.Unmarshal([]byte(finalValuesYaml), &valuesMap)
+	err = yaml.Unmarshal([]byte(fullValuesYaml), &valuesMap)
 	if err != nil {
 		return "", fmt.Errorf("Failed to unmarshall yaml, err %s", err)
 	}

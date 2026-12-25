@@ -742,7 +742,12 @@ func DeploySingleHelmReleaseWithContext(ctx context.Context, product *commonmode
 	}
 
 	releaseName = productSvc.ReleaseName
+	var chartValues string
 	if productSvc.FromZadig() {
+		chartValues, err = svcTemp.GetHelmChartValues()
+		if err != nil {
+			return err
+		}
 		releaseName = util.GeneReleaseName(svcTemp.GetReleaseNaming(), svcTemp.ProductName, product.Namespace, product.EnvName, svcTemp.ServiceName)
 	}
 
@@ -757,8 +762,7 @@ func DeploySingleHelmReleaseWithContext(ctx context.Context, product *commonmode
 	}
 
 	if productSvc.FromZadig() {
-		releaseName = util.GeneReleaseName(svcTemp.GetReleaseNaming(), svcTemp.ProductName, product.Namespace, product.EnvName, svcTemp.ServiceName)
-		replacedMergedValuesYaml, err = helmservice.NewHelmDeployService().GenMergedValues(productSvc, product.DefaultValues, images)
+		replacedMergedValuesYaml, err = helmservice.NewHelmDeployService().GenMergedValues(productSvc, chartValues, product.DefaultValues, images)
 		if err != nil {
 			return fmt.Errorf("failed to gene merged values, err: %s", err)
 		}
@@ -766,7 +770,7 @@ func DeploySingleHelmReleaseWithContext(ctx context.Context, product *commonmode
 		releaseName := productSvc.ReleaseName
 		svcTemp = GeneFakeInstantiateService(releaseName, product.ProductName, chartInfo.ChartRepo, chartInfo.ChartName, chartInfo.ChartVersion)
 
-		replacedMergedValuesYaml, err = helmservice.NewHelmDeployService().GenMergedValues(productSvc, product.DefaultValues, nil)
+		replacedMergedValuesYaml, err = helmservice.NewHelmDeployService().GenMergedValues(productSvc, "", product.DefaultValues, nil)
 		if err != nil {
 			return fmt.Errorf("failed to gene merged values, err: %s", err)
 		}
@@ -981,7 +985,25 @@ func DeployMultiHelmRelease(productResp *commonmodels.Product, helmClient *helmt
 				// no need to deploy
 
 				// update import services' images in container and values yaml
-				_, err = helmservice.NewHelmDeployService().GenMergedValues(prodSvc, productResp.DefaultValues, nil)
+				chartValues := ""
+				if prodSvc.FromZadig() {
+					templateSvc, err := repository.QueryTemplateService(&commonrepo.ServiceFindOption{
+						ServiceName: prodSvc.ServiceName,
+						ProductName: prodSvc.ProductName,
+						Type:        prodSvc.Type,
+						Revision:    prodSvc.Revision,
+					}, productResp.Production)
+					if err != nil {
+						mongotool.AbortTransaction(session)
+						return err
+					}
+					chartValues, err = templateSvc.GetHelmChartValues()
+					if err != nil {
+						mongotool.AbortTransaction(session)
+						return err
+					}
+				}
+				_, err = helmservice.NewHelmDeployService().GenMergedValues(prodSvc, chartValues, productResp.DefaultValues, nil)
 				if err != nil {
 					err = fmt.Errorf("failed to gene merged values, err: %s", err)
 					mongotool.AbortTransaction(session)
@@ -1091,6 +1113,7 @@ func BuildInstallParam(defaultValues string, productInfo *commonmodels.Product, 
 		MaxHistory:     maxHistory,
 	}
 
+	chartValues := ""
 	if productSvc.FromZadig() {
 		opt := &commonrepo.ServiceFindOption{
 			ServiceName: productSvc.ServiceName,
@@ -1102,6 +1125,10 @@ func BuildInstallParam(defaultValues string, productInfo *commonmodels.Product, 
 		if err != nil {
 			log.Errorf("failed to find service %s, err %s", productSvc.ServiceName, err.Error())
 			return nil, nil
+		}
+		chartValues, err = templateSvc.GetHelmChartValues()
+		if err != nil {
+			return ret, err
 		}
 		tmplContainers, _, err := repository.ResolveServiceModules(context.Background(), templateSvc.ProductName, templateSvc.ServiceName, productInfo.Production, templateSvc.Revision)
 		if err != nil {
@@ -1125,7 +1152,7 @@ func BuildInstallParam(defaultValues string, productInfo *commonmodels.Product, 
 	}
 
 	helmDeploySvc := helmservice.NewHelmDeployService()
-	finalValues, err := helmDeploySvc.GenMergedValues(productSvc, defaultValues, nil)
+	finalValues, err := helmDeploySvc.GenMergedValues(productSvc, chartValues, defaultValues, nil)
 	if err != nil {
 		return ret, err
 	}
