@@ -497,6 +497,7 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		UpdateTime:  build.UpdateTime,
 		UpdateBy:    build.UpdateBy,
 	}
+	executionConfig := build.PreBuild
 	labels := build.VMLabels
 	resp.Infrastructure = build.Infrastructure
 	if build.TemplateID != "" {
@@ -507,6 +508,10 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 			logger.Errorf("feailed to find build template, templateID:%s, err: %s", build.TemplateID, err)
 			return nil, e.ErrGetBuildModule.AddErr(err)
 		}
+		if template.PreBuild == nil {
+			return nil, fmt.Errorf("build template %s has incomplete build settings", build.TemplateID)
+		}
+		executionConfig = template.PreBuild
 		resp.TemplateName = template.Name
 		resp.Infrastructure = template.Infrastructure
 		labels = template.VmLabels
@@ -575,25 +580,25 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		},
 		UseHostDockerDaemon: build.PreBuild.UseHostDockerDaemon,
 	}
-	if build.PreBuild.ImageID != "" {
-		basic, err := commonrepo.NewBasicImageColl().Find(build.PreBuild.ImageID)
+	if executionConfig.ImageID != "" {
+		basic, err := commonrepo.NewBasicImageColl().Find(executionConfig.ImageID)
 		if err == nil {
 			resp.BuildEnv.BasicImageID = basic.ID.Hex()
 			resp.BuildEnv.BasicImageLabel = basic.Label
 		} else if err != mongo.ErrNoDocuments {
-			logger.Errorf("failed to find basic image %s: %v", build.PreBuild.ImageID, err)
+			logger.Errorf("failed to find basic image %s: %v", executionConfig.ImageID, err)
 			return nil, e.ErrGetBasicImage
 		}
 	}
-	if resp.Infrastructure != setting.JobVMInfrastructure || build.PreBuild.ClusterID != "" {
-		cluster, err := commonrepo.NewK8SClusterColl().FindByID(build.PreBuild.ClusterID)
+	if resp.Infrastructure != setting.JobVMInfrastructure || executionConfig.ClusterID != "" {
+		cluster, err := commonrepo.NewK8SClusterColl().FindByID(executionConfig.ClusterID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", build.PreBuild.ClusterID, err)
+			return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", executionConfig.ClusterID, err)
 		}
 		resp.AdvancedSetting.ClusterName = cluster.Name
 		if cluster.AdvancedConfig != nil {
 			for _, strategy := range cluster.AdvancedConfig.ScheduleStrategy {
-				if strategy.StrategyID == build.PreBuild.StrategyID {
+				if strategy.StrategyID == executionConfig.StrategyID {
 					resp.AdvancedSetting.StrategyName = strategy.StrategyName
 				}
 			}
