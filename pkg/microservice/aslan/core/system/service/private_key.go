@@ -39,6 +39,43 @@ import (
 	"github.com/koderover/zadig/v2/pkg/util"
 )
 
+type OpenAPIHost struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	IP               string   `json:"ip"`
+	Label            string   `json:"label"`
+	Status           string   `json:"status"`
+	ScheduleWorkflow bool     `json:"schedule_workflow"`
+	ProjectName      string   `json:"project_name"`
+	Projects         []string `json:"projects"`
+}
+
+func OpenAPIListHosts(projectKey string, log *zap.SugaredLogger) ([]OpenAPIHost, error) {
+	hosts, err := commonrepo.NewPrivateKeyColl().List(&commonrepo.PrivateKeyArgs{SystemOnly: projectKey == ""})
+	if err != nil {
+		log.Errorf("failed to list hosts: %v", err)
+		return nil, e.ErrListPrivateKeys
+	}
+	result := make([]OpenAPIHost, 0, len(hosts))
+	for _, host := range hosts {
+		if projectKey != "" && !host.IsAvailableToProject(projectKey) {
+			continue
+		}
+		projects := normalizePrivateKeyProjects(host.ProjectName, host.Projects)
+		if host.ProjectName != "" {
+			projects = []string{host.ProjectName}
+		} else if projects == nil {
+			projects = []string{setting.AllProjects}
+		}
+		result = append(result, OpenAPIHost{
+			ID: host.ID.Hex(), Name: host.Name, IP: host.IP, Label: host.Label,
+			Status: string(host.Status), ScheduleWorkflow: host.ScheduleWorkflow,
+			ProjectName: host.ProjectName, Projects: projects,
+		})
+	}
+	return result, nil
+}
+
 func ListPrivateKeys(encryptedKey, projectName, keyword string, systemOnly bool, log *zap.SugaredLogger) ([]*commonmodels.PrivateKey, error) {
 	var resp []*commonmodels.PrivateKey
 	var err error
