@@ -679,6 +679,8 @@ func (*OpenAPIRouter) Inject(router *gin.RouterGroup) {
 		reg.PUT("/:id", OpenAPIUpdateRegistry)
 	}
 
+	router.GET("/host", OpenAPIListHosts)
+
 	cluster := router.Group("cluster")
 	{
 		cluster.POST("", OpenAPICreateCluster)

@@ -29,6 +29,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
+	templaterepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/template"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/pm"
 	commonutil "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/util"
@@ -38,6 +39,50 @@ import (
 	"github.com/koderover/zadig/v2/pkg/types"
 	"github.com/koderover/zadig/v2/pkg/util"
 )
+
+type OpenAPIHost struct {
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	IP               string   `json:"ip"`
+	Label            string   `json:"label"`
+	Status           string   `json:"status"`
+	ScheduleWorkflow bool     `json:"schedule_workflow"`
+	ProjectName      string   `json:"project_name"`
+	Projects         []string `json:"projects"`
+}
+
+func OpenAPIListHosts(projectKey string, log *zap.SugaredLogger) ([]OpenAPIHost, error) {
+	if projectKey != "" {
+		names, err := templaterepo.NewProductColl().ListNames([]string{projectKey})
+		if err != nil {
+			log.Errorf("failed to look up project %s: %v", projectKey, err)
+			return nil, e.ErrGetProduct
+		}
+		if len(names) == 0 {
+			return nil, e.NewWithDesc(e.ErrNotFound, fmt.Sprintf("project %s not found", projectKey))
+		}
+	}
+	hosts, err := commonrepo.NewPrivateKeyColl().ListHostSummaries(projectKey)
+	if err != nil {
+		log.Errorf("failed to list hosts: %v", err)
+		return nil, e.ErrListPrivateKeys
+	}
+	result := make([]OpenAPIHost, 0, len(hosts))
+	for _, host := range hosts {
+		projects := normalizePrivateKeyProjects(host.ProjectName, host.Projects)
+		if host.ProjectName != "" {
+			projects = []string{host.ProjectName}
+		} else if projects == nil {
+			projects = []string{setting.AllProjects}
+		}
+		result = append(result, OpenAPIHost{
+			ID: host.ID.Hex(), Name: host.Name, IP: host.IP, Label: host.Label,
+			Status: string(host.Status), ScheduleWorkflow: host.ScheduleWorkflow,
+			ProjectName: host.ProjectName, Projects: projects,
+		})
+	}
+	return result, nil
+}
 
 func ListPrivateKeys(encryptedKey, projectName, keyword string, systemOnly bool, log *zap.SugaredLogger) ([]*commonmodels.PrivateKey, error) {
 	var resp []*commonmodels.PrivateKey
