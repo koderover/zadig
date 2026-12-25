@@ -138,6 +138,7 @@ type ServiceProductMap struct {
 type EnvService struct {
 	ServiceName        string                          `json:"service_name"`
 	ServiceModules     []*commonmodels.Container       `json:"service_modules"`
+	NewModules         []string                        `json:"new_modules,omitempty"`
 	VariableYaml       string                          `json:"variable_yaml"`
 	OverrideKVs        string                          `json:"override_kvs"`
 	VariableKVs        []*commontypes.RenderVariableKV `json:"variable_kvs"`
@@ -1148,48 +1149,51 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 		productTemplateSvcMap[svc.ServiceName] = svc
 	}
 
-	svcModulesMap := make(map[string]map[string]*commonmodels.Container)
+	if moduleSnapshot == nil {
+		moduleSnapshot, err = repository.LoadServiceModuleSnapshot(context.Background(), productName, productInfo.Production, templateSvcs, productTemplateSvcs)
+		if err != nil {
+			return nil, e.ErrGetService.AddErr(errors.Wrapf(err, "failed to load service modules for %s", productName))
+		}
+	}
+
 	templateSvcMap := make(map[string]*commonmodels.Service)
 	for _, svc := range templateSvcs {
 		templateSvcMap[svc.ServiceName] = svc
-
-		svcModulesMap[svc.ServiceName] = make(map[string]*commonmodels.Container)
-		var resolved []*commonmodels.Container
-		if moduleSnapshot != nil {
-			resolved = moduleSnapshot.Resolved[svc.ServiceName][svc.Revision]
-		} else {
-			var rerr error
-			resolved, _, rerr = repository.ResolveServiceModules(context.Background(), svc.ProductName, svc.ServiceName, productInfo.Production, svc.Revision)
-			if rerr != nil {
-				return nil, e.ErrGetService.AddErr(errors.Wrapf(rerr, "failed to resolve modules for %s/%s rev %d", svc.ProductName, svc.ServiceName, svc.Revision))
-			}
-		}
-		for _, container := range resolved {
-			svcModulesMap[svc.ServiceName][container.Name] = container
-		}
 	}
 
-	for _, svc := range productInfo.GetServiceMap() {
-		// prodcutInfo override default
-		if _, ok := svcModulesMap[svc.ServiceName]; !ok {
-			svcModulesMap[svc.ServiceName] = make(map[string]*commonmodels.Container)
-		}
-
-		for _, container := range svc.Containers {
-			svcModulesMap[svc.ServiceName][container.Name] = container
-		}
-	}
-
-	getSvcModules := func(svcName string) []*commonmodels.Container {
-		ret := make([]*commonmodels.Container, 0)
-		if modulesMap, ok := svcModulesMap[svcName]; ok {
-			for _, module := range modulesMap {
-				copy := *module
-				copy.ImageName = commonutil.ExtractImageName(module.Image)
-				ret = append(ret, &copy)
+	envServices := productInfo.GetServiceMap()
+	setSvcModules := func(svc *EnvService) {
+		name := svc.ServiceName
+		modules := make(map[string]*commonmodels.Container)
+		if latest := templateSvcMap[name]; latest != nil {
+			for _, module := range moduleSnapshot.Resolved[name][latest.Revision] {
+				modules[module.Name] = module
 			}
 		}
-		return ret
+
+		if deployed := envServices[name]; deployed != nil {
+			newModules := sets.KeySet(modules)
+			// OpenAPI environments may omit containers from the deployed revision.
+			for _, module := range moduleSnapshot.Resolved[name][deployed.Revision] {
+				newModules.Delete(module.Name)
+			}
+			// Manual modules are service-wide and do not require a template update.
+			for _, module := range moduleSnapshot.Manual[name] {
+				newModules.Delete(module.Name)
+			}
+			for _, container := range deployed.Containers {
+				modules[container.Name] = container
+				newModules.Delete(container.Name)
+			}
+			svc.NewModules = sets.List(newModules)
+		}
+
+		svc.ServiceModules = make([]*commonmodels.Container, 0, len(modules))
+		for _, module := range modules {
+			copy := *module
+			copy.ImageName = commonutil.ExtractImageName(module.Image)
+			svc.ServiceModules = append(svc.ServiceModules, &copy)
+		}
 	}
 
 	svcUpdatable := func(svcName string, revision int64) bool {
@@ -1243,16 +1247,14 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 
 	// get all service values info
 
-	svcList := sets.NewString()
 	deployType := project.ProductFeature.DeployType
-	for serviceName, productSvc := range productInfo.GetServiceMap() {
-		svcList.Insert(serviceName)
+	for serviceName, productSvc := range envServices {
 		svc := &EnvService{
-			ServiceName:    serviceName,
-			ServiceModules: getSvcModules(serviceName),
-			Updatable:      svcUpdatable(serviceName, productSvc.Revision),
-			Deployed:       true,
+			ServiceName: serviceName,
+			Updatable:   svcUpdatable(serviceName, productSvc.Revision),
+			Deployed:    true,
 		}
+		setSvcModules(svc)
 
 		if deployType == setting.K8SDeployType {
 			svc.VariableYaml, svc.VariableKVs, svc.LatestVariableYaml, svc.LatestVariableKVs, err = variables(productSvc)
@@ -1269,15 +1271,15 @@ func BuildServiceInfoInEnv(productInfo *commonmodels.Product, templateSvcs []*co
 
 	// exist in template but not in product
 	for _, templateSvc := range templateSvcs {
-		if svcList.Has(templateSvc.ServiceName) {
+		if _, ok := envServices[templateSvc.ServiceName]; ok {
 			continue
 		}
 		svc := &EnvService{
-			ServiceName:    templateSvc.ServiceName,
-			ServiceModules: getSvcModules(templateSvc.ServiceName),
-			Updatable:      true,
-			Deployed:       false,
+			ServiceName: templateSvc.ServiceName,
+			Updatable:   true,
+			Deployed:    false,
 		}
+		setSvcModules(svc)
 
 		if deployType == setting.K8SDeployType {
 			svc.VariableYaml = templateSvc.VariableYaml

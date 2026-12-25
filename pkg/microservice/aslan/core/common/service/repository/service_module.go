@@ -18,6 +18,7 @@ package repository
 
 import (
 	"context"
+	"slices"
 
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
@@ -44,10 +45,15 @@ type ServiceModuleSnapshot struct {
 	RecordCount int
 }
 
-// LoadServiceModuleSnapshot loads all records required for serviceRevisions
-// in one MongoDB find and prepares the same merge results as
-// ResolveServiceModules.
-func LoadServiceModuleSnapshot(ctx context.Context, projectName string, production bool, serviceRevisions map[string][]int64) (*ServiceModuleSnapshot, error) {
+// LoadServiceModuleSnapshot loads latest and deployed revisions in one MongoDB query.
+func LoadServiceModuleSnapshot(ctx context.Context, projectName string, production bool, latest, deployed []*models.Service) (*ServiceModuleSnapshot, error) {
+	serviceRevisions := make(map[string][]int64, len(latest))
+	for _, svc := range slices.Concat(latest, deployed) {
+		revisions := serviceRevisions[svc.ServiceName]
+		if !slices.Contains(revisions, svc.Revision) {
+			serviceRevisions[svc.ServiceName] = append(revisions, svc.Revision)
+		}
+	}
 	records, err := pickServiceModuleColl(production).ListByServiceRevisions(ctx, projectName, serviceRevisions)
 	if err != nil {
 		return nil, err

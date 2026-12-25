@@ -132,11 +132,7 @@ func (c *deployPresetContext) load(project string, production bool, envSource co
 	for _, service := range environmentServices {
 		serviceByRevision[deployPresetServiceRevision{service.ServiceName, service.Revision}] = service
 	}
-	moduleRevisions := make(map[string][]int64, len(latestServices))
-	for _, service := range latestServices {
-		moduleRevisions[service.ServiceName] = []int64{service.Revision}
-	}
-	serviceModules, err := repository.LoadServiceModuleSnapshot(context.Background(), project, production, moduleRevisions)
+	serviceModules, err := repository.LoadServiceModuleSnapshot(context.Background(), project, production, latestServices, environmentServices)
 	if err != nil {
 		return fmt.Errorf("failed to load service modules for project %s: %w", project, err)
 	}
@@ -1340,6 +1336,7 @@ func generateDeployInfoForEnvironment(envInfo *commonmodels.Product, presetConte
 		serviceOption = append(serviceOption, &commonmodels.DeployOptionInfo{
 			DeployBasicInfo: svcBasicInfo,
 
+			NewModules:         serviceGeneralInfoMap[service.ServiceName].NewModules,
 			CurrentReleaseName: currentReleaseName,
 			LatestReleaseName:  latestReleaseName,
 
