@@ -109,27 +109,49 @@ func (c *PrivateKeyColl) Find(option FindPrivateKeyOption) (*models.PrivateKey, 
 
 func (c *PrivateKeyColl) List(args *PrivateKeyArgs) ([]*models.PrivateKey, error) {
 	query := bson.M{}
+	if args.SystemOnly {
+		query = systemHostFilter(args.ProjectName)
+	} else if args.ProjectName != "" {
+		query["project_name"] = args.ProjectName
+	}
 	if args.Name != "" {
 		query["name"] = args.Name
 	}
+	return c.list(query, options.Find())
+}
 
-	switch {
-	case args.SystemOnly:
-		query["project_name"] = bson.M{"$exists": false}
-		if args.ProjectName != "" {
-			query["$or"] = bson.A{
-				bson.M{"projects": nil},
-				bson.M{"projects": bson.M{"$in": bson.A{args.ProjectName, setting.AllProjects}}},
-			}
+func systemHostFilter(projectName string) bson.M {
+	query := bson.M{"project_name": bson.M{"$exists": false}}
+	if projectName != "" {
+		query["$or"] = bson.A{
+			bson.M{"projects": nil},
+			bson.M{"projects": bson.M{"$in": bson.A{projectName, setting.AllProjects}}},
 		}
-	case args.ProjectName != "":
-		query["project_name"] = args.ProjectName
 	}
+	return query
+}
 
+func availableHostFilter(projectName string) bson.M {
+	system := systemHostFilter(projectName)
+	if projectName == "" {
+		return system
+	}
+	return bson.M{"$or": bson.A{bson.M{"project_name": projectName}, system}}
+}
+
+func (c *PrivateKeyColl) ListHostSummaries(projectName string) ([]*models.PrivateKey, error) {
+	projection := bson.M{
+		"_id": 1, "name": 1, "ip": 1, "label": 1, "status": 1,
+		"schedule_workflow": 1, "project_name": 1, "projects": 1,
+	}
+	return c.list(availableHostFilter(projectName), options.Find().SetProjection(projection))
+}
+
+func (c *PrivateKeyColl) list(query bson.M, opt *options.FindOptions) ([]*models.PrivateKey, error) {
 	resp := make([]*models.PrivateKey, 0)
 	ctx := context.Background()
 
-	cursor, err := c.Collection.Find(ctx, query)
+	cursor, err := c.Collection.Find(ctx, query, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -221,23 +243,11 @@ type ListHostIPArgs struct {
 
 func (c *PrivateKeyColl) ListHostIPByArgs(args *ListHostIPArgs) ([]*models.PrivateKey, error) {
 	query := bson.M{}
-	resp := make([]*models.PrivateKey, 0)
-	ctx := context.Background()
-
 	if len(args.IDs) == 0 && len(args.Labels) == 0 {
-		return resp, nil
+		return []*models.PrivateKey{}, nil
 	}
 	if args.ProjectName != "" {
-		query["$or"] = bson.A{
-			bson.M{"project_name": args.ProjectName},
-			bson.M{
-				"project_name": bson.M{"$exists": false},
-				"$or": bson.A{
-					bson.M{"projects": nil},
-					bson.M{"projects": bson.M{"$in": bson.A{args.ProjectName, setting.AllProjects}}},
-				},
-			},
-		}
+		query = availableHostFilter(args.ProjectName)
 	}
 
 	if len(args.IDs) > 0 {
@@ -254,7 +264,6 @@ func (c *PrivateKeyColl) ListHostIPByArgs(args *ListHostIPArgs) ([]*models.Priva
 		query["label"] = bson.M{"$in": args.Labels}
 	}
 
-	opt := options.Find()
 	selector := bson.D{
 		{"_id", 1},
 		{"ip", 1},
@@ -263,18 +272,7 @@ func (c *PrivateKeyColl) ListHostIPByArgs(args *ListHostIPArgs) ([]*models.Priva
 		{"user_name", 1},
 		{"private_key", 1},
 	}
-	opt.SetProjection(selector)
-	cursor, err := c.Collection.Find(ctx, query, opt)
-	if err != nil {
-		return nil, err
-	}
-
-	err = cursor.All(ctx, &resp)
-	if err != nil {
-		return nil, err
-	}
-
-	return resp, err
+	return c.list(query, options.Find().SetProjection(selector))
 }
 
 // DistinctLabels returns distinct label

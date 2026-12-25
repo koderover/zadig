@@ -29,6 +29,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
+	templaterepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/template"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/pm"
 	commonutil "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/util"
@@ -51,16 +52,23 @@ type OpenAPIHost struct {
 }
 
 func OpenAPIListHosts(projectKey string, log *zap.SugaredLogger) ([]OpenAPIHost, error) {
-	hosts, err := commonrepo.NewPrivateKeyColl().List(&commonrepo.PrivateKeyArgs{SystemOnly: projectKey == ""})
+	if projectKey != "" {
+		names, err := templaterepo.NewProductColl().ListNames([]string{projectKey})
+		if err != nil {
+			log.Errorf("failed to look up project %s: %v", projectKey, err)
+			return nil, e.ErrGetProduct
+		}
+		if len(names) == 0 {
+			return nil, e.NewWithDesc(e.ErrNotFound, fmt.Sprintf("project %s not found", projectKey))
+		}
+	}
+	hosts, err := commonrepo.NewPrivateKeyColl().ListHostSummaries(projectKey)
 	if err != nil {
 		log.Errorf("failed to list hosts: %v", err)
 		return nil, e.ErrListPrivateKeys
 	}
 	result := make([]OpenAPIHost, 0, len(hosts))
 	for _, host := range hosts {
-		if projectKey != "" && !host.IsAvailableToProject(projectKey) {
-			continue
-		}
 		projects := normalizePrivateKeyProjects(host.ProjectName, host.Projects)
 		if host.ProjectName != "" {
 			projects = []string{host.ProjectName}
