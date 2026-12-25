@@ -64,7 +64,7 @@ func V500ToV510() error {
 		return err
 	}
 
-	err = migrateHostProjects510()
+	err = migrateHostProjects510(migrationInfo)
 	if err != nil {
 		return err
 	}
@@ -441,10 +441,20 @@ func migrateClusterWorkflowProjects510() error {
 
 const hostProjectsBatchSize510 = 500
 
-// migrateHostProjects510 fills the project scope of legacy system hosts with the projects
+func migrateHostProjects510(migrationInfo *internalmodels.Migration) error {
+	// A rollback can introduce more unscoped hosts, so the marker records completion only.
+	if err := backfillHostProjects510(); err != nil {
+		return err
+	}
+	return internalmongodb.NewMigrationColl().UpdateMigrationStatus(migrationInfo.ID, map[string]interface{}{
+		getMigrationFieldBsonTag(migrationInfo, &migrationInfo.Migration510HostProjects): true,
+	})
+}
+
+// backfillHostProjects510 fills the project scope of legacy system hosts with the projects
 // that reference them by host ID or label. Hosts no project references keep the pre-5.1.0
 // behavior and are stored as available to all projects.
-func migrateHostProjects510() error {
+func backfillHostProjects510() error {
 	ctx := context.Background()
 	hostColl := commonrepo.NewPrivateKeyColl().Collection
 	hostFilter := bson.M{
