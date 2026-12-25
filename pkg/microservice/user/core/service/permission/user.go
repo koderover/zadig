@@ -32,6 +32,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 
 	configbase "github.com/koderover/zadig/v2/pkg/config"
 	aslanmongodb "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/collaboration/repository/mongodb"
@@ -1062,6 +1063,33 @@ func Reset(args *ResetParams, logger *zap.SugaredLogger) error {
 	return nil
 }
 
+func bindNewLarkUser(user *models.User, tx *gorm.DB) error {
+	groupID, roleName := config.LarkDefaults(user.IdentityType)
+	if groupID != "" {
+		group, err := orm.GetUserGroup(groupID, tx)
+		if err != nil {
+			return fmt.Errorf("get default Lark group: %w", err)
+		}
+		if group.GroupID == "" {
+			return fmt.Errorf("default Lark group %q does not exist", groupID)
+		}
+		if err := orm.CreateGroupBinding(group.GroupID, user.UID, tx); err != nil {
+			return fmt.Errorf("bind default Lark group: %w", err)
+		}
+	}
+	if roleName == "" {
+		return nil
+	}
+	role, err := orm.GetRole(roleName, "*", tx)
+	if err != nil {
+		return fmt.Errorf("get default Lark system role: %w", err)
+	}
+	if role.ID == 0 {
+		return fmt.Errorf("default Lark system role %q does not exist", roleName)
+	}
+	return orm.CreateRoleBinding(&models.NewRoleBinding{UID: user.UID, RoleID: role.ID}, tx)
+}
+
 func SyncUser(syncUserInfo *SyncUserInfo, ifUpdateLoginTime bool, logger *zap.SugaredLogger) (*models.User, error) {
 	user, err := orm.GetUser(syncUserInfo.Account, syncUserInfo.IdentityType, repository.DB)
 	if err != nil {
@@ -1089,6 +1117,10 @@ func SyncUser(syncUserInfo *SyncUserInfo, ifUpdateLoginTime bool, logger *zap.Su
 			tx.Rollback()
 			logger.Errorf("SyncUser create user:%s error, error msg:%s", syncUserInfo.Account, err.Error())
 			return nil, err
+		}
+		if err := bindNewLarkUser(user, tx); err != nil {
+			tx.Rollback()
+			return nil, fmt.Errorf("bind new Lark user: %w", err)
 		}
 	} else {
 		err = orm.UpdateUser(user.UID, &models.User{
