@@ -135,6 +135,19 @@ func (c *BuildTemplateColl) DeleteByName(name string) error {
 	return err
 }
 
+func (c *BuildTemplateColl) GetDockerfileTemplateReference(templateID string) ([]*models.BuildTemplate, error) {
+	ret := make([]*models.BuildTemplate, 0)
+	query := bson.M{"post_build.docker_build.template_id": templateID}
+	cursor, err := c.Collection.Find(context.TODO(), query)
+	if err != nil {
+		return nil, err
+	}
+	if err := cursor.All(context.TODO(), &ret); err != nil {
+		return nil, err
+	}
+	return ret, nil
+}
+
 func (c *BuildTemplateColl) DeleteByID(idStr string) error {
 	id, err := primitive.ObjectIDFromHex(idStr)
 	if err != nil {

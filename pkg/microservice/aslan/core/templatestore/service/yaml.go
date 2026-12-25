@@ -17,7 +17,6 @@ limitations under the License.
 package service
 
 import (
-	"errors"
 	"fmt"
 	"io/ioutil"
 	"os"
@@ -880,7 +879,7 @@ func DeleteYamlTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(ref) > 0 {
-		return errors.New("this template is in use")
+		return templateInUseError("服务")
 	}
 	productionRef, err := commonrepo.NewProductionServiceColl().GetYamlTemplateLatestReference(id)
 	if err != nil {
@@ -888,7 +887,7 @@ func DeleteYamlTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(productionRef) > 0 {
-		return errors.New("this template is in use")
+		return templateInUseError("服务")
 	}
 
 	origin, err := commonrepo.NewYamlTemplateColl().GetById(id)

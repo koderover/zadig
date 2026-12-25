@@ -17,10 +17,17 @@ limitations under the License.
 package service
 
 import (
+	"fmt"
+
 	"go.mongodb.org/mongo-driver/bson/primitive"
 
 	"github.com/koderover/zadig/v2/pkg/setting"
+	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 )
+
+func templateInUseError(referrer string) error {
+	return e.NewWithDesc(e.ErrDeleteTemplate, fmt.Sprintf("模板正在被%s使用，请先解除引用后再删除", referrer))
+}
 
 type WorkflowtemplatePreView struct {
 	ID           primitive.ObjectID       `json:"id"`
