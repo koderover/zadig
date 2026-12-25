@@ -497,6 +497,8 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		UpdateTime:  build.UpdateTime,
 		UpdateBy:    build.UpdateBy,
 	}
+	labels := build.VMLabels
+	resp.Infrastructure = build.Infrastructure
 	if build.TemplateID != "" {
 		template, err := commonrepo.NewBuildTemplateColl().Find(&commonrepo.BuildTemplateQueryOption{
 			ID: build.TemplateID,
@@ -506,7 +508,10 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 			return nil, e.ErrGetBuildModule.AddErr(err)
 		}
 		resp.TemplateName = template.Name
+		resp.Infrastructure = template.Infrastructure
+		labels = template.VmLabels
 	}
+	resp.VMLabels = append([]string{}, labels...)
 
 	resp.Repos = make([]*OpenAPIRepo, 0)
 	if serviceName == "" || serviceModule == "" || build.TemplateID == "" {
@@ -560,40 +565,38 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		resp.TargetServices = append(resp.TargetServices, service)
 	}
 
-	basic, err := systemService.GetBasicImage(build.PreBuild.ImageID, logger)
-	resp.BuildEnv = &OpenAPIBuildEnv{
-		BasicImageID:    basic.ID.Hex(),
-		BasicImageLabel: basic.Label,
-	}
-	resp.BuildEnv.Installs = build.PreBuild.Installs
-
-	cluster, err := commonrepo.NewK8SClusterColl().FindByID(build.PreBuild.ClusterID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", build.PreBuild.ClusterID, err)
-	}
-
-	strategy := &commonmodels.ScheduleStrategy{}
-	if cluster.AdvancedConfig != nil {
-		for _, s := range cluster.AdvancedConfig.ScheduleStrategy {
-			if s.StrategyID == build.PreBuild.StrategyID {
-				strategy = s
-			}
-		}
-	}
+	resp.BuildEnv = &OpenAPIBuildEnv{Installs: build.PreBuild.Installs}
 	resp.AdvancedSetting = &types.OpenAPIAdvancedSetting{
-		ClusterName:  cluster.Name,
-		StrategyName: strategy.StrategyName,
-		Timeout:      int64(build.Timeout),
-		Spec:         build.PreBuild.ResReqSpec,
+		Timeout: int64(build.Timeout),
+		Spec:    build.PreBuild.ResReqSpec,
 		CacheSetting: &types.OpenAPICacheSetting{
 			Enabled:  build.CacheEnable,
 			CacheDir: build.CacheUserDir,
 		},
 		UseHostDockerDaemon: build.PreBuild.UseHostDockerDaemon,
 	}
-	resp.AdvancedSetting.CacheSetting = &types.OpenAPICacheSetting{
-		Enabled:  build.CacheEnable,
-		CacheDir: build.CacheUserDir,
+	isVM := resp.Infrastructure == setting.JobVMInfrastructure
+	if !isVM || build.PreBuild.ImageID != "" {
+		basic, err := systemService.GetBasicImage(build.PreBuild.ImageID, logger)
+		if err != nil {
+			return nil, err
+		}
+		resp.BuildEnv.BasicImageID = basic.ID.Hex()
+		resp.BuildEnv.BasicImageLabel = basic.Label
+	}
+	if !isVM || build.PreBuild.ClusterID != "" {
+		cluster, err := commonrepo.NewK8SClusterColl().FindByID(build.PreBuild.ClusterID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", build.PreBuild.ClusterID, err)
+		}
+		resp.AdvancedSetting.ClusterName = cluster.Name
+		if cluster.AdvancedConfig != nil {
+			for _, strategy := range cluster.AdvancedConfig.ScheduleStrategy {
+				if strategy.StrategyID == build.PreBuild.StrategyID {
+					resp.AdvancedSetting.StrategyName = strategy.StrategyName
+				}
+			}
+		}
 	}
 
 	if len(resp.Parameters) == 0 {
