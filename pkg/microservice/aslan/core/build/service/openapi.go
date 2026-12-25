@@ -19,11 +19,11 @@ package service
 import (
 	"fmt"
 
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
-	systemService "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/system/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
@@ -490,6 +490,7 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 	}
 
 	resp := &OpenAPIBuildDetailResp{
+		VMLabels:    []string{},
 		Name:        build.Name,
 		ProjectName: build.ProductName,
 		BuildScript: build.Scripts,
@@ -497,6 +498,9 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		UpdateTime:  build.UpdateTime,
 		UpdateBy:    build.UpdateBy,
 	}
+	executionConfig := build.PreBuild
+	labels := build.VMLabels
+	resp.Infrastructure = build.Infrastructure
 	if build.TemplateID != "" {
 		template, err := commonrepo.NewBuildTemplateColl().Find(&commonrepo.BuildTemplateQueryOption{
 			ID: build.TemplateID,
@@ -505,7 +509,13 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 			logger.Errorf("feailed to find build template, templateID:%s, err: %s", build.TemplateID, err)
 			return nil, e.ErrGetBuildModule.AddErr(err)
 		}
+		if template.PreBuild == nil {
+			return nil, fmt.Errorf("build template %s has incomplete build settings", build.TemplateID)
+		}
+		executionConfig = template.PreBuild
 		resp.TemplateName = template.Name
+		resp.Infrastructure = template.Infrastructure
+		labels = template.VmLabels
 	}
 
 	resp.Repos = make([]*OpenAPIRepo, 0)
@@ -560,40 +570,41 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 		resp.TargetServices = append(resp.TargetServices, service)
 	}
 
-	basic, err := systemService.GetBasicImage(build.PreBuild.ImageID, logger)
-	resp.BuildEnv = &OpenAPIBuildEnv{
-		BasicImageID:    basic.ID.Hex(),
-		BasicImageLabel: basic.Label,
-	}
-	resp.BuildEnv.Installs = build.PreBuild.Installs
-
-	cluster, err := commonrepo.NewK8SClusterColl().FindByID(build.PreBuild.ClusterID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", build.PreBuild.ClusterID, err)
-	}
-
-	strategy := &commonmodels.ScheduleStrategy{}
-	if cluster.AdvancedConfig != nil {
-		for _, s := range cluster.AdvancedConfig.ScheduleStrategy {
-			if s.StrategyID == build.PreBuild.StrategyID {
-				strategy = s
-			}
-		}
-	}
+	resp.BuildEnv = &OpenAPIBuildEnv{Installs: build.PreBuild.Installs}
 	resp.AdvancedSetting = &types.OpenAPIAdvancedSetting{
-		ClusterName:  cluster.Name,
-		StrategyName: strategy.StrategyName,
-		Timeout:      int64(build.Timeout),
-		Spec:         build.PreBuild.ResReqSpec,
+		Timeout: int64(build.Timeout),
+		Spec:    build.PreBuild.ResReqSpec,
 		CacheSetting: &types.OpenAPICacheSetting{
 			Enabled:  build.CacheEnable,
 			CacheDir: build.CacheUserDir,
 		},
 		UseHostDockerDaemon: build.PreBuild.UseHostDockerDaemon,
 	}
-	resp.AdvancedSetting.CacheSetting = &types.OpenAPICacheSetting{
-		Enabled:  build.CacheEnable,
-		CacheDir: build.CacheUserDir,
+	if executionConfig.ImageID != "" {
+		basic, err := commonrepo.NewBasicImageColl().Find(executionConfig.ImageID)
+		if err == nil {
+			resp.BuildEnv.BasicImageID = basic.ID.Hex()
+			resp.BuildEnv.BasicImageLabel = basic.Label
+		} else if err != mongo.ErrNoDocuments {
+			logger.Errorf("failed to find basic image %s: %v", executionConfig.ImageID, err)
+			return nil, e.ErrGetBasicImage
+		}
+	}
+	if resp.Infrastructure == setting.JobVMInfrastructure {
+		resp.VMLabels = append(resp.VMLabels, labels...)
+	} else {
+		cluster, err := commonrepo.NewK8SClusterColl().FindByID(executionConfig.ClusterID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to find cluster of ID: %s, the error is: %s", executionConfig.ClusterID, err)
+		}
+		resp.AdvancedSetting.ClusterName = cluster.Name
+		if cluster.AdvancedConfig != nil {
+			for _, strategy := range cluster.AdvancedConfig.ScheduleStrategy {
+				if strategy.StrategyID == executionConfig.StrategyID {
+					resp.AdvancedSetting.StrategyName = strategy.StrategyName
+				}
+			}
+		}
 	}
 
 	if len(resp.Parameters) == 0 {

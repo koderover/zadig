@@ -140,6 +140,8 @@ type OpenAPIBuildDetailResp struct {
 	ProjectName     string                            `json:"project_key"`
 	Name            string                            `json:"name"`
 	Source          string                            `json:"source"`
+	Infrastructure  string                            `json:"infrastructure"`
+	VMLabels        []string                          `json:"vm_labels"`
 	TargetServices  []*commonmodels.ServiceWithModule `json:"target_services"`
 	TemplateName    string                            `json:"template_name"`
 	UpdateBy        string                            `json:"update_by"`
