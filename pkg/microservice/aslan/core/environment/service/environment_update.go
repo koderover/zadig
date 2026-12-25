@@ -201,6 +201,11 @@ func updateK8sSvcInAllEnvs(productName string, templateSvc *commonmodels.Service
 
 func updateK8sProduct(exitedProd *commonmodels.Product, user, requestID string, updateRevisionSvc []string, filter svcUpgradeFilter, updatedSvcs []*templatemodels.ServiceRender, deployStrategy map[string]setting.ServiceDeployStrategy, overrideResource map[string]bool,
 	force bool, globalVariables []*commontypes.GlobalVariableKV, log *zap.SugaredLogger) error {
+	return updateK8sProductWithForce(exitedProd, user, requestID, updateRevisionSvc, filter, updatedSvcs, deployStrategy, overrideResource, force, false, globalVariables, log)
+}
+
+func updateK8sProductWithForce(exitedProd *commonmodels.Product, user, requestID string, updateRevisionSvc []string, filter svcUpgradeFilter, updatedSvcs []*templatemodels.ServiceRender, deployStrategy map[string]setting.ServiceDeployStrategy, overrideResource map[string]bool,
+	force, forceApply bool, globalVariables []*commontypes.GlobalVariableKV, log *zap.SugaredLogger) error {
 	envName, productName := exitedProd.EnvName, exitedProd.ProductName
 	kubeClient, err := clientmanager.NewKubeClientManager().GetControllerRuntimeClient(exitedProd.ClusterID)
 	if err != nil {
@@ -440,7 +445,7 @@ func updateK8sProduct(exitedProd *commonmodels.Product, user, requestID string, 
 
 	go func() {
 		productErrMsg := ""
-		err = updateProductImpl(updateRevisionSvc, deployStrategy, overrideResource, exitedProd, updateProd, filter, user, log)
+		err = updateProductImplWithForce(updateRevisionSvc, deployStrategy, overrideResource, forceApply, exitedProd, updateProd, filter, user, log)
 		if err != nil {
 			log.Errorf("[%s][P:%s] failed to update product %#v", envName, productName, err)
 			// 发送更新产品失败消息给用户
