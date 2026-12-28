@@ -32,6 +32,7 @@ import (
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	templaterepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/template"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
+	helmservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/helm"
 	commonutil "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/util"
 	jobctrl "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/workflow/service/workflow/controller/job"
 	"github.com/koderover/zadig/v2/pkg/setting"
@@ -123,6 +124,22 @@ func RenderJobTaskRuntimeVariables(task *commonmodels.JobTask, globalKeyMap map[
 	// rendering here would replace typed recipient templates with plain values.
 	defer commonutil.DetachJobTaskNotificationFields(task)()
 
+	// Helm OverrideKVPatch is a nested JSON string; render it structurally so
+	// values containing quotes or newlines do not corrupt the inner JSON, while
+	// leaving execution-time references intact for HelmDeployJobCtl.Run.
+	var helmDeploySpec *commonmodels.JobTaskHelmDeploySpec
+	var rawOverrideKVPatch string
+	if task.JobType == string(config.JobZadigHelmDeploy) {
+		if spec, ok := task.Spec.(*commonmodels.JobTaskHelmDeploySpec); ok && spec != nil && spec.OverrideKVPatch != "" {
+			helmDeploySpec = spec
+			rawOverrideKVPatch = spec.OverrideKVPatch
+			spec.OverrideKVPatch = ""
+			defer func() {
+				helmDeploySpec.OverrideKVPatch = rawOverrideKVPatch
+			}()
+		}
+	}
+
 	taskBytes, err := json.Marshal(task)
 	if err != nil {
 		return fmt.Errorf("failed to marshal task %s, error: %w", task.Name, err)
@@ -143,6 +160,13 @@ func RenderJobTaskRuntimeVariables(task *commonmodels.JobTask, globalKeyMap map[
 
 	if err := json.Unmarshal([]byte(taskString), task); err != nil {
 		return fmt.Errorf("failed to replace input variable for task: %s, error: %w", task.Name, err)
+	}
+	if helmDeploySpec != nil {
+		renderedPatch, err := helmservice.RenderHelmOverrideKVs(rawOverrideKVPatch, globalKeyMap, false)
+		if err != nil {
+			return fmt.Errorf("failed to render helm override values for task %s: %w", task.Name, err)
+		}
+		rawOverrideKVPatch = renderedPatch
 	}
 	return nil
 }

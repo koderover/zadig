@@ -18,10 +18,8 @@ package jobcontroller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -47,8 +45,6 @@ import (
 	"github.com/koderover/zadig/v2/pkg/types/job"
 	"github.com/koderover/zadig/v2/pkg/util"
 )
-
-var helmVariableRegexp = regexp.MustCompile(config.VariableRegEx)
 
 type HelmDeployJobCtl struct {
 	job         *commonmodels.JobTask
@@ -163,14 +159,19 @@ func (c *HelmDeployJobCtl) Run(ctx context.Context) {
 	}
 	newEnvService.DeployStrategy = setting.ServiceDeployStrategyDeploy
 	productInfo.ServiceDeployStrategy[c.jobTaskSpec.ServiceName] = setting.ServiceDeployStrategyDeploy
-	if slices.Contains(c.jobTaskSpec.DeployContents, config.DeployVars) && c.jobTaskSpec.OverrideKVs != "" {
-		overrideKVs, err := renderHelmOverrideKVs(c.jobTaskSpec.OverrideKVs, c.workflowCtx.GlobalContextGetAll())
+	if slices.Contains(c.jobTaskSpec.DeployContents, config.DeployVars) {
+		render := newEnvService.GetServiceRender()
+		merged, err := applyHelmOverrideKVPatch(
+			c.jobTaskSpec.OverrideKVPatch,
+			render.OverrideValues,
+			c.workflowCtx.GlobalContextGetAll(),
+		)
 		if err != nil {
 			logError(c.job, err.Error(), c.logger)
 			return
 		}
-		c.jobTaskSpec.OverrideKVs = overrideKVs
-		newEnvService.GetServiceRender().OverrideValues = overrideKVs
+		render.OverrideValues = merged
+		c.jobTaskSpec.OverrideKVs = merged
 	}
 
 	// calc final values yaml
@@ -569,36 +570,17 @@ func (c *HelmDeployJobCtl) getVarsYaml() (string, error) {
 	return kube.GenerateYamlFromKV(vars)
 }
 
-func renderHelmOverrideKVs(origin string, variables map[string]string) (string, error) {
-	var kvs []*helmtool.KV
-	if err := json.Unmarshal([]byte(origin), &kvs); err != nil {
-		return "", fmt.Errorf("failed to decode helm override values: %w", err)
+func applyHelmOverrideKVPatch(patch, envOverrideValues string, variables map[string]string) (string, error) {
+	if strings.TrimSpace(patch) == "" {
+		return envOverrideValues, nil
 	}
-
-	for _, kv := range kvs {
-		value, ok := kv.Value.(string)
-		if !ok {
-			continue
-		}
-		unresolved := ""
-		rendered := helmVariableRegexp.ReplaceAllStringFunc(value, func(ref string) string {
-			key := strings.TrimSuffix(strings.TrimPrefix(ref, "{{."), "}}")
-			resolved, ok := variables[key]
-			if !ok {
-				unresolved = ref
-				return ref
-			}
-			return resolved
-		})
-		if unresolved != "" {
-			return "", fmt.Errorf("unresolved helm override variable %s", unresolved)
-		}
-		kv.Value = rendered
-	}
-
-	rendered, err := json.Marshal(kvs)
+	renderedPatch, err := helmservice.RenderHelmOverrideKVs(patch, variables, true)
 	if err != nil {
-		return "", fmt.Errorf("failed to encode helm override values: %w", err)
+		return envOverrideValues, err
 	}
-	return string(rendered), nil
+	merged, err := helmservice.MergeOverrideKVStrings(envOverrideValues, renderedPatch)
+	if err != nil {
+		return envOverrideValues, fmt.Errorf("failed to merge helm override values: %w", err)
+	}
+	return merged, nil
 }

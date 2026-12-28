@@ -53,6 +53,21 @@ var sendTaskNotifications = func(input *instantmessage.TaskNotifyInput) error {
 	return instantmessage.NewWeChatClient().SendTaskNotifications(input)
 }
 
+func detachHelmOverrideKVPatch(job *commonmodels.JobTask) func() {
+	if job == nil || job.JobType != string(config.JobZadigHelmDeploy) {
+		return func() {}
+	}
+	spec, ok := job.Spec.(*commonmodels.JobTaskHelmDeploySpec)
+	if !ok || spec == nil {
+		return func() {}
+	}
+	patch := spec.OverrideKVPatch
+	spec.OverrideKVPatch = ""
+	return func() {
+		spec.OverrideKVPatch = patch
+	}
+}
+
 func removeUnrenderedVariables(job *commonmodels.JobTask) error {
 	if job == nil {
 		return nil
@@ -60,6 +75,9 @@ func removeUnrenderedVariables(job *commonmodels.JobTask) error {
 	// NotificationJobCtl owns notification spec rendering because it has the
 	// webhook and task runtime context required by notification templates.
 	defer commonutil.DetachJobTaskNotificationFields(job)()
+	// HelmDeployJobCtl owns OverrideKVPatch rendering so unresolved expressions
+	// fail deployment instead of being silently cleared to empty strings.
+	defer detachHelmOverrideKVPatch(job)()
 
 	b, err := json.Marshal(job)
 	if err != nil {
@@ -80,6 +98,9 @@ func renderJobGlobalVariables(job *commonmodels.JobTask, variables map[string]st
 	// NotificationJobCtl renders its own spec at send time so typed recipient
 	// templates survive until dynamic recipient resolution.
 	defer commonutil.DetachJobTaskNotificationFields(job)()
+	// HelmDeployJobCtl renders OverrideKVPatch as structured JSON values so
+	// special characters are safely encoded and unresolved expressions are caught.
+	defer detachHelmOverrideKVPatch(job)()
 
 	jobBytes, err := json.Marshal(job)
 	if err != nil {
