@@ -569,7 +569,7 @@ func CreateOrUpdateHelmService(projectName string, args *HelmServiceCreationArgs
 		return CreateOrUpdateHelmServiceFromGitRepo(projectName, args, force, logger)
 	case LoadFromChartTemplate:
 		return CreateOrUpdateHelmServiceFromChartTemplate(projectName, args, force, logger)
-	case LoadFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case LoadFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		return CreateOrUpdateHelmServiceFromRepo(projectName, args, force, logger)
 	case LoadFromChartRepo:
 		return CreateOrUpdateHelmServiceFromChartRepo(projectName, args, force, logger)
@@ -949,7 +949,10 @@ func CreateOrUpdateHelmServiceFromRepo(projectName string, args *HelmServiceCrea
 		return nil, err
 	}
 
-	if codehostDetail.Type == setting.SourceFromOther {
+	if codehostDetail.Type == setting.SourceFromGiteePrivate && createFromRepo.Namespace == "" {
+		createFromRepo.Namespace = createFromRepo.Owner
+	}
+	if codehostDetail.Type == setting.SourceFromOther || codehostDetail.Type == setting.SourceFromGiteePrivate {
 		err = command.RunGitCmds(codehostDetail, createFromRepo.Owner, createFromRepo.Namespace, createFromRepo.Repo, createFromRepo.Branch, "origin")
 		if err != nil {
 			log.Errorf("Failed to clone the repo, namespace: [%s], name: [%s], branch: [%s], error: %s", createFromRepo.Namespace, createFromRepo.Repo, createFromRepo.Branch, err)
@@ -958,7 +961,7 @@ func CreateOrUpdateHelmServiceFromRepo(projectName string, args *HelmServiceCrea
 	}
 
 	filePaths = createFromRepo.Paths
-	base = path.Join(config.S3StoragePath(), createFromRepo.Repo)
+	base = path.Join(config.S3StoragePath(), command.CheckoutDir(codehostDetail.Type, codehostDetail.ID, createFromRepo.Namespace, createFromRepo.Repo, createFromRepo.Branch))
 
 	var wg wait.Group
 	var mux sync.RWMutex
@@ -1030,7 +1033,7 @@ func CreateOrUpdateHelmServiceFromRepo(projectName string, args *HelmServiceCrea
 			}
 
 			var repoLink string
-			if string(args.Source) == setting.SourceFromGitee || string(args.Source) == setting.SourceFromGiteeEE {
+			if string(args.Source) == setting.SourceFromGiteePrivate || string(args.Source) == setting.SourceFromGitee || string(args.Source) == setting.SourceFromGiteeEE {
 				codehostInfo, err := systemconfig.New().GetCodeHost(createFromRepo.CodehostID)
 				if err != nil {
 					finalErr = errors.Wrapf(err, "failed to get code host, id %d", createFromRepo.CodehostID)
@@ -1512,7 +1515,7 @@ func geneCreationDetail(args *helmServiceCreationArgs) interface{} {
 		setting.SourceFromGithub,
 		setting.SourceFromGerrit,
 		setting.SourceFromGitee,
-		setting.SourceFromGiteeEE,
+		setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate,
 		// FIXME this is a temporary solution, remove when possible
 		setting.SourceFromGitRepo:
 		return &models.CreateFromRepo{
@@ -1620,8 +1623,8 @@ func createOrUpdateHelmService(fsTree fs.FS, args *helmServiceCreationArgs, forc
 	case string(LoadFromGerrit):
 		base := path.Join(config.S3StoragePath(), args.GerritRepoName)
 		chartName, chartVersion, err = readChartYAMLFromLocal(filepath.Join(base, args.FilePath), logger)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromOther:
-		base := path.Join(config.S3StoragePath(), args.Repo)
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate, setting.SourceFromOther:
+		base := path.Join(config.S3StoragePath(), command.CheckoutDir(tempSource, args.CodehostID, args.Namespace, args.Repo, args.Branch))
 		chartName, chartVersion, err = readChartYAMLFromLocal(filepath.Join(base, args.FilePath), logger)
 	default:
 		chartName, chartVersion, err = readChartYAML(fsTree, args.ServiceName, logger)
@@ -1683,7 +1686,7 @@ func createOrUpdateHelmService(fsTree fs.FS, args *helmServiceCreationArgs, forc
 		serviceObj.GerritRepoName = args.GerritRepoName
 		serviceObj.GerritBranchName = args.GerritBranchName
 		serviceObj.GerritRemoteName = args.GerritRemoteName
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		serviceObj.GiteePath = args.GiteePath
 	}
 

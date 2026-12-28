@@ -49,7 +49,7 @@ func PreloadFiles(name, localBase, s3Base, source string, logger *zap.SugaredLog
 				return err
 			}
 		}
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		if err = DownloadAndCopyFilesFromGitee(name, localBase, logger); err != nil {
 			logger.Errorf("Failed to download files from s3, err: %s", err)
 			return err

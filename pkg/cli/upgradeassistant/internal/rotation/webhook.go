@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/koderover/zadig/v2/pkg/tool/giteeprivate"
 	"math"
 	"net/http"
 	"net/url"
@@ -28,7 +29,11 @@ const webhookRequestTimeout = 30 * time.Second
 func prepareHookForHosts(ctx context.Context, hook *common.WebHook, hosts []*codehost.CodeHost, proxy string, allowOrphans bool) (*hookAction, error) {
 	var failures []string
 	for _, host := range hosts {
-		if strings.TrimRight(host.Address, "/") != strings.TrimRight(hook.Address, "/") {
+		address := host.Address
+		if host.Type == setting.SourceFromGiteePrivate {
+			address = giteeprivate.HookAddress(address, host.ID)
+		}
+		if strings.TrimRight(address, "/") != strings.TrimRight(hook.Address, "/") {
 			continue
 		}
 		action, err := prepareHook(ctx, hook, host, proxy)
@@ -75,7 +80,7 @@ func (a *hookAction) failure(operation string, err error) error {
 
 func prepareHook(ctx context.Context, hook *common.WebHook, host *codehost.CodeHost, proxy string) (*hookAction, error) {
 	a := &hookAction{hook: hook, host: host}
-	if host.AccessToken == "" {
+	if host.AccessToken == "" && host.Type != setting.SourceFromGiteePrivate {
 		return nil, fmt.Errorf("code host %d(%s) has no access token", host.ID, host.Alias)
 	}
 	if host.EnableProxy {
@@ -114,6 +119,20 @@ func prepareHook(ctx context.Context, hook *common.WebHook, host *codehost.CodeH
 				URL: gitlabapi.String(callbackURL), Token: gitlabapi.String(secret),
 			}, gitlabapi.WithContext(ctx))
 			return err
+		}
+	case setting.SourceFromGiteePrivate:
+		c, e := giteeprivate.New(giteeprivate.Config{Address: host.Address, PrivateAccessToken: host.PrivateAccessToken, Enterprise: host.Enterprise, EnableProxy: host.EnableProxy}, proxy)
+		if e != nil {
+			return nil, e
+		}
+		project := giteeprivate.ProjectPath(hook.Owner, hook.Repo)
+		_, err = c.Hook(ctx, project, hook.HookID)
+		a.refresh = func(ctx context.Context, secret, base string) error {
+			callback, e := giteeprivate.Callback(base, host.ID)
+			if e != nil {
+				return e
+			}
+			return c.Rotate(ctx, project, hook.HookID, callback, giteeprivate.HookSecret(secret, host.ID))
 		}
 	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
 		if id > math.MaxInt32 {

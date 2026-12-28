@@ -146,7 +146,7 @@ func PreLoadServiceManifests(base string, svc *commonmodels.Service, production 
 	switch svc.Source {
 	case setting.SourceFromGerrit:
 		return preLoadServiceManifestsFromGerrit(svc, production)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		return preLoadServiceManifestsFromGitee(svc, production)
 	default:
 		return preLoadServiceManifestsFromSource(svc, production)
@@ -181,7 +181,7 @@ func preLoadServiceManifestsFromGerrit(svc *commonmodels.Service, isProductionSe
 }
 
 func preLoadServiceManifestsFromGitee(svc *commonmodels.Service, isProductionService bool) error {
-	base := path.Join(config.S3StoragePath(), svc.RepoName)
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(svc.Source, svc.CodehostID, svc.GetRepoNamespace(), svc.RepoName, svc.BranchName))
 	if err := os.RemoveAll(base); err != nil {
 		log.Warnf("Failed to remove dir, err:%s", err)
 	}

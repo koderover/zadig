@@ -19,6 +19,7 @@ package open
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/code/client/giteeprivate"
 
 	"go.uber.org/zap"
 
@@ -37,12 +38,13 @@ type ClientConfig interface {
 }
 
 var ClientsConfig = map[string]func() ClientConfig{
-	setting.SourceFromOther:   func() ClientConfig { return new(git.Config) },
-	setting.SourceFromGitlab:  func() ClientConfig { return new(gitlab.Config) },
-	setting.SourceFromGithub:  func() ClientConfig { return new(github.Config) },
-	setting.SourceFromGerrit:  func() ClientConfig { return new(gerrit.Config) },
-	setting.SourceFromGitee:   func() ClientConfig { return new(gitee.Config) },
-	setting.SourceFromGiteeEE: func() ClientConfig { return new(gitee.EEConfig) },
+	setting.SourceFromOther:        func() ClientConfig { return new(git.Config) },
+	setting.SourceFromGitlab:       func() ClientConfig { return new(gitlab.Config) },
+	setting.SourceFromGithub:       func() ClientConfig { return new(github.Config) },
+	setting.SourceFromGerrit:       func() ClientConfig { return new(gerrit.Config) },
+	setting.SourceFromGiteePrivate: func() ClientConfig { return new(giteeprivate.Config) },
+	setting.SourceFromGitee:        func() ClientConfig { return new(gitee.Config) },
+	setting.SourceFromGiteeEE:      func() ClientConfig { return new(gitee.EEConfig) },
 }
 
 func OpenClient(ch *systemconfig.CodeHost, log *zap.SugaredLogger) (client.CodeHostClient, error) {

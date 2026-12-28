@@ -226,7 +226,7 @@ func AddChartTemplate(name string, args *fs.DownloadFromSourceArgs, logger *zap.
 		loadErr error
 	)
 	switch ch.Type {
-	case setting.SourceFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromOther:
+	case setting.SourceFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate, setting.SourceFromOther:
 		sha1, loadErr = processChartFromGitRepo(name, args, logger)
 	default:
 		sha1, loadErr = processChartFromSource(name, args, logger)
@@ -279,7 +279,7 @@ func UpdateChartTemplate(name string, args *fs.DownloadFromSourceArgs, logger *z
 	)
 
 	switch ch.Type {
-	case setting.SourceFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromOther:
+	case setting.SourceFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate, setting.SourceFromOther:
 		sha1, loadErr = processChartFromGitRepo(name, args, logger)
 	default:
 		sha1, loadErr = processChartFromSource(name, args, logger)
@@ -510,7 +510,7 @@ func processChartFromGitRepo(name string, args *fs.DownloadFromSourceArgs, logge
 		return "", err
 	}
 
-	if codehostDetail.Type == setting.SourceFromOther {
+	if codehostDetail.Type == setting.SourceFromOther || codehostDetail.Type == setting.SourceFromGiteePrivate {
 		err = command.RunGitCmds(codehostDetail, args.Namespace, args.Namespace, args.Repo, args.Branch, "origin")
 		if err != nil {
 			log.Errorf("Failed to clone the repo, namespace: [%s], name: [%s], branch: [%s], error: %s", args.Namespace, args.Repo, args.Branch, err)
@@ -518,7 +518,7 @@ func processChartFromGitRepo(name string, args *fs.DownloadFromSourceArgs, logge
 		}
 	}
 
-	base := path.Join(config.S3StoragePath(), args.Repo)
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(codehostDetail.Type, codehostDetail.ID, args.Namespace, args.Repo, args.Branch))
 	filePath := strings.TrimLeft(args.Path, "/")
 	currentChartPath := path.Join(base, filePath)
 	wg.Start(func() {

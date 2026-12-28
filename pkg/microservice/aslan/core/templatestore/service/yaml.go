@@ -33,6 +33,7 @@ import (
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	commmonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/command"
+	giteesvc "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitee"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/kube"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/template"
 	commontypes "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/types"
@@ -41,7 +42,6 @@ import (
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
 	"github.com/koderover/zadig/v2/pkg/tool/gerrit"
-	"github.com/koderover/zadig/v2/pkg/tool/gitee"
 	"github.com/koderover/zadig/v2/pkg/util"
 	"github.com/koderover/zadig/v2/pkg/util/converter"
 	yamlutil "github.com/koderover/zadig/v2/pkg/util/yaml"
@@ -87,7 +87,7 @@ func PreloadYamlTemplateFromCodeHost(codehostID int, repoOwner, repoName, repoUU
 		templates, err = preloadYamlTemplatesFromTreeGetter(ch, repoOwner, repoName, branchName, loadPaths, logger)
 	case setting.SourceFromGerrit:
 		templates, err = preloadYamlTemplatesFromGerrit(ch, repoOwner, repoName, branchName, remoteName, loadPaths, logger)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		templates, err = preloadYamlTemplatesFromGitee(ch, repoOwner, repoName, branchName, remoteName, loadPaths, logger)
 	default:
 		logger.Errorf("unsupported code source: %s", ch.Type)
@@ -255,7 +255,7 @@ func preloadYamlTemplatesFromGitee(ch *systemconfig.CodeHost, repoOwner, repoNam
 		remoteName = "origin"
 	}
 
-	base := path.Join(config.S3StoragePath(), strings.Replace(repoName, "/", "-", -1))
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(ch.Type, ch.ID, repoOwner, repoName, branchName))
 
 	if exist, err := util.PathExists(base); !exist {
 		logger.Warnf("path does not exist,err:%s", err)
@@ -364,7 +364,10 @@ func LoadYamlTemplateFromCodeHost(username string, codehostID int, repoOwner, na
 		return loadYamlTemplateFromTreeGetter(ch, repoOwner, namespace, repoName, branchName, remoteName, args, isSync, logger)
 	case setting.SourceFromGerrit:
 		return loadYamlTemplateFromGerrit(ch, repoOwner, namespace, repoName, branchName, remoteName, args, isSync, logger)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
+		if ch.Type == setting.SourceFromGiteePrivate && namespace != "" {
+			repoOwner = namespace
+		}
 		return loadYamlTemplateFromGitee(ch, repoOwner, namespace, repoName, branchName, remoteName, args, isSync, logger)
 	default:
 		logger.Errorf("unsupported code source: %s", ch.Type)
@@ -591,16 +594,15 @@ func loadYamlTemplateFromGitee(ch *systemconfig.CodeHost, repoOwner, namespace, 
 		remoteName = "origin"
 	}
 
-	base := path.Join(config.S3StoragePath(), repoName)
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(ch.Type, ch.ID, repoOwner, repoName, branchName))
 	if _, err := os.Stat(base); os.IsNotExist(err) {
-		if err := command.RunGitCmds(ch, repoOwner, repoName, repoName, branchName, remoteName); err != nil {
+		if err := command.RunGitCmds(ch, repoOwner, repoOwner, repoName, branchName, remoteName); err != nil {
 			logger.Errorf("failed to clone gitee repo %s/%s branch %s, err: %s", repoOwner, repoName, branchName, err)
 			return err
 		}
 	}
 
-	giteeCli := gitee.NewClient(ch.ID, ch.Address, ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy)
-	branch, err := giteeCli.GetSingleBranch(ch.Address, ch.AccessToken, repoOwner, repoName, branchName)
+	branch, err := giteesvc.Branch(ch, repoOwner, repoName, branchName)
 	if err != nil {
 		logger.Errorf("failed to get latest commit info from repo %s, err: %s", repoName, err)
 		return err

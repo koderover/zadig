@@ -65,7 +65,7 @@ func (s *gitCtl) PreRun(ctx context.Context) error {
 			return err
 		}
 		repo.Source = detail.Type
-		repo.OauthToken = detail.AccessToken
+		repo.OauthToken = detail.GitToken()
 		repo.Address = detail.Address
 		repo.Username = detail.Username
 		repo.Password = detail.Password

@@ -1,0 +1,22 @@
+{
+  "action": "create",
+  "uuid": "delivery-create",
+  "hook_id": "33",
+  "enterprise": {
+    "uuid": "org"
+  },
+  "repository": {
+    "full_name": "org/team/demo",
+    "html_url": "https://git.example.org/org/_code/org/team/demo/-/code",
+    "fork": false,
+    "default_branch": "main"
+  },
+  "ref": "refs/tags/v1.0.2",
+  "after": "after",
+  "created": true,
+  "deleted": false,
+  "commits": [],
+  "head_commit": {
+    "timestamp": "2026-12-25T10:15:42.000000+08:00"
+  }
+}

@@ -18,7 +18,11 @@ package fs
 
 import (
 	"fmt"
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/command"
 	"io/fs"
+	"os/exec"
+	"path"
+	"strings"
 
 	"github.com/27149chen/afero"
 
@@ -49,7 +53,26 @@ func (args *DownloadFromSourceArgs) GetNamespace() string {
 }
 
 func DownloadFileFromSource(args *DownloadFromSourceArgs) ([]byte, error) {
-	getter, err := treeGetter(args.RepoLink, args.CodehostID)
+	var getter TreeGetter
+	var err error
+	if args.RepoLink != "" {
+		getter, err = GetPublicTreeGetter(args.RepoLink)
+	} else {
+		ch, e := systemconfig.New().GetCodeHost(args.CodehostID)
+		if e != nil {
+			return nil, e
+		}
+		if ch.Type == setting.SourceFromGiteePrivate {
+			ns := args.GetNamespace()
+			if err := command.RunGitCmds(ch, args.Owner, ns, args.Repo, args.Branch, "origin"); err != nil {
+				return nil, err
+			}
+			dir := path.Join(config.S3StoragePath(), command.CheckoutDir(ch.Type, ch.ID, ns, args.Repo, args.Branch))
+			// Read tracked content only, without following symlinks or exposing .git/config.
+			return exec.Command("git", "-C", dir, "show", "HEAD:"+strings.TrimLeft(args.Path, "/")).Output()
+		}
+		getter, err = hostTreeGetter(ch)
+	}
 	if err != nil {
 		log.Errorf("Failed to get tree getter, err: %s", err)
 		return nil, err
@@ -122,6 +145,9 @@ func GetTreeGetter(codeHostID int) (TreeGetter, error) {
 		return nil, err
 	}
 
+	return hostTreeGetter(ch)
+}
+func hostTreeGetter(ch *systemconfig.CodeHost) (TreeGetter, error) {
 	switch ch.Type {
 	case setting.SourceFromGithub:
 		return githubservice.NewClient(ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy), nil

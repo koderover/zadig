@@ -483,6 +483,16 @@ func (c *Client) Comment(notify *models.Notification) error {
 				}
 			}
 		}
+	} else if codeHostDetail.Type == setting.SourceFromGiteePrivate {
+		api, e := codeHostDetail.PrivateGitee(config.ProxyHTTPSAddr())
+		if e != nil {
+			return e
+		}
+		id, e := api.Comment(context.Background(), "/projects/"+url.PathEscape(notify.ProjectID), int(notify.PrID), notify.CommentID, comment)
+		if e != nil {
+			return e
+		}
+		notify.CommentID = id
 	} else if strings.ToLower(codeHostDetail.Type) == setting.SourceFromGitee || strings.ToLower(codeHostDetail.Type) == setting.SourceFromGiteeEE {
 		cli := gitee.NewClient(codeHostDetail.ID, codeHostDetail.AccessToken, config.ProxyHTTPSAddr(), codeHostDetail.EnableProxy, codeHostDetail.Address)
 		var pullRequestComments giteeClient.PullRequestComments

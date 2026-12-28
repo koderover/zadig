@@ -788,7 +788,7 @@ func generateCustomWorkflowFromScanningModule(scanInfo *commonmodels.Scanning, a
 			PR:                 arg.PR,
 			PRs:                arg.PRs,
 			CodehostID:         arg.CodehostID,
-			OauthToken:         rep.AccessToken,
+			OauthToken:         rep.GitToken(),
 			Address:            rep.Address,
 			Username:           rep.Username,
 			Password:           rep.Password,

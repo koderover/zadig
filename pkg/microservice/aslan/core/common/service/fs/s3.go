@@ -195,7 +195,7 @@ func DownloadAndCopyFilesFromGitee(name, localBase string, logger *zap.SugaredLo
 		logger.Errorf("Failed to get chart template, err:%s", err)
 		return err
 	}
-	base := path.Join(config.S3StoragePath(), chartTemplate.Repo)
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(chartTemplate.Source, chartTemplate.CodeHostID, chartTemplate.GetNamespace(), chartTemplate.Repo, chartTemplate.Branch))
 	if err := os.RemoveAll(base); err != nil {
 		logger.Warnf("Failed to remove dir, err:%s", err)
 	}

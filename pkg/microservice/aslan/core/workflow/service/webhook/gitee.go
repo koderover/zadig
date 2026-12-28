@@ -19,6 +19,7 @@ package webhook
 import (
 	"errors"
 	"fmt"
+	giteesvc "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitee"
 	"io/ioutil"
 	"net/http"
 	"os"
@@ -32,7 +33,6 @@ import (
 	"github.com/otiai10/copy"
 	"go.uber.org/zap"
 
-	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	microserviceConfig "github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
@@ -52,6 +52,13 @@ import (
 )
 
 func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *zap.SugaredLogger) error {
+	id, err := privateHostID(req.URL.RawQuery)
+	if err != nil {
+		return err
+	}
+	if id > 0 {
+		return processPrivateGitee(id, payload, req, requestID, log)
+	}
 	token := req.Header.Get("X-Gitee-Token")
 	secret := util.GetGitHookSecret()
 
@@ -88,10 +95,10 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 		}
 
 		// FIXME: this func maybe panic if any errors occurred, just like gitee token expired
-		if err := updateServiceTemplateByGiteeEvent(req.RequestURI, log); err != nil {
+		if err := updateServiceTemplateByGiteeEvent(event, 0, log); err != nil {
 			errorList = multierror.Append(errorList, err)
 		}
-		if err := updateYamlTemplateByGiteePush(event, log); err != nil {
+		if err := updateYamlTemplateByGiteePush(event, 0, log); err != nil {
 			errorList = multierror.Append(errorList, err)
 		}
 		// build webhook
@@ -107,7 +114,7 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err = TriggerTestByGiteeEvent(event, string(payload), baseURI, requestID, log); err != nil {
+			if err = TriggerTestByGiteeEvent(event, string(payload), baseURI, requestID, log, nil); err != nil {
 				errorList = multierror.Append(errorList, err)
 			}
 		}()
@@ -116,7 +123,7 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err = TriggerWorkflowV4ByGiteeEvent(event, string(payload), baseURI, requestID, log); err != nil {
+			if err = TriggerWorkflowV4ByGiteeEvent(event, string(payload), baseURI, requestID, log, nil); err != nil {
 				errorList = multierror.Append(errorList, err)
 			}
 		}()
@@ -142,7 +149,7 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err = TriggerTestByGiteeEvent(event, string(payload), baseURI, requestID, log); err != nil {
+			if err = TriggerTestByGiteeEvent(event, string(payload), baseURI, requestID, log, nil); err != nil {
 				errorList = multierror.Append(errorList, err)
 			}
 		}()
@@ -150,7 +157,7 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err = TriggerWorkflowV4ByGiteeEvent(event, string(payload), baseURI, requestID, log); err != nil {
+			if err = TriggerWorkflowV4ByGiteeEvent(event, string(payload), baseURI, requestID, log, nil); err != nil {
 				errorList = multierror.Append(errorList, err)
 			}
 		}()
@@ -168,7 +175,7 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err = TriggerTestByGiteeEvent(event, string(payload), baseURI, requestID, log); err != nil {
+			if err = TriggerTestByGiteeEvent(event, string(payload), baseURI, requestID, log, nil); err != nil {
 				errorList = multierror.Append(errorList, err)
 			}
 		}()
@@ -176,7 +183,7 @@ func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err = TriggerWorkflowV4ByGiteeEvent(event, string(payload), baseURI, requestID, log); err != nil {
+			if err = TriggerWorkflowV4ByGiteeEvent(event, string(payload), baseURI, requestID, log, nil); err != nil {
 				errorList = multierror.Append(errorList, err)
 			}
 		}()
@@ -197,15 +204,20 @@ func buildGiteePayloadVariables(rawPayload string) []*commonmodels.KeyVal {
 	return filtered
 }
 
-func updateServiceTemplateByGiteeEvent(uri string, log *zap.SugaredLogger) error {
+func updateServiceTemplateByGiteeEvent(push *gitee.PushEvent, hostID int, log *zap.SugaredLogger) error {
 	svcTmplsMap := map[bool][]*commonmodels.Service{}
-	serviceTmpls, err := GetGiteeTestingServiceTemplates()
+	source := setting.SourceFromGitee
+	if hostID > 0 {
+		source = setting.SourceFromGiteePrivate
+	}
+	opt := &commonrepo.ServiceListOption{Source: source}
+	serviceTmpls, err := commonrepo.NewServiceColl().ListMaxRevisions(opt)
 	if err != nil {
 		log.Errorf("failed to get gitee testing service templates, err: %s", err)
 		return err
 	}
 	svcTmplsMap[false] = serviceTmpls
-	productionServiceTmpls, err := GetGiteeProductionServiceTemplates()
+	productionServiceTmpls, err := commonrepo.NewProductionServiceColl().ListMaxRevisions(opt)
 	if err != nil {
 		log.Errorf("failed to get gitee production service templates, err: %s", err)
 		return err
@@ -215,20 +227,25 @@ func updateServiceTemplateByGiteeEvent(uri string, log *zap.SugaredLogger) error
 	errs := &multierror.Error{}
 	for production, serviceTmpls := range svcTmplsMap {
 		for _, serviceTmpl := range serviceTmpls {
+			if hostID > 0 && (serviceTmpl.CodehostID != hostID || serviceTmpl.GetRepoNamespace()+"/"+serviceTmpl.RepoName != push.Repository.FullName || serviceTmpl.BranchName != getBranchFromRef(push.Ref)) {
+				continue
+			}
 			serviceTmpl.Production = production
 
 			service, err := commonservice.GetServiceTemplate(serviceTmpl.ServiceName, serviceTmpl.Type, serviceTmpl.ProductName, setting.ProductStatusDeleting, serviceTmpl.Revision, production, log)
 			if err != nil {
 				log.Errorf("failed to get gitee service templates, err:%s", err)
 				errs = multierror.Append(errs, err)
+				continue
 			}
 			detail, err := systemconfig.New().GetCodeHost(service.CodehostID)
 			if err != nil {
 				log.Errorf("failed to get codehost detail err:%s", err)
 				errs = multierror.Append(errs, err)
+				continue
 			}
-			newRepoName := fmt.Sprintf("%s-new", service.RepoName)
-			if (time.Now().Unix() - detail.UpdatedAt) >= 86000 {
+
+			if hostID == 0 && (time.Now().Unix()-detail.UpdatedAt) >= 86000 {
 				token, err := gitee.RefreshAccessToken(detail.Address, detail.RefreshToken)
 				if err == nil {
 					detail.AccessToken = token.AccessToken
@@ -245,18 +262,19 @@ func updateServiceTemplateByGiteeEvent(uri string, log *zap.SugaredLogger) error
 					return errs.ErrorOrNil()
 				}
 			}
-			err = command.RunGitCmds(detail, service.RepoOwner, service.GetRepoNamespace(), newRepoName, service.BranchName, "origin")
+			err = command.RunGitCheckout(detail, service.RepoOwner, service.GetRepoNamespace(), service.RepoName, service.BranchName, "origin", true)
 			if err != nil {
 				log.Errorf("failed to run git cmds err:%s", err)
 				errs = multierror.Append(errs, err)
+				continue
 			}
 
-			newBase, err := GetWorkspaceBasePath(newRepoName)
+			newBase, err := GetWorkspaceBasePath(command.CheckoutDir(detail.Type, detail.ID, service.GetRepoNamespace(), service.RepoName, service.BranchName) + "-new")
 			if err != nil {
 				errs = multierror.Append(errs, err)
 			}
 
-			oldBase, err := GetWorkspaceBasePath(service.RepoName)
+			oldBase, err := GetWorkspaceBasePath(command.CheckoutDir(detail.Type, detail.ID, service.GetRepoNamespace(), service.RepoName, service.BranchName))
 			if err != nil {
 				errs = multierror.Append(errs, err)
 				err = command.RunGitCmds(detail, service.RepoOwner, service.GetRepoNamespace(), service.RepoName, service.BranchName, "origin")
@@ -268,6 +286,7 @@ func updateServiceTemplateByGiteeEvent(uri string, log *zap.SugaredLogger) error
 			filePath, err := os.Stat(path.Join(newBase, service.LoadPath))
 			if err != nil {
 				errs = multierror.Append(errs, err)
+				continue
 			}
 
 			var newYamlContent string
@@ -314,7 +333,7 @@ func updateServiceTemplateByGiteeEvent(uri string, log *zap.SugaredLogger) error
 	return errs.ErrorOrNil()
 }
 
-func updateYamlTemplateByGiteePush(pushEvent *gitee.PushEvent, log *zap.SugaredLogger) error {
+func updateYamlTemplateByGiteePush(pushEvent *gitee.PushEvent, hostID int, log *zap.SugaredLogger) error {
 	changeFiles := make([]string, 0)
 	for _, commit := range pushEvent.Commits {
 		changeFiles = append(changeFiles, commit.Added...)
@@ -329,7 +348,7 @@ func updateYamlTemplateByGiteePush(pushEvent *gitee.PushEvent, log *zap.SugaredL
 
 	errs := &multierror.Error{}
 	for _, tmpl := range templates {
-		if tmpl == nil || (tmpl.Source != setting.SourceFromGitee && tmpl.Source != setting.SourceFromGiteeEE) {
+		if tmpl == nil || (hostID > 0 && (tmpl.CodeHostID != hostID || tmpl.Source != setting.SourceFromGiteePrivate)) || (hostID == 0 && tmpl.Source != setting.SourceFromGitee && tmpl.Source != setting.SourceFromGiteeEE) {
 			continue
 		}
 		namespace := tmpl.Namespace
@@ -365,7 +384,7 @@ func updateYamlTemplateByGiteePush(pushEvent *gitee.PushEvent, log *zap.SugaredL
 }
 
 func SyncYamlTemplateFromGitee(tmpl *commonmodels.YamlTemplate, log *zap.SugaredLogger) error {
-	if tmpl.Source != setting.SourceFromGitee && tmpl.Source != setting.SourceFromGiteeEE {
+	if tmpl.Source != setting.SourceFromGiteePrivate && tmpl.Source != setting.SourceFromGitee && tmpl.Source != setting.SourceFromGiteeEE {
 		return fmt.Errorf("yaml template is not from gitee")
 	}
 
@@ -384,8 +403,7 @@ func SyncYamlTemplateFromGitee(tmpl *commonmodels.YamlTemplate, log *zap.Sugared
 		namespace = tmpl.RepoOwner
 	}
 
-	giteeCli := gitee.NewClient(ch.ID, ch.Address, ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy)
-	branch, err := giteeCli.GetSingleBranch(ch.Address, ch.AccessToken, tmpl.RepoOwner, tmpl.RepoName, tmpl.BranchName)
+	branch, err := giteesvc.Branch(ch, namespace, tmpl.RepoName, tmpl.BranchName)
 	if err != nil {
 		return err
 	}
@@ -404,7 +422,7 @@ func SyncYamlTemplateFromGitee(tmpl *commonmodels.YamlTemplate, log *zap.Sugared
 		return err
 	}
 
-	base, err := GetWorkspaceBasePath(tmpl.RepoName)
+	base, err := GetWorkspaceBasePath(command.CheckoutDir(ch.Type, ch.ID, namespace, tmpl.RepoName, tmpl.BranchName))
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -461,22 +479,6 @@ func SyncYamlTemplateFromGitee(tmpl *commonmodels.YamlTemplate, log *zap.Sugared
 	return nil
 }
 
-// GetGiteeTestingServiceTemplates Get all service templates maintained in gitee
-func GetGiteeTestingServiceTemplates() ([]*commonmodels.Service, error) {
-	opt := &commonrepo.ServiceListOption{
-		Source: setting.SourceFromGitee,
-	}
-	return commonrepo.NewServiceColl().ListMaxRevisions(opt)
-}
-
-// GetGiteeProductionServiceTemplates Get all service templates maintained in gitee
-func GetGiteeProductionServiceTemplates() ([]*commonmodels.Service, error) {
-	opt := &commonrepo.ServiceListOption{
-		Source: setting.SourceFromGitee,
-	}
-	return commonrepo.NewProductionServiceColl().ListMaxRevisions(opt)
-}
-
 func GetWorkspaceBasePath(repoName string) (string, error) {
 	if strings.Contains(repoName, "/") {
 		repoName = strings.Replace(repoName, "/", "-", -1)
@@ -491,7 +493,7 @@ func GetWorkspaceBasePath(repoName string) (string, error) {
 }
 
 func SyncServiceTemplateFromGitee(service *commonmodels.Service, log *zap.SugaredLogger) error {
-	if service.Source != setting.SourceFromGitee {
+	if service.Source != setting.SourceFromGitee && service.Source != setting.SourceFromGiteePrivate {
 		return fmt.Errorf("SyncServiceTemplateFromGitee service template is not from gitee,source:%s", service.Source)
 	}
 
@@ -514,14 +516,14 @@ func SyncServiceTemplateFromGitee(service *commonmodels.Service, log *zap.Sugare
 		return environmentservice.AutoDeployYamlServiceToEnvs(service.CreateBy, "", service, service.Production, log)
 	}
 	// remove old repo dir
-	oldRepoDir := filepath.Join(microserviceConfig.S3StoragePath(), service.RepoName)
+	oldRepoDir := filepath.Join(microserviceConfig.S3StoragePath(), command.CheckoutDir(service.Source, service.CodehostID, service.GetRepoNamespace(), service.RepoName, service.BranchName))
 	os.RemoveAll(oldRepoDir)
 	// copy new repo data to old dir data
 	if err := os.MkdirAll(oldRepoDir, 0775); err != nil {
 		return err
 	}
 
-	newRepoDir := filepath.Join(microserviceConfig.S3StoragePath(), service.RepoName+"-new")
+	newRepoDir := filepath.Join(microserviceConfig.S3StoragePath(), command.CheckoutDir(service.Source, service.CodehostID, service.GetRepoNamespace(), service.RepoName, service.BranchName)+"-new")
 	if copyErr := copy.Copy(newRepoDir, oldRepoDir); copyErr != nil {
 		return copyErr
 	}
@@ -548,8 +550,7 @@ func syncGiteeLatestCommit(service *commonmodels.Service) (*systemconfig.CodeHos
 		return nil, err
 	}
 
-	giteeCli := gitee.NewClient(detail.ID, detail.Address, detail.AccessToken, microserviceConfig.ProxyHTTPSAddr(), detail.EnableProxy)
-	commit, err := giteeCli.GetSingleBranch(detail.Address, detail.AccessToken, service.RepoOwner, service.RepoName, service.BranchName)
+	commit, err := giteesvc.Branch(detail, service.GetRepoNamespace(), service.RepoName, service.BranchName)
 	if err != nil {
 		return detail, err
 	}
@@ -564,7 +565,7 @@ func syncGiteeLatestCommit(service *commonmodels.Service) (*systemconfig.CodeHos
 func reloadServiceTmplFromGitee(svc *commonmodels.Service, log *zap.SugaredLogger) error {
 	_, err := service.CreateOrUpdateHelmServiceFromRepo(svc.ProductName, &service.HelmServiceCreationArgs{
 		HelmLoadSource: service.HelmLoadSource{
-			Source: setting.SourceFromGitee,
+			Source: service.LoadSource(svc.Source),
 		},
 		CreatedBy: svc.CreateBy,
 		CreateFrom: &service.CreateFromRepo{

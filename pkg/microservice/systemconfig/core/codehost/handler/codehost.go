@@ -55,14 +55,18 @@ func CreateSystemCodeHost(c *gin.Context) {
 
 	err = commonutil.CheckZadigEnterpriseLicense()
 	if err != nil {
-		if req.Type == setting.SourceFromGiteeEE {
+		if req.Type == setting.SourceFromGiteeEE || req.Type == setting.SourceFromGiteePrivate {
 			ctx.RespErr = err
 			return
 		}
 	}
 
 	internalhandler.InsertOperationLog(c, ctx.UserName, "", "新增", "系统集成-代码源", req.Alias, req.Alias, "", types.RequestBodyTypeJSON, ctx.Logger)
-	ctx.Resp, ctx.RespErr = service.CreateSystemCodeHost(req, ctx.Logger)
+	host, err := service.CreateSystemCodeHost(req, ctx.Logger)
+	if host != nil && host.Type == setting.SourceFromGiteePrivate {
+		host.PrivateAccessToken = ""
+	}
+	ctx.Resp, ctx.RespErr = host, err
 }
 
 func ListSystemCodeHost(c *gin.Context) {
@@ -88,6 +92,9 @@ func ListCodeHostInternal(c *gin.Context) {
 	// This unauthenticated endpoint must not expose bot credentials.
 	for _, host := range codeHosts {
 		host.AdvancedConfig = nil
+		if host.Type == setting.SourceFromGiteePrivate {
+			host.PrivateAccessToken = ""
+		}
 	}
 	ctx.Resp, ctx.RespErr = codeHosts, err
 }
@@ -206,6 +213,12 @@ func UpdateSystemCodeHost(c *gin.Context) {
 	}
 	req.ID = id
 
+	if req.Type == setting.SourceFromGiteePrivate {
+		if err := commonutil.CheckZadigEnterpriseLicense(); err != nil {
+			ctx.RespErr = err
+			return
+		}
+	}
 	err = commonutil.CheckZadigProfessionalLicense()
 	if err != nil {
 		if req.Type == setting.SourceFromGiteeEE {
@@ -215,7 +228,11 @@ func UpdateSystemCodeHost(c *gin.Context) {
 	}
 
 	internalhandler.InsertOperationLog(c, ctx.UserName, "", "更新", "系统集成-代码源", idParam, idParam, "", types.RequestBodyTypeJSON, ctx.Logger)
-	ctx.Resp, ctx.RespErr = service.UpdateCodeHost(req, ctx.Logger)
+	host, err := service.UpdateCodeHost(req, ctx.Logger)
+	if host != nil && host.Type == setting.SourceFromGiteePrivate {
+		host.PrivateAccessToken = ""
+	}
+	ctx.Resp, ctx.RespErr = host, err
 }
 
 // @Summary 验证代码源连接
@@ -236,5 +253,11 @@ func ValidateCodeHost(c *gin.Context) {
 		return
 	}
 
+	if req.Type == setting.SourceFromGiteePrivate {
+		if err := commonutil.CheckZadigEnterpriseLicense(); err != nil {
+			ctx.RespErr = err
+			return
+		}
+	}
 	ctx.RespErr = service.ValidateCodeHost(ctx, req)
 }

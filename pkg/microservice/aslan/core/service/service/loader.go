@@ -31,13 +31,13 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/command"
+	giteesvc "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitee"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/repository"
 	commonutil "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/util"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/gerrit"
-	"github.com/koderover/zadig/v2/pkg/tool/gitee"
 	"github.com/koderover/zadig/v2/pkg/util"
 )
 
@@ -64,7 +64,7 @@ func PreloadServiceFromCodeHost(codehostID int, repoOwner, repoName, repoUUID, b
 		ret, err = preloadService(ch, repoOwner, repoName, branchName, paths, log)
 	case setting.SourceFromGerrit:
 		ret, err = preloadGerritService(ch, repoName, branchName, remoteName, paths, log)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		ret, err = preloadGiteeService(ch, repoOwner, repoName, branchName, remoteName, paths, log)
 	default:
 		return nil, e.ErrPreloadServiceTemplate.AddDesc("Not supported code source")
@@ -101,7 +101,10 @@ func LoadServiceFromCodeHost(username string, codehostID int, repoOwner, namespa
 		return loadService(username, ch, repoOwner, namespace, repoName, branchName, args, force, production, log)
 	case setting.SourceFromGerrit:
 		return loadGerritService(username, ch, repoOwner, repoName, branchName, remoteName, args, force, production, log)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
+		if ch.Type == setting.SourceFromGiteePrivate && namespace != "" {
+			repoOwner = namespace
+		}
 		return loadGiteeService(username, ch, repoOwner, repoName, branchName, remoteName, args, force, production, log)
 	default:
 		return e.ErrLoadServiceTemplate.AddDesc("unsupported code source")
@@ -197,7 +200,7 @@ func preloadGiteeService(detail *systemconfig.CodeHost, repoOwner, repoName, bra
 		remoteName = "origin"
 	}
 
-	base := path.Join(config.S3StoragePath(), strings.Replace(repoName, "/", "-", -1))
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(detail.Type, detail.ID, repoOwner, repoName, branchName))
 
 	if exist, err := util.PathExists(base); !exist {
 		log.Warnf("path does not exist,err:%s", err)
@@ -423,16 +426,15 @@ func loadGiteeService(username string, ch *systemconfig.CodeHost, repoOwner, rep
 	if remoteName == "" {
 		remoteName = "origin"
 	}
-	base := path.Join(config.S3StoragePath(), repoName)
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(ch.Type, ch.ID, repoOwner, repoName, branchName))
 	if _, err := os.Stat(base); os.IsNotExist(err) {
-		err = command.RunGitCmds(ch, repoOwner, repoName, repoName, branchName, remoteName)
+		err = command.RunGitCmds(ch, repoOwner, repoOwner, repoName, branchName, remoteName)
 		if err != nil {
 			return e.ErrLoadServiceTemplate.AddDesc(err.Error())
 		}
 	}
 
-	giteeCli := gitee.NewClient(ch.ID, ch.Address, ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy)
-	branch, err := giteeCli.GetSingleBranch(ch.Address, ch.AccessToken, repoOwner, repoName, branchName)
+	branch, err := giteesvc.Branch(ch, repoOwner, repoName, branchName)
 	if err != nil {
 		log.Errorf("Failed to get latest commit info from repo: %s, the error is: %s", repoName, err)
 		return e.ErrLoadServiceTemplate.AddDesc(err.Error())
@@ -465,7 +467,7 @@ func loadGiteeService(username string, ch *systemconfig.CodeHost, repoOwner, rep
 				ServiceName: loadPath.ServiceName,
 				Type:        args.Type,
 				ProductName: args.ProductName,
-				Source:      setting.SourceFromGitee,
+				Source:      giteeServiceSource(ch.Type),
 				Yaml:        string(contentBytes),
 				Commit:      commitInfo,
 			}
@@ -534,7 +536,7 @@ func loadServiceFromGitee(tree []os.FileInfo, ch *systemconfig.CodeHost, usernam
 		ServiceName: serviceName,
 		Type:        svcType,
 		ProductName: projectName,
-		Source:      setting.SourceFromGitee,
+		Source:      giteeServiceSource(ch.Type),
 		Yaml:        yml,
 		Commit:      commit,
 	}
@@ -582,4 +584,11 @@ func extractYamls(basePath string, tree []os.FileInfo) ([]string, error) {
 		}
 	}
 	return ret, nil
+}
+
+func giteeServiceSource(source string) string {
+	if source == setting.SourceFromGiteePrivate {
+		return source
+	}
+	return setting.SourceFromGitee
 }

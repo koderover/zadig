@@ -218,8 +218,11 @@ func (r *Reaper) buildGitCommands(repo *meta.Repo, hostNames sets.String) []*c.C
 			Cmd:          c.RemoteAdd(repo.RemoteName, u.String()),
 			DisableTrace: true,
 		})
-	} else if repo.Source == meta.ProviderGitee || repo.Source == meta.ProviderGiteeEE {
-		cmds = append(cmds, &c.Command{Cmd: c.RemoteAdd(repo.RemoteName, r.Ctx.Git.HTTPSCloneURL(repo.Source, repo.OauthToken, repo.Owner, repo.Name, repo.Address)), DisableTrace: true})
+	} else if repo.Source == meta.ProviderGiteePrivate || repo.Source == meta.ProviderGitee || repo.Source == meta.ProviderGiteeEE {
+		if repo.Source != meta.ProviderGiteePrivate {
+			owner = repo.Owner
+		}
+		cmds = append(cmds, &c.Command{Cmd: c.RemoteAdd(repo.RemoteName, r.Ctx.Git.HTTPSCloneURL(repo.Source, repo.OauthToken, owner, repo.Name, repo.Address)), DisableTrace: true})
 	} else if repo.Source == meta.ProviderOther {
 		if repo.AuthType == types.SSHAuthType {
 			host := getHost(repo.Address)
@@ -281,7 +284,16 @@ func (r *Reaper) buildGitCommands(repo *meta.Repo, hostNames sets.String) []*c.C
 	}
 
 	if repo.SubModules {
-		cmds = append(cmds, &c.Command{Cmd: c.UpdateSubmodules()})
+		cmd := &c.Command{Cmd: c.UpdateSubmodules()}
+		if repo.Source == meta.ProviderGiteePrivate {
+			base := strings.TrimRight(repo.Address, "/") + "/"
+			if u, err := url.Parse(base); err == nil && u.Host != "" {
+				u.User = url.UserPassword(meta.OauthTokenPrefix, repo.OauthToken)
+				cmd.Cmd.Args = append([]string{"git", "-c", "url." + u.String() + ".insteadOf=" + base}, cmd.Cmd.Args[1:]...)
+				cmd.DisableTrace = true
+			}
+		}
+		cmds = append(cmds, cmd)
 	}
 
 	cmds = append(cmds, &c.Command{Cmd: c.ShowLastLog()})
