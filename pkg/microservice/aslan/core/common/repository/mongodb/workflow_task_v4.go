@@ -29,6 +29,7 @@ import (
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
+	"github.com/koderover/zadig/v2/pkg/tool/log"
 	mongotool "github.com/koderover/zadig/v2/pkg/tool/mongo"
 )
 
@@ -113,9 +114,24 @@ func (c *WorkflowTaskv4Coll) EnsureIndex(ctx context.Context) error {
 		},
 	}
 
-	_, err := c.Indexes().CreateMany(ctx, mod, mongotool.CreateIndexOptions(ctx))
+	if _, err := c.Indexes().CreateMany(ctx, mod, mongotool.CreateIndexOptions(ctx)); err != nil {
+		return err
+	}
 
-	return err
+	for _, name := range []string{
+		"workflow_name_1_is_archived_1_is_deleted_1",
+		"workflow_name_1_is_archived_1_is_deleted_1_create_time_1",
+	} {
+		if _, err := c.Indexes().DropOne(ctx, name); err != nil && !isIndexNotFound(err) {
+			log.Warnf("failed to drop workflow_task index %s: %v", name, err)
+		}
+	}
+	return nil
+}
+
+func isIndexNotFound(err error) bool {
+	var cmdErr mongo.CommandError
+	return errors.As(err, &cmdErr) && cmdErr.Code == 27
 }
 
 func (c *WorkflowTaskv4Coll) Create(obj *models.WorkflowTask) (string, error) {
