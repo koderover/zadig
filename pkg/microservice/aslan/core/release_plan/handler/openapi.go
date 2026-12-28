@@ -88,6 +88,37 @@ func OpenAPIGetReleasePlan(c *gin.Context) {
 	ctx.Resp, ctx.RespErr = service.OpenAPIGetReleasePlan(c.Param("id"))
 }
 
+// @summary List Release Plan Audit Logs
+// @description Return all audit logs for a release plan, newest first. Requires release plan view permission or system administrator access.
+// @tags OpenAPI
+// @produce json
+// @Param id path string true "Release plan ID"
+// @success 200 {object} service.GetReleasePlanLogsResponse
+// @router /openapi/release_plan/v1/{id}/logs [get]
+func OpenAPIGetReleasePlanLogs(c *gin.Context) {
+	ctx, err := internalhandler.NewContextWithAuthorization(c)
+	defer func() { internalhandler.JSONResponse(c, ctx) }()
+
+	if err != nil {
+		ctx.Logger.Errorf("failed to generate authorization info for user: %s, error: %s", ctx.UserID, err)
+		ctx.RespErr = fmt.Errorf("authorization Info Generation failed: err %s", err)
+		ctx.UnAuthorized = true
+		return
+	}
+
+	if !ctx.Resources.IsSystemAdmin && !ctx.Resources.SystemActions.ReleasePlan.View {
+		ctx.UnAuthorized = true
+		return
+	}
+
+	if err := commonutil.CheckZadigEnterpriseLicense(); err != nil {
+		ctx.RespErr = err
+		return
+	}
+
+	ctx.Resp, ctx.RespErr = service.GetReleasePlanLogs(c.Param("id"))
+}
+
 // @summary List Release Plan Custom Fields
 // @description List the current release plan custom field definitions
 // @tags 	OpenAPI
