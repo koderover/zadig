@@ -45,3 +45,18 @@ func TestDispatchSlotsWithDynamicConcurrency(t *testing.T) {
 		t.Fatalf("dispatchSlots(50, %d) = %d; want %d", globalUsed, got, workflowTaskSenderBatchSize)
 	}
 }
+
+func TestShouldDequeueSkippedWorkflow(t *testing.T) {
+	task := &commonmodels.WorkflowTask{Status: config.StatusSkipped}
+	if shouldDequeueWorkflow(task) {
+		t.Fatal("skipped workflow must remain queued until the final update")
+	}
+	task.EndTime = 1
+	if !shouldDequeueWorkflow(task) {
+		t.Fatal("completed skipped workflow must leave the queue")
+	}
+	task.Status = config.StatusRunning
+	if shouldDequeueWorkflow(task) {
+		t.Fatal("running workflow must remain queued")
+	}
+}
