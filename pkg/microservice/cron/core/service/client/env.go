@@ -18,18 +18,22 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/ioutil"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/cron/core/service"
 )
+
+const envRequestTimeout = 30 * time.Second
 
 type EvnListOption struct {
 	DeployType []string
@@ -41,8 +45,11 @@ func (c *Client) ListEnvs(log *zap.SugaredLogger, option *EvnListOption) ([]*ser
 		resp = make([]*service.ProductRevision, 0)
 	)
 
+	ctx, cancel := context.WithTimeout(context.Background(), envRequestTimeout)
+	defer cancel()
+
 	url := fmt.Sprintf("%s/environment/revision/productsnaps?deployType=%s", c.APIBase, strings.Join(option.DeployType, ","))
-	request, err := http.NewRequest("GET", url, nil)
+	request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		log.Errorf("ListEnvs new http request error: %v", err)
 		return nil, err
@@ -94,8 +101,11 @@ func (c *Client) GetEnvService(productName, envName string, production bool, log
 		err    error
 		envObj = new(service.ProductResp)
 	)
+	ctx, cancel := context.WithTimeout(context.Background(), envRequestTimeout)
+	defer cancel()
+
 	url := fmt.Sprintf("%s/environment/environments/%s?projectName=%s&production=%t", c.APIBase, envName, productName, production)
-	request, err := http.NewRequest("GET", url, nil)
+	request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		log.Errorf("GetEnvService new http request error: %v", err)
 		return nil, err

@@ -36,6 +36,9 @@ func needCreateProdSchedule(env *service.ProductResp) bool {
 	}
 	for _, svcGroup := range env.Services {
 		for _, svc := range svcGroup {
+			if svc == nil || svc.GetServiceRender() == nil {
+				continue
+			}
 			if svc.GetServiceRender().OverrideYaml != nil && svc.GetServiceRender().OverrideYaml.Source == setting.SourceFromGitRepo {
 				return true
 			}
@@ -44,7 +47,29 @@ func needCreateProdSchedule(env *service.ProductResp) bool {
 	return false
 }
 
+func (c *CronClient) stopHelmEnvValueSyncScheduler(envKey string) {
+	c.SchedulerControllerRWMutex.Lock()
+	sc, ok := c.SchedulerController[envKey]
+	if ok {
+		delete(c.SchedulerController, envKey)
+	}
+	c.SchedulerControllerRWMutex.Unlock()
+	if ok {
+		sc <- true
+	}
+
+	c.SchedulersRWMutex.Lock()
+	delete(c.Schedulers, envKey)
+	c.SchedulersRWMutex.Unlock()
+}
+
 func (c *CronClient) UpsertEnvValueSyncScheduler(log *zap.SugaredLogger) {
+	if !c.envValueSyncMu.TryLock() {
+		log.Infof("skip env values sync scheduler upsert because previous run is still in progress")
+		return
+	}
+	defer c.envValueSyncMu.Unlock()
+
 	envs, err := c.AslanCli.ListEnvs(log, &client.EvnListOption{DeployType: []string{setting.HelmDeployType}})
 	if err != nil {
 		log.Errorf("failed to list envs for env values sync: %s", err)
@@ -64,32 +89,20 @@ func (c *CronClient) UpsertEnvValueSyncScheduler(log *zap.SugaredLogger) {
 		}
 
 		envKey := buildEnvNameKey(env)
-		c.lastEnvSchedulerDataRWMutex.Lock()
-		if lastEnvData, ok := c.lastEnvSchedulerData[envKey]; ok {
-			// render not changed, no need to update scheduler
-			if lastEnvData.UpdateTime == envObj.UpdateTime {
-				c.lastEnvSchedulerDataRWMutex.Unlock()
-				continue
+		needSchedule := needCreateProdSchedule(envObj)
+
+		c.SchedulersRWMutex.RLock()
+		_, hasScheduler := c.Schedulers[envKey]
+		c.SchedulersRWMutex.RUnlock()
+
+		if !needSchedule {
+			if hasScheduler {
+				c.stopHelmEnvValueSyncScheduler(envKey)
 			}
-		}
-		c.lastEnvSchedulerData[envKey] = envObj
-		c.lastEnvSchedulerDataRWMutex.Unlock()
-
-		c.SchedulerControllerRWMutex.Lock()
-		sc, ok := c.SchedulerController[envKey]
-		c.SchedulerControllerRWMutex.Unlock()
-		if ok {
-			sc <- true
+			continue
 		}
 
-		c.SchedulersRWMutex.Lock()
-		if _, ok := c.Schedulers[envKey]; ok {
-			c.Schedulers[envKey].Clear()
-			delete(c.Schedulers, envKey)
-		}
-		c.SchedulersRWMutex.Unlock()
-
-		if !needCreateProdSchedule(envObj) {
+		if hasScheduler {
 			continue
 		}
 
@@ -101,7 +114,7 @@ func (c *CronClient) UpsertEnvValueSyncScheduler(log *zap.SugaredLogger) {
 
 		log.Infof("[%s] add schedulers..", envKey)
 		c.SchedulerControllerRWMutex.Lock()
-		c.SchedulerController[envKey] = c.Schedulers[envKey].Start()
+		c.SchedulerController[envKey] = newScheduler.Start()
 		c.SchedulerControllerRWMutex.Unlock()
 	}
 }

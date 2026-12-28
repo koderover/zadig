@@ -422,21 +422,7 @@ func (c *CronClient) compareHelmProductEnvRevision(currentProductRevisions []*se
 	c.lastHelmProductRevisionsRWMutex.Unlock()
 	// delete related schedulers when env is deleted
 	for _, env := range deleteProductRevisions {
-		envKey := buildEnvNameKey(env)
-
-		c.SchedulerControllerRWMutex.Lock()
-		sc, ok := c.SchedulerController[envKey]
-		c.SchedulerControllerRWMutex.Unlock()
-		if ok {
-			sc <- true
-		}
-
-		c.SchedulersRWMutex.Lock()
-		if _, ok := c.Schedulers[envKey]; ok {
-			c.Schedulers[envKey].Clear()
-			delete(c.Schedulers, envKey)
-		}
-		c.SchedulersRWMutex.Unlock()
+		c.stopHelmEnvValueSyncScheduler(buildEnvNameKey(env))
 	}
 	c.lastHelmProductRevisionsRWMutex.Lock()
 	c.lastHelmProductRevisions = currentProductRevisions
