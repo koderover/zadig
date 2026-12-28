@@ -93,7 +93,7 @@ func OpenAPIGetReleasePlan(c *gin.Context) {
 // @tags OpenAPI
 // @produce json
 // @Param id path string true "Release plan ID"
-// @success 200 {object} service.GetReleasePlanLogsResponse
+// @success 200 {object} service.OpenAPIGetReleasePlanLogsResponse
 // @router /openapi/release_plan/v1/{id}/logs [get]
 func OpenAPIGetReleasePlanLogs(c *gin.Context) {
 	ctx, err := internalhandler.NewContextWithAuthorization(c)
@@ -116,7 +116,7 @@ func OpenAPIGetReleasePlanLogs(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.GetReleasePlanLogs(c.Param("id"))
+	ctx.Resp, ctx.RespErr = service.OpenAPIGetReleasePlanLogs(c.Param("id"))
 }
 
 // @summary List Release Plan Custom Fields
