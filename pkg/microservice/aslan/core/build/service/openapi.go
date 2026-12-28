@@ -586,8 +586,9 @@ func OpenAPIGetBuildModule(name, serviceName, serviceModule, projectName string,
 			resp.BuildEnv.BasicImageID = basic.ID.Hex()
 			resp.BuildEnv.BasicImageLabel = basic.Label
 		} else if err != mongo.ErrNoDocuments {
-			logger.Errorf("failed to find basic image %s: %v", executionConfig.ImageID, err)
-			return nil, e.ErrGetBasicImage
+			desc := fmt.Sprintf("failed to find basic image %s: %v", executionConfig.ImageID, err)
+			logger.Error(desc)
+			return nil, e.NewWithDesc(e.ErrGetBasicImage, desc)
 		}
 	}
 	if resp.Infrastructure == setting.JobVMInfrastructure {
