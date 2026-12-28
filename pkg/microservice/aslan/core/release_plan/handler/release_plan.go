@@ -54,6 +54,13 @@ func GetReleasePlan(c *gin.Context) {
 	ctx.Resp, ctx.RespErr = service.GetReleasePlan(c.Param("id"))
 }
 
+// @summary List Release Plan Audit Logs
+// @description Return all audit logs for a release plan, newest first. Requires release plan view permission or system administrator access.
+// @tags OpenAPI
+// @produce json
+// @Param id path string true "Release plan ID"
+// @success 200 {object} service.GetReleasePlanLogsResponse
+// @router /openapi/release_plan/v1/{id}/logs [get]
 func GetReleasePlanLogs(c *gin.Context) {
 	ctx, err := internalhandler.NewContextWithAuthorization(c)
 	defer func() { internalhandler.JSONResponse(c, ctx) }()
