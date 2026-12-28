@@ -19,12 +19,9 @@ package apollo
 import (
 	"fmt"
 	"maps"
-	"net/http"
 	"path"
 	"slices"
 	"strings"
-
-	"go.uber.org/zap"
 
 	"github.com/koderover/zadig/v2/pkg/tool/log"
 )
@@ -178,20 +175,12 @@ type Organization struct {
 	OrgName string `json:"orgName"`
 }
 
-func (c *Client) ListOrganizations(logger *zap.SugaredLogger) ([]*Organization, error) {
-	var list []*Organization
-	resp, err := c.R().SetSuccessResult(&list).Get(c.BaseURL + "/openapi/v1/organizations")
-	if resp != nil {
-		switch resp.GetStatusCode() {
-		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden:
-			logger.Warnf("apollo organizations unavailable (HTTP %d), returning empty list", resp.GetStatusCode())
-			return []*Organization{}, nil
-		}
-	}
+func (c *Client) ListOrganizations() (list []*Organization, err error) {
+	_, err = c.R().SetSuccessResult(&list).Get(c.BaseURL + "/openapi/v1/organizations")
 	if err == nil && list == nil {
 		list = []*Organization{}
 	}
-	return list, err
+	return
 }
 
 func (c *Client) ListApp() (list []*AppInfo, err error) {

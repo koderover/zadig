@@ -416,7 +416,7 @@ func ListApolloOrganizations(id string, log *zap.SugaredLogger) ([]*apollo.Organ
 		return nil, errors.Errorf("failed to get apollo info from mongo: %v", err)
 	}
 	cli := apollo.NewClient(info.ServerAddress, info.Token)
-	orgs, err := cli.ListOrganizations(log)
+	orgs, err := cli.ListOrganizations()
 	if err != nil {
 		return nil, e.ErrGetApolloInfo.AddErr(err)
 	}
