@@ -1389,30 +1389,35 @@ func ConvertVaraibleKVAndYaml(args *ConvertVaraibleKVAndYamlArgs) (*ConvertVarai
 
 // SvcResp struct 产品-服务详情页面Response
 type SvcResp struct {
-	ServiceName string                       `json:"service_name"`
-	ReleaseName string                       `json:"release_name,omitempty"`
-	IsHelmChart *bool                        `json:"is_helm_chart,omitempty"`
-	Scales      []*internalresource.Workload `json:"scales"`
-	Ingress     []*internalresource.Ingress  `json:"ingress"`
-	Services    []*internalresource.Service  `json:"service_endpoints"`
-	CronJobs    []*internalresource.CronJob  `json:"cron_jobs"`
-	Namespace   string                       `json:"namespace"`
-	EnvName     string                       `json:"env_name"`
-	ProductName string                       `json:"product_name"`
-	GroupName   string                       `json:"group_name"`
-	Workloads   []*Workload                  `json:"-"`
+	ServiceName              string                           `json:"service_name"`
+	ReleaseName              string                           `json:"release_name,omitempty"`
+	IsHelmChart              *bool                            `json:"is_helm_chart,omitempty"`
+	Scales                   []*internalresource.Workload     `json:"scales"`
+	Ingress                  []*internalresource.Ingress      `json:"ingress"`
+	GatewayRoutes            []*internalresource.GatewayRoute `json:"gateway_routes"`
+	Services                 []*internalresource.Service      `json:"service_endpoints"`
+	CronJobs                 []*internalresource.CronJob      `json:"cron_jobs"`
+	Namespace                string                           `json:"namespace"`
+	EnvName                  string                           `json:"env_name"`
+	ProductName              string                           `json:"product_name"`
+	GroupName                string                           `json:"group_name"`
+	Workloads                []*Workload                      `json:"-"`
+	DeclaredGatewayRoutes    sets.Set[string]                 `json:"-"`
+	GatewayRouteServiceNames sets.Set[string]                 `json:"-"`
 }
 
 func GetServiceImpl(serviceName string, serviceTmpl *commonmodels.Service, workLoadType string, env *commonmodels.Product, clientset *kubernetes.Clientset, inf informers.SharedInformerFactory, log *zap.SugaredLogger) (ret *SvcResp, err error) {
 	envName, productName := env.EnvName, env.ProductName
 	ret = &SvcResp{
-		ServiceName: serviceName,
-		EnvName:     envName,
-		ProductName: productName,
-		Services:    make([]*internalresource.Service, 0),
-		Ingress:     make([]*internalresource.Ingress, 0),
-		Scales:      make([]*internalresource.Workload, 0),
-		CronJobs:    make([]*internalresource.CronJob, 0),
+		ServiceName:           serviceName,
+		EnvName:               envName,
+		ProductName:           productName,
+		Services:              make([]*internalresource.Service, 0),
+		Ingress:               make([]*internalresource.Ingress, 0),
+		GatewayRoutes:         make([]*internalresource.GatewayRoute, 0),
+		Scales:                make([]*internalresource.Workload, 0),
+		CronJobs:              make([]*internalresource.CronJob, 0),
+		DeclaredGatewayRoutes: sets.New[string](),
 	}
 	err = nil
 
@@ -1436,9 +1441,8 @@ func GetServiceImpl(serviceName string, serviceTmpl *commonmodels.Service, workL
 			ret.Workloads = append(ret.Workloads, ToDaemonSetWorkload(daemonSet))
 			podLabels := labels.Set(daemonSet.Spec.Template.GetLabels())
 			for _, svc := range k8sServices {
-				if labels.SelectorFromValidatedSet(svc.Spec.Selector).Matches(podLabels) {
+				if len(svc.Spec.Selector) > 0 && labels.SelectorFromValidatedSet(svc.Spec.Selector).Matches(podLabels) {
 					ret.Services = append(ret.Services, wrapper.Service(svc).Resource())
-					break
 				}
 			}
 		case setting.StatefulSet:
@@ -1451,9 +1455,8 @@ func GetServiceImpl(serviceName string, serviceTmpl *commonmodels.Service, workL
 			ret.Workloads = append(ret.Workloads, toStsWorkload(statefulSet))
 			podLabels := labels.Set(statefulSet.Spec.Template.GetLabels())
 			for _, svc := range k8sServices {
-				if labels.SelectorFromValidatedSet(svc.Spec.Selector).Matches(podLabels) {
+				if len(svc.Spec.Selector) > 0 && labels.SelectorFromValidatedSet(svc.Spec.Selector).Matches(podLabels) {
 					ret.Services = append(ret.Services, wrapper.Service(svc).Resource())
-					break
 				}
 			}
 		case setting.Deployment:
@@ -1466,9 +1469,8 @@ func GetServiceImpl(serviceName string, serviceTmpl *commonmodels.Service, workL
 			ret.Scales = append(ret.Scales, scale)
 			podLabels := labels.Set(deploy.Spec.Template.GetLabels())
 			for _, svc := range k8sServices {
-				if labels.SelectorFromValidatedSet(svc.Spec.Selector).Matches(podLabels) {
+				if len(svc.Spec.Selector) > 0 && labels.SelectorFromValidatedSet(svc.Spec.Selector).Matches(podLabels) {
 					ret.Services = append(ret.Services, wrapper.Service(svc).Resource())
-					break
 				}
 			}
 		case setting.CronJob:
@@ -1611,6 +1613,8 @@ func GetServiceImpl(serviceName string, serviceTmpl *commonmodels.Service, workL
 				}
 
 				ret.Services = append(ret.Services, wrapper.Service(svc).Resource())
+			case setting.HTTPRoute, setting.GRPCRoute:
+				ret.DeclaredGatewayRoutes.Insert(u.GetKind() + "/" + u.GetName())
 			}
 		}
 	}

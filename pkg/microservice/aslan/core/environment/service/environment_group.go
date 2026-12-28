@@ -32,6 +32,7 @@ import (
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/repository"
 	"github.com/koderover/zadig/v2/pkg/setting"
+	"github.com/koderover/zadig/v2/pkg/shared/kube/resource"
 	"github.com/koderover/zadig/v2/pkg/shared/kube/wrapper"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/tool/kube/getter"
@@ -205,6 +206,7 @@ func listZadigXReleaseServices(releaseType, namespace, productName, envName stri
 			ProductName:       productName,
 			EnvName:           envName,
 			DeployStrategy:    "deploy",
+			GatewayRoutes:     make([]*resource.GatewayRoute, 0),
 			ZadigXReleaseType: releaseType,
 			ZadigXReleaseTag:  deployment.GetLabels()[types.ZadigReleaseVersionLabelKey],
 		}

@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
+	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	kubeclient "github.com/koderover/zadig/v2/pkg/shared/kube/client"
 	"github.com/koderover/zadig/v2/pkg/shared/kube/resource"
@@ -121,6 +122,15 @@ type ResourceIngress struct {
 	Ports   string `json:"ports"`
 }
 
+type ResourceGatewayRoute struct {
+	*ResourceCommon
+	Kind       string                       `json:"kind"`
+	Hostnames  []string                     `json:"hostnames"`
+	ParentRefs []resource.GatewayParentRef  `json:"parent_refs"`
+	Rules      []resource.GatewayRouteRule  `json:"rules"`
+	Status     *resource.GatewayRouteStatus `json:"status,omitempty"`
+}
+
 type ResourcePVC struct {
 	*ResourceCommon
 	Status       string `json:"status"`
@@ -145,17 +155,23 @@ func VersionLessThan121(ver *k8sversion.Info) bool {
 	return currVersion.LessThan(v121)
 }
 
-func (resp *K8sResourceResp) handlePageFilter(page, pageSize int) *K8sResourceResp {
-	if page > 0 && pageSize > 0 {
-		start := (page - 1) * pageSize
-		if start >= resp.Count {
-			resp.Workloads = nil
-		} else if start+pageSize >= resp.Count {
-			resp.Workloads = resp.Workloads[start:]
-		} else {
-			resp.Workloads = resp.Workloads[start : start+pageSize]
-		}
+func paginate[T any](items []T, page, pageSize int) []T {
+	if page <= 0 || pageSize <= 0 {
+		return items
 	}
+	start := (page - 1) * pageSize
+	if start >= len(items) {
+		if items == nil {
+			return nil
+		}
+		return make([]T, 0)
+	}
+	return items[start:min(start+pageSize, len(items))]
+}
+
+func (resp *K8sResourceResp) handlePageFilter(page, pageSize int) *K8sResourceResp {
+	resp.Workloads = paginate(resp.Workloads, page, pageSize)
+	resp.Resources = paginate(resp.Resources, page, pageSize)
 	return resp
 }
 
@@ -233,6 +249,27 @@ func getK8sIngressYaml(ns, name string, kc client.Client, cs *kubernetes.Clients
 		return "", err
 	}
 
+	return string(yamlStr), nil
+}
+
+func getK8sGatewayResourceYaml(clusterID, ns, name, kind string, cs *kubernetes.Clientset) (string, error) {
+	apiReader, err := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(clusterID)
+	if err != nil {
+		return "", err
+	}
+	unstructuredRes, exist, err := getter.GetUnstructuredGatewayResource(clusterID, ns, name, kind, apiReader, cs.Discovery())
+	if err != nil {
+		return "", err
+	}
+	if !exist {
+		return "", fmt.Errorf("%s: %s does not exist", strings.ToLower(kind), name)
+	}
+	unstructuredRes.SetManagedFields(nil)
+	unstructuredRes.SetResourceVersion("")
+	yamlStr, err := yaml.Marshal(unstructuredRes.Object)
+	if err != nil {
+		return "", err
+	}
 	return string(yamlStr), nil
 }
 
@@ -543,6 +580,47 @@ func ListIngressOverview(page, pageSize int, clusterID, namespace string, kc cli
 	return resp.handlePageFilter(page, pageSize), nil
 }
 
+func ListGatewayRouteOverview(page, pageSize int, clusterID, namespace, routeKind string, log *zap.SugaredLogger) (*K8sResourceResp, error) {
+	cliSet, err := clientmanager.NewKubeClientManager().GetKubernetesClientSet(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	apiReader, err := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(clusterID)
+	if err != nil {
+		return nil, err
+	}
+
+	routes, gvks := commonservice.ListGatewayRoutes(clusterID, namespace, routeKind, apiReader, cliSet.Discovery(), log)
+	sort.SliceStable(routes, func(i, j int) bool {
+		return routes[i].CreationTime < routes[j].CreationTime
+	})
+
+	total := len(routes)
+	pageRoutes := paginate(routes, page, pageSize)
+	commonservice.EnrichGatewayRoutes(clusterID, pageRoutes, gvks[setting.Gateway], apiReader, log)
+
+	resp := &K8sResourceResp{
+		Count:     total,
+		Resources: make([]SortableByCreationTime, 0, len(pageRoutes)),
+	}
+	for _, r := range pageRoutes {
+		resp.Resources = append(resp.Resources, &ResourceGatewayRoute{
+			ResourceCommon: &ResourceCommon{
+				Name:         r.Name,
+				Type:         r.Kind,
+				CreationTime: r.CreationTime,
+			},
+			Kind:       r.Kind,
+			Hostnames:  r.Hostnames,
+			ParentRefs: r.ParentRefs,
+			Rules:      r.Rules,
+			Status:     r.Status,
+		})
+	}
+
+	return resp, nil
+}
+
 func ListPVCs(page, pageSize int, namespace string, kc client.Client) (*K8sResourceResp, error) {
 	pvcs, err := getter.ListPvcs(namespace, nil, kc)
 	if err != nil {
@@ -772,6 +850,9 @@ func getRelatedServices(namespace string, kubeClient client.Client, podTemplateL
 	services := make([]*resource.Service, 0)
 	podLabels := labels.Set(podTemplateLabels)
 	for _, svc := range k8sServices {
+		if len(svc.Spec.Selector) == 0 {
+			continue
+		}
 		if labels.SelectorFromValidatedSet(svc.Spec.Selector).Matches(podLabels) {
 			services = append(services, wrapper.Service(svc).Resource())
 		}

@@ -83,18 +83,19 @@ func FillProductTemplateValuesYamls(tmpl *templatemodels.Product, production boo
 }
 
 type ServiceResp struct {
-	ServiceName        string            `json:"service_name"`
-	ReleaseName        string            `json:"release_name"`
-	IsHelmChartDeploy  bool              `json:"is_helm_chart_deploy"`
-	ServiceDisplayName string            `json:"service_display_name"`
-	Type               string            `json:"type"`
-	Status             string            `json:"status"`
-	Error              string            `json:"error"`
-	Images             []string          `json:"images,omitempty"`
-	ProductName        string            `json:"product_name"`
-	EnvName            string            `json:"env_name"`
-	Ingress            *IngressInfo      `json:"ingress"`
-	IstioGateway       *IstioGatewayInfo `json:"istio_gateway"`
+	ServiceName        string                   `json:"service_name"`
+	ReleaseName        string                   `json:"release_name"`
+	IsHelmChartDeploy  bool                     `json:"is_helm_chart_deploy"`
+	ServiceDisplayName string                   `json:"service_display_name"`
+	Type               string                   `json:"type"`
+	Status             string                   `json:"status"`
+	Error              string                   `json:"error"`
+	Images             []string                 `json:"images,omitempty"`
+	ProductName        string                   `json:"product_name"`
+	EnvName            string                   `json:"env_name"`
+	Ingress            *IngressInfo             `json:"ingress"`
+	IstioGateway       *IstioGatewayInfo        `json:"istio_gateway"`
+	GatewayRoutes      []*resource.GatewayRoute `json:"gateway_routes"`
 	//deprecated
 	Ready          string                        `json:"ready"`
 	EnvStatuses    []*models.EnvStatus           `json:"env_statuses,omitempty"`
@@ -903,21 +904,29 @@ func ListWorkloadDetails(envName, clusterID, namespace, productName string, perP
 		log.Errorf("[%s][%s] list service error: %s", envName, namespace, err)
 	}
 
+	var gatewayRoutes []*resource.GatewayRoute
+	if apiReader, err := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(clusterID); err == nil {
+		gatewayRoutes = ListEnrichedGatewayRoutes(clusterID, namespace, "", apiReader, cls.Discovery(), log)
+	} else {
+		log.Warnf("Failed to get api reader for cluster %s: %s", clusterID, err)
+	}
+
 	for _, workload := range workLoads {
 		tmpProductName := workload.ProductName
 		if tmpProductName == "" && productName != "" {
 			tmpProductName = productName
 		}
 		productRespInfo := &ServiceResp{
-			ServiceName:  workload.Name,
-			ReleaseName:  workload.Annotation[setting.HelmReleaseNameAnnotation],
-			EnvName:      workload.EnvName,
-			Type:         setting.K8SDeployType,
-			WorkLoadType: workload.Type,
-			ProductName:  tmpProductName,
-			Images:       workload.Images,
-			Ready:        setting.PodReady,
-			Status:       setting.PodRunning,
+			ServiceName:   workload.Name,
+			ReleaseName:   workload.Annotation[setting.HelmReleaseNameAnnotation],
+			EnvName:       workload.EnvName,
+			Type:          setting.K8SDeployType,
+			WorkLoadType:  workload.Type,
+			ProductName:   tmpProductName,
+			Images:        workload.Images,
+			Ready:         setting.PodReady,
+			Status:        setting.PodRunning,
+			GatewayRoutes: make([]*resource.GatewayRoute, 0),
 		}
 
 		if workload.Type == setting.Deployment || workload.Type == setting.StatefulSet || workload.Type == setting.DaemonSet {
@@ -930,6 +939,7 @@ func ListWorkloadDetails(envName, clusterID, namespace, productName string, perP
 			productRespInfo.IstioGateway = &IstioGatewayInfo{
 				Servers: FindServiceFromIstioGateway(gwObjs, workload.ServiceName),
 			}
+			productRespInfo.GatewayRoutes = FilterGatewayRoutes(gatewayRoutes, namespace, MatchWorkloadServiceNames([]*Workload{workload}, allServices), nil)
 		} else if workload.Type == setting.CronJob {
 			productRespInfo.Status = workload.Status
 		}
