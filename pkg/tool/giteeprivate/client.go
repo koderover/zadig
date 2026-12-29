@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -73,6 +74,10 @@ func (c *Client) request(ctx context.Context, method, path string, q url.Values,
 		}
 		if envelope.Data != nil {
 			data = envelope.Data
+			// Gitee V8 returns {"data":null} for empty collections.
+			if bytes.Equal(data, []byte("null")) && reflect.Indirect(reflect.ValueOf(out)).Kind() == reflect.Slice {
+				data = []byte("[]")
+			}
 		}
 	}
 	if out == nil {

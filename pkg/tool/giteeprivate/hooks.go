@@ -33,11 +33,22 @@ type Hooks struct {
 	CallbackURL, Secret string
 }
 
+const tokenHeaderKey = "X-Gitee-Token"
+
+func tokenHeader(secret string) map[string]any {
+	return map[string]any{"key": tokenHeaderKey, "value": secret, "encrypted": true}
+}
+
 func (h Hooks) CreateWebHook(owner, repo string) (string, error) {
 	if h.Secret == "" {
 		return "", fmt.Errorf("missing Gitee webhook secret")
 	}
-	body := map[string]any{"url": h.CallbackURL, "title": "Zadig", "token": h.Secret, "push_events": true, "create_tag_events": true, "open_requests_events": true, "update_requests_source_branch_events": true}
+	body := map[string]any{
+		"url": h.CallbackURL, "title": "Zadig", "token": h.Secret,
+		"headers":     []map[string]any{tokenHeader(h.Secret)},
+		"push_events": true, "create_tag_events": true,
+		"open_requests_events": true, "update_requests_source_branch_events": true,
+	}
 	var out struct{ ID json.Number }
 	err := h.request(context.Background(), "POST", ProjectPath(owner, repo)+"/hooks", nil, body, &out)
 	if err == nil && out.ID == "" {
@@ -92,6 +103,22 @@ func (c *Client) Rotate(ctx context.Context, project, id, callback, secret strin
 	if len(body) == 3 {
 		return fmt.Errorf("missing Gitee hook subscriptions")
 	}
+	headers, ok := h["headers"].([]any)
+	if !ok && h["headers"] != nil {
+		return fmt.Errorf("invalid Gitee hook headers")
+	}
+	updated := []any{tokenHeader(secret)}
+	for _, raw := range headers {
+		header, _ := raw.(map[string]any)
+		key, _ := header["key"].(string)
+		if key == "" {
+			return fmt.Errorf("missing Gitee hook header key")
+		}
+		if !strings.EqualFold(key, tokenHeaderKey) {
+			updated = append(updated, header)
+		}
+	}
+	body["headers"] = updated
 	return c.request(ctx, "PUT", project+"/hooks/"+id, nil, body, nil)
 }
 

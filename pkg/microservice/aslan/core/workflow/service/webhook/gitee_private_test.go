@@ -1,11 +1,15 @@
 package webhook
 
 import (
+	"fmt"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
 	"github.com/koderover/zadig/v2/pkg/tool/gitee"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -13,6 +17,25 @@ import (
 	"testing"
 	"time"
 )
+
+func TestGiteePrivateTokenFailureLog(t *testing.T) {
+	for _, token := range []string{"", "wrong-secret"} {
+		core, logs := observer.New(zap.ErrorLevel)
+		req := httptest.NewRequest("POST", "/webhook?codehostID=36", nil)
+		req.Header.Set("X-Gitee-Event", "Push Hook")
+		req.Header.Set("X-Gitee-Token", token)
+		err := ProcessGiteeHook([]byte("private-body"), req, "test", zap.New(core).Sugar())
+		require.EqualError(t, err, "invalid Gitee webhook token")
+		require.Equal(t, 1, logs.Len())
+		fields := logs.All()[0].ContextMap()
+		require.EqualValues(t, 36, fields["codehostID"])
+		require.Equal(t, gitee.EventTypePush, fields["gitee_event"])
+		require.Equal(t, token != "", fields["token_present"])
+		require.Equal(t, err.Error(), fields["error"])
+		require.NotContains(t, fmt.Sprint(fields), "wrong-secret")
+		require.NotContains(t, fmt.Sprint(fields), "private-body")
+	}
+}
 
 func TestGiteePrivateRoute(t *testing.T) {
 	require.Equal(t, "gitee-ultimate", setting.SourceFromGiteePrivate)

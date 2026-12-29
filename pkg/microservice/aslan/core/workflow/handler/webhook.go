@@ -35,6 +35,7 @@ func ProcessGitWebHook(c *gin.Context) {
 	defer func() { internalhandler.JSONResponse(c, ctx) }()
 
 	ctx.Logger.Infow("received git webhook",
+		"gitee_event", gitee.HookEventType(c.Request),
 		"github_event", github.WebHookType(c.Request),
 		"gitlab_event", gitlab.HookEventType(c.Request),
 		"github_delivery", github.DeliveryID(c.Request),

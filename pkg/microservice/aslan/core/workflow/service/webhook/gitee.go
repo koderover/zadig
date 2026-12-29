@@ -51,8 +51,15 @@ import (
 	"github.com/koderover/zadig/v2/pkg/util"
 )
 
-func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *zap.SugaredLogger) error {
+func ProcessGiteeHook(payload []byte, req *http.Request, requestID string, log *zap.SugaredLogger) (resultErr error) {
 	id, err := privateHostID(req.URL.RawQuery)
+	defer func() {
+		if resultErr != nil {
+			log.Errorw("failed to process Gitee webhook",
+				"codehostID", id, "gitee_event", gitee.HookEventType(req),
+				"token_present", req.Header.Get("X-Gitee-Token") != "", "error", resultErr)
+		}
+	}()
 	if err != nil {
 		return err
 	}

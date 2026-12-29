@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -82,6 +83,24 @@ func TestGiteePrivateProjects(t *testing.T) {
 	require.Len(t, p, 1)
 	require.Equal(t, 42, p[0].ID)
 }
+func TestNullCollection(t *testing.T) {
+	api := server(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":null,"meta":{}}`)
+	})
+	tags, err := api.Tags("/projects/test1")
+	require.NoError(t, err)
+	require.Empty(t, tags)
+
+	_, err = api.Compare("/projects/test1", "master", "release")
+	require.EqualError(t, err, "missing Gitee V8 result")
+
+	denied := server(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"code":403,"data":null}`)
+	})
+	_, err = denied.Tags("/projects/test1")
+	require.ErrorContains(t, err, "code 403")
+}
+
 func TestGiteePrivateRefs(t *testing.T) {
 	project := ProjectPath("team/api", "demo")
 	api := server(t, func(w http.ResponseWriter, r *http.Request) {
@@ -136,13 +155,28 @@ func TestGiteePrivateHooksAndComments(t *testing.T) {
 		}
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v8/projects/team/demo") {
 		case "POST /hooks":
+			if !reflect.DeepEqual(body["headers"], []any{map[string]any{"key": "X-Gitee-Token", "value": "secret", "encrypted": true}}) {
+				t.Error("incorrect token header")
+			}
+			if body["token"] != "secret" {
+				t.Error("missing or incorrect webhook token")
+			}
 			if body["url"] != cb || body["update_requests_source_branch_events"] != true || body["update_requests_events"] == true {
 				t.Error("bad subscriptions")
 			}
 			fmt.Fprint(w, `{"id":5}`)
 		case "GET /hooks":
-			fmt.Fprint(w, `[{"id":5,"title":"old","push_events":true,"tag_push_events":true,"other_events":true}]`)
+			fmt.Fprint(w, `[{"id":5,"title":"old","push_events":true,"tag_push_events":true,"other_events":true,
+				"headers":[{"key":"x-gitee-token","value":"old"},{"key":"X-Test","value":"keep"}]},
+				{"id":6,"title":"old","push_events":true,"headers":null}]`)
+		case "PUT /hooks/6":
+			if !reflect.DeepEqual(body["headers"], []any{tokenHeader("new")}) {
+				t.Error("missing token header on legacy hook")
+			}
 		case "PUT /hooks/5":
+			if !reflect.DeepEqual(body["headers"], []any{tokenHeader("new"), map[string]any{"key": "X-Test", "value": "keep"}}) {
+				t.Error("incorrect rotated headers")
+			}
 			if body["title"] != "old" || body["token"] != "new" || body["create_tag_events"] != true || body["other_events"] != true || body["url"] != cb {
 				t.Error("lost hook options")
 			}
@@ -169,6 +203,7 @@ func TestGiteePrivateHooksAndComments(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, "5", id)
 	require.NoError(t, api.Rotate(ctx, project, id, cb, "new"))
+	require.NoError(t, api.Rotate(ctx, project, "6", cb, "new"))
 	require.Error(t, api.Rotate(ctx, project, "99", cb, "new"))
 	require.NoError(t, h.DeleteWebHook("team", "demo", id))
 	note, e := api.Comment(ctx, project, 12, "", "running")
