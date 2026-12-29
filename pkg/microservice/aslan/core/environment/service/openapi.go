@@ -25,6 +25,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm/utils"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	"k8s.io/apimachinery/pkg/util/sets"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	commonmodels "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models"
@@ -194,12 +195,13 @@ func getHelmServiceRuntimeResources(env *commonmodels.Product, serviceName strin
 		return nil, e.ErrGetService.AddDesc(fmt.Sprintf("release name is empty for service %s", serviceName))
 	}
 	serviceResp := &commonservice.SvcResp{
-		ServiceName: serviceName,
-		Scales:      make([]*internalresource.Workload, 0),
-		CronJobs:    make([]*internalresource.CronJob, 0),
-		Namespace:   env.Namespace,
-		EnvName:     env.EnvName,
-		ProductName: env.ProductName,
+		ServiceName:   serviceName,
+		Scales:        make([]*internalresource.Workload, 0),
+		CronJobs:      make([]*internalresource.CronJob, 0),
+		GatewayRoutes: make([]*internalresource.GatewayRoute, 0),
+		Namespace:     env.Namespace,
+		EnvName:       env.EnvName,
+		ProductName:   env.ProductName,
 	}
 
 	helmClient, err := helmtool.NewClientFromNamespace(env.ClusterID, env.Namespace)
@@ -243,6 +245,23 @@ func getHelmServiceRuntimeResources(env *commonmodels.Product, serviceName strin
 	}
 
 	serviceResp.Scales, serviceResp.CronJobs = commonservice.GetServiceRuntimeResources(resources, env.Namespace, cronJobVersionLessThan121, informer, logger)
+
+	svcNames := sets.New[string]()
+	declaredRoutes := sets.New[string]()
+	for _, res := range resources {
+		if res == nil {
+			continue
+		}
+		switch res.Kind {
+		case setting.Service:
+			svcNames.Insert(res.Name)
+		case setting.HTTPRoute, setting.GRPCRoute:
+			declaredRoutes.Insert(res.Kind + "/" + res.Name)
+		}
+	}
+	serviceResp.GatewayRouteServiceNames = svcNames
+	serviceResp.DeclaredGatewayRoutes = declaredRoutes
+
 	return serviceResp, nil
 }
 
