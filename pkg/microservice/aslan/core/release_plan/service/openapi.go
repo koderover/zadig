@@ -87,15 +87,7 @@ func OpenAPIGetReleasePlan(id string) (*models.ReleasePlan, error) {
 }
 
 type OpenAPIGetReleasePlanLogsResponse struct {
-	I18N OpenAPIReleasePlanLogI18N `json:"i18n"`
-	List []OpenAPIReleasePlanLog   `json:"list"`
-}
-
-type OpenAPIReleasePlanLogI18N struct {
-	VerbI18Map       map[string]string `json:"verb_i18_map"`
-	TargetTypeI18Map map[string]string `json:"target_type_i18_map"`
-	DetailI18Map     map[string]string `json:"detail_i18_map"`
-	UserNameI18Map   map[string]string `json:"user_name_i18_map"`
+	List []OpenAPIReleasePlanLog `json:"list"`
 }
 
 type OpenAPIReleasePlanLog struct {
@@ -123,12 +115,6 @@ func OpenAPIGetReleasePlanLogs(id string) (*OpenAPIGetReleasePlanLogsResponse, e
 	}
 
 	resp := &OpenAPIGetReleasePlanLogsResponse{
-		I18N: OpenAPIReleasePlanLogI18N{
-			VerbI18Map:       logs.I18N.VerbI18Map,
-			TargetTypeI18Map: logs.I18N.TargetTypeI18Map,
-			DetailI18Map:     logs.I18N.DetailI18Map,
-			UserNameI18Map:   logs.I18N.UserNameI18Map,
-		},
 		List: make([]OpenAPIReleasePlanLog, len(logs.List)),
 	}
 	for i, item := range logs.List {
