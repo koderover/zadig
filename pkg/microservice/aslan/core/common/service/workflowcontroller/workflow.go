@@ -559,6 +559,16 @@ func updateworkflowStatus(workflow *commonmodels.WorkflowTask) {
 	workflow.Status = workflowStatus
 }
 
+func shouldDequeueWorkflow(task *commonmodels.WorkflowTask) bool {
+	switch task.Status {
+	case config.StatusPassed, config.StatusFailed, config.StatusTimeout, config.StatusCancelled, config.StatusReject, config.StatusPause:
+		return true
+	case config.StatusSkipped:
+		return task.EndTime > 0
+	}
+	return false
+}
+
 func (c *workflowCtl) updateWorkflowTask() {
 	taskInColl, err := commonrepo.NewworkflowTaskv4Coll().Find(c.workflowTask.WorkflowName, c.workflowTask.TaskID)
 	if err != nil {
@@ -600,7 +610,11 @@ func (c *workflowCtl) updateWorkflowTask() {
 	}
 	c.workflowTaskMutex.Unlock()
 
-	if c.workflowTask.Status == config.StatusPassed || c.workflowTask.Status == config.StatusFailed || c.workflowTask.Status == config.StatusTimeout || c.workflowTask.Status == config.StatusCancelled || c.workflowTask.Status == config.StatusReject || c.workflowTask.Status == config.StatusPause {
+	if shouldDequeueWorkflow(c.workflowTask) {
+		if c.workflowTask.Status == config.StatusSkipped {
+			c.removeFromQueue()
+			return
+		}
 		c.logger.Infof("%s:%d:%v task done", c.workflowTask.WorkflowName, c.workflowTask.TaskID, c.workflowTask.Status)
 		if shouldSendStatusNotification {
 			if err := instantmessage.NewWeChatClient().SendWorkflowTaskNotifications(c.workflowTask); err != nil {
@@ -616,10 +630,7 @@ func (c *workflowCtl) updateWorkflowTask() {
 			updateJiraFieldsForWorkflowTask(c.workflowTask, c.logger)
 			addJiraCommentForWorkflowTask(c.workflowTask, c.logger)
 		}
-		q := ConvertTaskToQueue(c.workflowTask)
-		if err := Remove(q); err != nil {
-			c.logger.Errorf("remove queue task: %s:%d error: %v", c.workflowTask.WorkflowName, c.workflowTask.TaskID, err)
-		}
+		c.removeFromQueue()
 		// Updating the comment in the git repository, this will not cause the function to return error if this function call fails
 		if err := scmnotify.NewService().UpdateWebhookCommentForWorkflowV4(c.workflowTask, c.logger); err != nil {
 			log.Warnf("Failed to update comment for custom workflow %s, taskID: %d the error is: %s", c.workflowTask.WorkflowName, c.workflowTask.TaskID, err)
@@ -630,6 +641,13 @@ func (c *workflowCtl) updateWorkflowTask() {
 		if err := workflowstat.UpdateWorkflowStat(c.workflowTask.WorkflowName, string(config.WorkflowTypeV4), string(c.workflowTask.Status), c.workflowTask.ProjectName, c.workflowTask.EndTime-c.workflowTask.StartTime, c.workflowTask.IsRestart, c.workflowTask.IsDebug); err != nil {
 			log.Warnf("Failed to update workflow stat for custom workflow %s, taskID: %d the error is: %s", c.workflowTask.WorkflowName, c.workflowTask.TaskID, err)
 		}
+	}
+}
+
+func (c *workflowCtl) removeFromQueue() {
+	q := ConvertTaskToQueue(c.workflowTask)
+	if err := Remove(q); err != nil {
+		c.logger.Errorf("remove queue task: %s:%d error: %v", c.workflowTask.WorkflowName, c.workflowTask.TaskID, err)
 	}
 }
 

@@ -50,16 +50,19 @@ func (c *WorkflowQueueColl) GetCollectionName() string {
 }
 
 func (c *WorkflowQueueColl) EnsureIndex(ctx context.Context) error {
-	mod := mongo.IndexModel{
-		Keys: bson.D{
-			bson.E{Key: "task_id", Value: 1},
-			bson.E{Key: "workflow_name", Value: 1},
-			bson.E{Key: "create_time", Value: 1},
+	mod := []mongo.IndexModel{
+		{
+			Keys: bson.D{
+				bson.E{Key: "task_id", Value: 1},
+				bson.E{Key: "workflow_name", Value: 1},
+				bson.E{Key: "create_time", Value: 1},
+			},
+			Options: options.Index().SetUnique(true),
 		},
-		Options: options.Index().SetUnique(true),
+		{Keys: bson.M{"create_time": 1}},
 	}
 
-	_, err := c.Indexes().CreateOne(ctx, mod, mongotool.CreateIndexOptions(ctx))
+	_, err := c.Indexes().CreateMany(ctx, mod, mongotool.CreateIndexOptions(ctx))
 
 	return err
 }
