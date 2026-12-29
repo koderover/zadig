@@ -117,8 +117,10 @@ cleanup() {
 trap cleanup EXIT
 progress "Downloading Zadig Agent ($platform/$arch)..."
 download_started=$(date +%s)
+meter=--silent
+if [ -t 2 ]; then meter=--progress-bar; fi
 # Never forward the agent token to a redirect target, even if curlrc enables -L.
-status=$(curl -q --compressed --proto '=http,https' -fsS --no-location -w '%{http_code}' \
+status=$(curl -q --compressed --proto '=http,https' -fS "$meter" --no-location -w '%{http_code}' \
     -H "X-Zadig-Agent-Token: $token" "$download_url" -o "$agent_file")
 [ "$status" = 200 ] || fail "Agent download returned HTTP $status; use a direct download URL"
 progress "Download complete ($(($(date +%s) - download_started))s)."

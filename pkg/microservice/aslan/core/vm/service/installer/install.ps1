@@ -95,8 +95,30 @@ try {
   $response = $request.GetResponse()
   try {
     if ($response.StatusCode -ne [Net.HttpStatusCode]::OK) { throw "Agent download returned HTTP $([int]$response.StatusCode); use a direct download URL" }
+    # AutomaticDecompression returns decoded bytes, not the compressed Content-Length.
+    $totalBytes = 0L
+    if (-not [long]::TryParse($response.Headers['X-Zadig-File-Size'], [ref]$totalBytes)) {
+      $totalBytes = $response.ContentLength
+    }
+    $stream = $response.GetResponseStream()
+    $buffer = New-Object byte[] 131072
+    $nextUpdate = 0
     $output = [IO.File]::Open($download, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
-    try { $response.GetResponseStream().CopyTo($output) } finally { $output.Dispose() }
+    $ProgressPreference = 'Continue'
+    try {
+      while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $output.Write($buffer, 0, $count)
+        if ($downloadTimer.ElapsedMilliseconds -ge $nextUpdate) {
+          $percent = if ($totalBytes -gt 0) { [Math]::Min(100.0, [Math]::Floor(100.0 * $output.Position / $totalBytes)) } else { -1 }
+          Write-Progress -Activity 'Downloading Zadig Agent' -Status ('{0:F2} MiB written' -f ($output.Position / 1MB)) -PercentComplete $percent
+          $nextUpdate = $downloadTimer.ElapsedMilliseconds + 500
+        }
+      }
+    } finally {
+      $output.Dispose()
+      Write-Progress -Activity 'Downloading Zadig Agent' -Completed
+      $ProgressPreference = 'SilentlyContinue'
+    }
   } finally { $response.Dispose() }
   Show-InstallStage ('Download complete ({0:F1}s).' -f $downloadTimer.Elapsed.TotalSeconds)
   & $download upgrade-probe | Out-Null

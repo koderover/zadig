@@ -137,6 +137,7 @@ func handleResource(root *os.Root, w http.ResponseWriter, r *http.Request) {
 
 	// Keep range offsets and the release manifest relative to the original binary.
 	w.Header().Add("Vary", "Accept-Encoding")
+	w.Header().Set("X-Zadig-File-Size", strconv.FormatInt(info.Size(), 10))
 	filename := name
 	if r.Header.Get("Range") == "" && acceptsGzip(r.Header) {
 		compressed := "." + name + ".gz"
