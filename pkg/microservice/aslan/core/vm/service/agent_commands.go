@@ -70,7 +70,7 @@ func unixAgentInstallCommand(scriptURL, token, workspace string, upgrade bool) s
 	if upgrade {
 		args += " --upgrade"
 	}
-	return "date '+[%H:%M:%S] Downloading Zadig Agent installer...' && curl -fsSL " + shellQuote(scriptURL) +
+	return "curl -fsSL " + shellQuote(scriptURL) +
 		" -o zadig-agent-install.sh && sh zadig-agent-install.sh" + args
 }
 
