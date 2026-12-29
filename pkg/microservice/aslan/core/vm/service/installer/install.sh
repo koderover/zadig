@@ -2,6 +2,10 @@
 set -eu
 
 fail() { echo "$*" >&2; exit 1; }
+started=$(date +%s)
+progress() {
+    printf '[%s] %s\n' "$(date +%H:%M:%S)" "$1"
+}
 server_url='__ZADIG_SERVER_URL__'
 resource_url='__ZADIG_RESOURCE_URL__'
 version='__ZADIG_AGENT_VERSION__'
@@ -22,6 +26,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "$server_url" ] && [ -n "$token" ] || fail 'server-url and token are required'
+progress "Checking system and permissions..."
 case "$(uname -s)" in
     Linux) platform=linux ;;
     Darwin) platform=darwin ;;
@@ -64,14 +69,20 @@ cleanup() {
 trap cleanup EXIT
 protocols='=https'
 case "$download_url" in http://*) protocols='=http,https' ;; esac
+progress "Downloading Zadig Agent ($platform/$arch)..."
+download_started=$(date +%s)
 curl --proto "$protocols" --proto-redir "$protocols" -fsSL -H "X-Zadig-Agent-Token: $token" "$download_url" -o "$agent_file"
+progress "Download complete ($(($(date +%s) - download_started))s)."
 if "$upgrade" && { [ -e "$agent" ] || [ -L "$agent" ]; }; then
+    progress "Stopping the existing agent and waiting for exit (at least 6s)..."
     run_as_root "$agent" stop
     sleep 6
     chmod 700 "$agent_file"
     run_as_root "$agent_file" wait-for-stop
+    progress "Backing up the existing agent..."
     run_as_root cp -p "$agent" "$agent.previous-$(date +%s)-$$"
 fi
+progress "Installing the executable..."
 run_as_root mkdir -p /usr/local/bin
 agent_stage=$(run_as_root mktemp /usr/local/bin/.zadig-agent-install-XXXXXX)
 run_as_root install -m 755 "$agent_file" "$agent_stage"
@@ -79,4 +90,6 @@ run_as_root mv -f "$agent_stage" "$agent"
 agent_stage=
 set -- install --server-url "$server_url" --token "$token"
 if [ -n "$workspace" ]; then set -- "$@" --work-dir "$workspace"; fi
+progress "Running agent setup..."
 run_as_root "$agent" "$@"
+progress "Installer finished in $(($(date +%s) - started))s."

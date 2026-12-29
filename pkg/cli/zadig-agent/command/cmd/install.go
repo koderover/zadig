@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"time"
 
 	agentconfig "github.com/koderover/zadig/v2/pkg/cli/zadig-agent/config"
 	"github.com/koderover/zadig/v2/pkg/cli/zadig-agent/pkg/daemon"
@@ -28,6 +29,10 @@ func init() {
 		server, _ := cmd.Flags().GetString("server-url")
 		token, _ := cmd.Flags().GetString("token")
 		workdir, _ := cmd.Flags().GetString("work-dir")
+		stage := func(message string) {
+			fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s\n", time.Now().Format("15:04:05"), message)
+		}
+		stage("Loading agent configuration and registering if needed...")
 		if err := startPreRun(server, token, workdir); err != nil {
 			return err
 		}
@@ -42,12 +47,14 @@ func init() {
 		}
 		var settings *daemon.Settings
 		if auto {
+			stage("Configuring automatic startup...")
 			settings, err = daemon.Install(options)
 			if err != nil {
 				settings = nil
 				fmt.Fprintf(cmd.ErrOrStderr(), "Automatic boot startup could not be configured: %v. Starting ordinary agent execution; run start again after reboot.\n", err)
 			}
 		} else if saved, loadErr := daemon.Load(); loadErr == nil {
+			stage("Disabling automatic startup...")
 			if err := serviceOperation(cmd, "disable", func(context.Context) error { return daemon.SetAutoStart(false) }); err != nil {
 				return err
 			}
@@ -56,6 +63,7 @@ func init() {
 			return loadErr
 		}
 		lease.Close()
+		stage("Starting Zadig Agent...")
 		if settings == nil || settings.Backend == daemon.Cron {
 			if err := daemon.StartOrdinary(); err != nil {
 				return err

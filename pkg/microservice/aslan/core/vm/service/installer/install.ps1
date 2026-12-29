@@ -9,6 +9,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$installTimer = [Diagnostics.Stopwatch]::StartNew()
+function Show-InstallStage([string]$message) {
+  Write-Host ('[{0:HH:mm:ss}] {1}' -f (Get-Date), $message)
+}
+Show-InstallStage 'Checking system and permissions...'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'This installer requires Windows; use install.sh on Linux or macOS' }
 $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 if ($architecture -ne 'AMD64') { throw "Unsupported Windows CPU architecture: $architecture; this release supports amd64" }
@@ -51,9 +57,13 @@ $previousProfile = $env:USERPROFILE
 Push-Location -LiteralPath $agentHome
 try {
   $env:USERPROFILE = $agentHome
+  Show-InstallStage 'Downloading Zadig Agent (windows/amd64)...'
+  $downloadTimer = [Diagnostics.Stopwatch]::StartNew()
   Invoke-WebRequest -UseBasicParsing -Uri $downloadUrl -Headers @{ 'X-Zadig-Agent-Token' = $Token } -OutFile $download
+  Show-InstallStage ('Download complete ({0:F1}s).' -f $downloadTimer.Elapsed.TotalSeconds)
   if ($Upgrade) {
     if ($service -or (Test-Path -LiteralPath $agent)) {
+      Show-InstallStage 'Stopping the existing agent and waiting for exit (at least 6s)...'
       & $download stop
       if ($LASTEXITCODE -ne 0) { throw 'Could not stop the existing agent' }
       if ($service -and $service.Status -ne 'Stopped') { Stop-Service -Name zadig-agent; $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60)) }
@@ -61,17 +71,21 @@ try {
       & $download wait-for-stop
       if ($LASTEXITCODE -ne 0) { throw 'Existing agent has not stopped' }
       if (Test-Path -LiteralPath $agent) {
+        Show-InstallStage 'Backing up the existing agent...'
         $backup = "$agent.previous-$([guid]::NewGuid().ToString('N'))"
         Move-Item -LiteralPath $agent -Destination $backup
         Write-Host "Previous executable: $backup"
       }
     }
   }
+  Show-InstallStage 'Installing the executable...'
   Move-Item -LiteralPath $download -Destination $agent
   $agentArgs = @('install', '--service-user', 'LocalSystem', "--auto-start=$autoStart", '--server-url', $ServerUrl, '--token', $Token)
   if ($WorkDir -and (-not $Upgrade -or -not (Test-Path -LiteralPath (Join-Path $agentHome '.zadig-agent\agent_config.yaml')))) { $agentArgs += @('--work-dir', $WorkDir) }
+  Show-InstallStage 'Running agent setup...'
   & $agent @agentArgs
   if ($LASTEXITCODE -ne 0) { throw 'Agent installation/start failed' }
+  Show-InstallStage ('Installer finished in {0:F1}s.' -f $installTimer.Elapsed.TotalSeconds)
 } finally {
   $env:USERPROFILE = $previousProfile
   Pop-Location

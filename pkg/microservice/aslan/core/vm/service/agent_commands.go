@@ -70,7 +70,7 @@ func unixAgentInstallCommand(scriptURL, token, workspace string, upgrade bool) s
 	if upgrade {
 		args += " --upgrade"
 	}
-	return "curl -fsSL " + shellQuote(scriptURL) +
+	return "date '+[%H:%M:%S] Downloading Zadig Agent installer...' && curl -fsSL " + shellQuote(scriptURL) +
 		" -o zadig-agent-install.sh && sh zadig-agent-install.sh" + args
 }
 
@@ -82,7 +82,7 @@ func windowsAgentInstallCommand(scriptURL, token, workspace string, upgrade bool
 	if upgrade {
 		args += " -Upgrade"
 	}
-	script := "& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -Uri " + powershellQuote(scriptURL) +
+	script := "Set-Variable ProgressPreference SilentlyContinue; Write-Host ('[{0:HH:mm:ss}] Downloading Zadig Agent installer...' -f (Get-Date)); & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing -Uri " + powershellQuote(scriptURL) +
 		" -ErrorAction Stop).Content))" + args
 	// Both CMD and a parent PowerShell parse this launcher before the child executes it.
 	if strings.ContainsAny(scriptURL+token+workspace, "%!$`\"\r\n\x00") {
