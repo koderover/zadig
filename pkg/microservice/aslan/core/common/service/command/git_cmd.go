@@ -46,7 +46,7 @@ func CheckoutDir(source string, id int, owner, name, branch string) string {
 	if source != setting.SourceFromGiteePrivate {
 		return strings.ReplaceAll(name, "/", "-")
 	}
-	return fmt.Sprintf("gitee-private-%d-%x", id, sha256.Sum256([]byte(owner+"\x00"+name+"\x00"+branch)))
+	return fmt.Sprintf("gitee-ultimate-%d-%x", id, sha256.Sum256([]byte(owner+"\x00"+name+"\x00"+branch)))
 }
 
 type Repo struct {

@@ -8,6 +8,7 @@ import (
 )
 
 func TestGiteePrivateGitAuth(t *testing.T) {
+	require.Equal(t, "gitee-ultimate", types.ProviderGiteePrivate)
 	r := &types.Repository{Source: types.ProviderGiteePrivate, Address: "https://git.example.org", OauthToken: "a@b"}
 	raw := HTTPSCloneURL(r.Source, r.OauthToken, "team/sub", "demo", r.Address)
 	u, e := url.Parse(raw)

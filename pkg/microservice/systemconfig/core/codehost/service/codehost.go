@@ -185,7 +185,7 @@ func UpdateCodeHost(host *models.CodeHost, _ *zap.SugaredLogger) (*models.CodeHo
 		return nil, err
 	}
 	if oldCodeHost.Type != host.Type && (oldCodeHost.Type == setting.SourceFromGiteePrivate || host.Type == setting.SourceFromGiteePrivate) {
-		return nil, fmt.Errorf("cannot change Gitee Private provider type")
+		return nil, fmt.Errorf("cannot change Gitee Ultimate provider type")
 	}
 	if host.Type == setting.SourceFromGiteePrivate {
 		if err := PrepareGiteePrivate(host, oldCodeHost); err != nil {

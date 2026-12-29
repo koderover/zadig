@@ -274,7 +274,7 @@ const (
 	SourceFromGerrit = "gerrit"
 	// SourceFromGitee Configure the source as gitee
 	SourceFromGitee        = "gitee"
-	SourceFromGiteePrivate = "gitee-private"
+	SourceFromGiteePrivate = "gitee-ultimate"
 	// SourceFromGiteeEE Configure the source as gitee-enterprise
 	SourceFromGiteeEE = "gitee-enterprise"
 	// SourceFromOther Configure the source as other

@@ -333,7 +333,7 @@ func privateHooks(t *task) (hookCreateDeleter, error) {
 		return nil, err
 	}
 	if h.Type != setting.SourceFromGiteePrivate {
-		return nil, fmt.Errorf("invalid Gitee Private code host")
+		return nil, fmt.Errorf("invalid Gitee Ultimate code host")
 	}
 	api, err := giteeprivate.New(giteeprivate.Config{Address: h.Address, PrivateAccessToken: h.PrivateAccessToken, Enterprise: h.Enterprise, EnableProxy: h.EnableProxy}, config.ProxyHTTPSAddr())
 	if err != nil {

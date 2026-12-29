@@ -103,7 +103,7 @@ func UpdateProjectSystemCodeHost(projectName string, host *models.CodeHost, _ *z
 		return nil, err
 	}
 	if oldCodeHost.Type != host.Type && (oldCodeHost.Type == setting.SourceFromGiteePrivate || host.Type == setting.SourceFromGiteePrivate) {
-		return nil, fmt.Errorf("cannot change Gitee Private provider type")
+		return nil, fmt.Errorf("cannot change Gitee Ultimate provider type")
 	}
 	if host.Type == setting.SourceFromGiteePrivate {
 		if err := systemconfig_codehost_service.PrepareGiteePrivate(host, oldCodeHost); err != nil {

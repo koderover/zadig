@@ -25,7 +25,7 @@ func Callback(base string, id int) (string, error) {
 
 // Scope webhook references to the configured instance, even for identical repository paths.
 func HookAddress(base string, id int) string {
-	return strings.TrimRight(base, "/") + "#gitee-private-" + strconv.Itoa(id)
+	return strings.TrimRight(base, "/") + "#gitee-ultimate-" + strconv.Itoa(id)
 }
 
 type Hooks struct {
@@ -98,6 +98,6 @@ func (c *Client) Rotate(ctx context.Context, project, id, callback, secret strin
 // Bind callback credentials to the code host so changing the query cannot redirect delivery.
 func HookSecret(secret string, id int) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	fmt.Fprintf(mac, "gitee-private:%d", id)
+	fmt.Fprintf(mac, "gitee-ultimate:%d", id)
 	return hex.EncodeToString(mac.Sum(nil))
 }

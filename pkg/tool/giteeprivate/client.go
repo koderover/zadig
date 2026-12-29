@@ -26,7 +26,7 @@ type Client struct{ http *httpclient.Client }
 func New(cfg Config, proxy string) (*Client, error) {
 	u, err := url.Parse(cfg.Address)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("invalid Gitee Private address")
+		return nil, fmt.Errorf("invalid Gitee Ultimate address")
 	}
 	if strings.TrimSpace(cfg.PrivateAccessToken) == "" {
 		return nil, fmt.Errorf("missing Gitee private token")

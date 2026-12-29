@@ -1,14 +1,13 @@
-# Gitee 私有化部署版接入
+# Gitee 旗舰版接入
 
 ## 配置约定
 
-系统级和项目级代码源使用独立类型 `gitee-private`，需要 Zadig Enterprise。前端沿用代码源创建、编辑和校验接口及其加密流程。以下为解密后的业务字段示例，省略通用字段。
+系统级和项目级代码源的 `type` 及仓库的 `source` 均使用 `gitee-ultimate`，需要 Zadig Enterprise。前端沿用代码源创建、编辑和校验接口及其加密流程。以下为解密后的业务字段示例，省略通用字段。
 
 ```json
 {
-  "type": "gitee-private",
+  "type": "gitee-ultimate",
   "address": "https://git.example.org",
-  "auth_type": "PrivateAccessToken",
   "private_access_token": "<PAT>",
   "enterprise": "tenant-uuid",
   "enable_proxy": false

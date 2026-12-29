@@ -86,7 +86,7 @@ func processPrivateGitee(id int, payload []byte, req *http.Request, requestID st
 		return err
 	}
 	if h.Type != setting.SourceFromGiteePrivate {
-		return fmt.Errorf("invalid Gitee Private provider")
+		return fmt.Errorf("invalid Gitee Ultimate provider")
 	}
 	ev, delivery, err := parsePrivateGitee(h, gitee.HookEventType(req), payload)
 	if err != nil || ev == nil {
@@ -136,10 +136,10 @@ func parsePrivateGitee(h *systemconfig.CodeHost, kind gitee.EventType, data []by
 	remote, err := url.Parse(p.Repository.HTML)
 	name := p.Repository.FullName
 	if e != nil || err != nil || remote.Host == "" || remote.User != nil || !strings.EqualFold(origin.Host, remote.Host) || origin.Scheme != remote.Scheme || !strings.HasPrefix(remote.Path, strings.TrimRight(origin.Path, "/")+"/") || !strings.Contains(name, "/") || p.UUID == "" || h.Enterprise != "" && h.Enterprise != p.Enterprise.UUID {
-		return nil, nil, fmt.Errorf("invalid Gitee Private origin or payload")
+		return nil, nil, fmt.Errorf("invalid Gitee Ultimate origin or payload")
 	}
 	repo := gitee.EventRepo{FullName: name, PathWithNamespace: name, DefaultBranch: p.Repository.Default}
-	d := &privateDelivery{host: h.ID, key: fmt.Sprintf("gitee-private:%d:%s:%s:%s", h.ID, name, kind, p.UUID)}
+	d := &privateDelivery{host: h.ID, key: fmt.Sprintf("gitee-ultimate:%d:%s:%s:%s", h.ID, name, kind, p.UUID)}
 	switch kind {
 	case gitee.EventTypePush:
 		if p.Deleted || !strings.HasPrefix(p.Ref, "refs/heads/") || p.After == "" {
@@ -162,12 +162,12 @@ func parsePrivateGitee(h *systemconfig.CodeHost, kind gitee.EventType, data []by
 			p.IID = p.PR.IID
 		}
 		if p.IID <= 0 || p.PR.IID != 0 && p.PR.IID != p.IID || p.PR.Base.Repo.FullName != name || p.PR.Base.Ref == "" || p.PR.Head.Ref == "" || p.PR.Head.Sha == "" || p.PR.Base.Sha == "" {
-			return nil, nil, fmt.Errorf("invalid Gitee Private PR")
+			return nil, nil, fmt.Errorf("invalid Gitee Ultimate PR")
 		}
 		pr := &gitee.PullRequestEventPullRequest{Number: p.IID, State: p.PR.State, User: p.PR.User, Head: &gitee.PullRequestEventBase{Ref: p.PR.Head.Ref, Sha: p.PR.Head.Sha}, Base: gitee.PullRequestEventBase{Repo: repo, Ref: p.PR.Base.Ref, Sha: p.PR.Base.Sha}}
 		return &gitee.PullRequestEvent{PullRequest: pr, Number: p.IID, Iid: p.IID, Action: p.Action, SourceBranch: pr.Head.Ref, TargetBranch: pr.Base.Ref}, d, nil
 	default:
-		return nil, nil, fmt.Errorf("unexpected Gitee Private event")
+		return nil, nil, fmt.Errorf("unexpected Gitee Ultimate event")
 	}
 }
 

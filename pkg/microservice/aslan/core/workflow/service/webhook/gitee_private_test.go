@@ -15,6 +15,7 @@ import (
 )
 
 func TestGiteePrivateRoute(t *testing.T) {
+	require.Equal(t, "gitee-ultimate", setting.SourceFromGiteePrivate)
 	id, e := privateHostID("other=1&codehostID=12")
 	require.NoError(t, e)
 	require.Equal(t, 12, id)

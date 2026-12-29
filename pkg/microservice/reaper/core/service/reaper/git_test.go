@@ -81,6 +81,7 @@ func TestReaper_BuildGitCommands_WithTag(t *testing.T) {
 }
 
 func TestGiteePrivateReaper(t *testing.T) {
+	assert.Equal(t, "gitee-ultimate", meta.ProviderGiteePrivate)
 	r := createReaperForTest(t, NewGoCacheManager())
 	r.Ctx.Git = &meta.Git{}
 	repo := &meta.Repo{Source: meta.ProviderGiteePrivate, Owner: "team", Namespace: "team/sub", Name: "demo", RemoteName: "origin", Branch: "main", Address: "https://git.example.org", OauthToken: "a@b", SubModules: true}

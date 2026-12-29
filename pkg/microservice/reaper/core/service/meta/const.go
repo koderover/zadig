@@ -27,7 +27,7 @@ const (
 
 	// ProviderGitee
 	ProviderGitee        = "gitee"
-	ProviderGiteePrivate = "gitee-private"
+	ProviderGiteePrivate = "gitee-ultimate"
 
 	// ProviderGiteeEE
 	ProviderGiteeEE = "gitee-enterprise"
