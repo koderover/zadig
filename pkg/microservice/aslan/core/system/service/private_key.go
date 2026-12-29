@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
 	gossh "golang.org/x/crypto/ssh"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -53,13 +54,13 @@ type OpenAPIHost struct {
 
 func OpenAPIListHosts(projectKey string, log *zap.SugaredLogger) ([]OpenAPIHost, error) {
 	if projectKey != "" {
-		names, err := templaterepo.NewProductColl().ListNames([]string{projectKey})
+		_, err := templaterepo.NewProductColl().Find(projectKey)
+		if err == mongo.ErrNoDocuments {
+			return nil, e.NewWithDesc(e.ErrNotFound, fmt.Sprintf("project %s not found", projectKey))
+		}
 		if err != nil {
 			log.Errorf("failed to look up project %s: %v", projectKey, err)
 			return nil, e.ErrGetProduct
-		}
-		if len(names) == 0 {
-			return nil, e.NewWithDesc(e.ErrNotFound, fmt.Sprintf("project %s not found", projectKey))
 		}
 	}
 	hosts, err := commonrepo.NewPrivateKeyColl().ListHostSummaries(projectKey)
