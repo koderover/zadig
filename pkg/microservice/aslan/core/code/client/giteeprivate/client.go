@@ -65,7 +65,18 @@ func (c *Client) ListPrs(o client.ListOpt) ([]*client.PullRequest, error) {
 	rows, err := c.PRs(v8.ProjectPath(o.Namespace, o.ProjectName))
 	var out []*client.PullRequest
 	for _, r := range rows {
-		out = append(out, &client.PullRequest{ID: r.IID, Number: r.IID, Title: r.Title, State: r.State, User: r.Author.Username, AuthorUsername: r.Author.Username, SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch})
+		pr := &client.PullRequest{
+			ID: r.IID, Number: r.IID, Title: r.Title, State: r.State,
+			User: r.Author.Username, AuthorUsername: r.Author.Username,
+			SourceBranch: r.SourceBranch, TargetBranch: r.TargetBranch,
+		}
+		if r.CreatedAt != nil {
+			pr.CreatedAt = r.CreatedAt.Unix()
+		}
+		if r.UpdatedAt != nil {
+			pr.UpdatedAt = r.UpdatedAt.Unix()
+		}
+		out = append(out, pr)
 	}
 	return out, err
 }

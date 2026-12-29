@@ -138,9 +138,14 @@ type Ref struct {
 type MR struct {
 	IID          int
 	State, Title string
-	SourceBranch string `json:"source_branch"`
-	TargetBranch string `json:"target_branch"`
-	Author       struct{ Username, Name string }
+	SourceBranch string     `json:"source_branch"`
+	TargetBranch string     `json:"target_branch"`
+	CreatedAt    *time.Time `json:"created_at"`
+	UpdatedAt    *time.Time `json:"updated_at"`
+	Author       struct {
+		Username string `json:"user_name"`
+		Name     string
+	}
 }
 type Diff struct {
 	Old string `json:"old_path"`
