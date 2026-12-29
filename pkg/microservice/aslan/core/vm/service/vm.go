@@ -31,6 +31,7 @@ import (
 	vmmongodb "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/vm"
 	systemservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/system/service"
 	"github.com/koderover/zadig/v2/pkg/setting"
+	"github.com/koderover/zadig/v2/pkg/tool/agentupgrade"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	commonjob "github.com/koderover/zadig/v2/pkg/types/job"
 	"go.mongodb.org/mongo-driver/bson"
@@ -176,6 +177,7 @@ func ListVMs(logger *zap.SugaredLogger) ([]*AgentBriefListResp, error) {
 
 	resp := make([]*AgentBriefListResp, 0, len(vms))
 	recommended, _ := config.GetZadigAgentVersion()
+	successCutoff := time.Now().Add(-time.Minute).Unix()
 	for _, vm := range vms {
 		if vm.Agent == nil {
 			continue
@@ -193,6 +195,9 @@ func ListVMs(logger *zap.SugaredLogger) ([]*AgentBriefListResp, error) {
 			Label:              vm.Label,
 			Status:             string(vm.Status),
 			Error:              vm.Error,
+		}
+		if upgrade := a.Upgrade; upgrade != nil && upgrade.Status == agentupgrade.Succeeded && upgrade.FinishTime <= successCutoff {
+			a.Upgrade = nil
 		}
 		if vm.VMInfo != nil {
 			a.IP = vm.VMInfo.IP

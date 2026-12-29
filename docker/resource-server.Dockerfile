@@ -17,7 +17,11 @@ RUN --mount=type=cache,target=/gocache \
       ZADIG_AGENT_VERSION="$ZADIG_AGENT_VERSION" \
       BUILD_COMMIT="$BUILD_COMMIT" && \
     go run ./cmd/zadig-agent-release \
-      --version "$ZADIG_AGENT_VERSION" --dir cmd/zadig-agent/out
+      --version "$ZADIG_AGENT_VERSION" --dir cmd/zadig-agent/out && \
+    cd cmd/zadig-agent/out && \
+    for binary in zadig-agent-*-*-v*; do \
+      gzip -c "$binary" > ".$binary.gz" || exit 1; \
+    done
 
 ARG TARGETOS=linux
 ARG TARGETARCH

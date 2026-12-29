@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -134,17 +135,41 @@ func handleResource(root *os.Root, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := root.Open(name)
+	// Keep range offsets and the release manifest relative to the original binary.
+	w.Header().Add("Vary", "Accept-Encoding")
+	filename := name
+	if r.Header.Get("Range") == "" && acceptsGzip(r.Header) {
+		compressed := "." + name + ".gz"
+		if gz, err := root.Lstat(compressed); err == nil && gz.Mode().IsRegular() {
+			filename, info = compressed, gz
+		}
+	}
+	f, err := root.Open(filename)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	defer f.Close()
 
+	if filename != name {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	}
 	w.Header().Set("Content-Type", contentTypeFor(name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+
+func acceptsGzip(header http.Header) bool {
+	for _, value := range header.Values("Accept-Encoding") {
+		for coding := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func validFilename(name string) bool {

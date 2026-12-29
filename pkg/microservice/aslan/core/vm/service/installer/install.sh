@@ -9,10 +9,10 @@ progress() {
 server_url='__ZADIG_SERVER_URL__'
 resource_url='__ZADIG_RESOURCE_URL__'
 version='__ZADIG_AGENT_VERSION__'
-token= download_url= workspace= upgrade=false
+token= download_url= workspace=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --upgrade) upgrade=true; shift; continue ;;
+        --upgrade) shift; continue ;; # Existing agents are detected automatically.
         --server-url|--token|--download-url|--work-dir)
             [ "$#" -ge 2 ] || fail "Missing value for $1"
             case "$1" in
@@ -48,18 +48,66 @@ for url in "$server_url" "$download_url"; do
     case "$authority" in ''|*@*) fail 'URL host is missing or contains credentials' ;; esac
 done
 command -v curl >/dev/null 2>&1 || fail 'curl is required'
+caller_uid=$(id -u)
 run_as_root() {
-    if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -H "$@"; fi
+    if [ "$caller_uid" = 0 ]; then "$@"; else sudo -H "$@"; fi
 }
-if [ "$(id -u)" -ne 0 ]; then
+if [ "$caller_uid" != 0 ]; then
     command -v sudo >/dev/null 2>&1 || fail 'Run this installer as root or install sudo'
     sudo -H true
 fi
 agent=/usr/local/bin/zadig-agent
-if [ -e "$agent" ] || [ -L "$agent" ]; then
-    "$upgrade" || fail 'Agent already exists; use the recovery or upgrade command'
-    [ -f "$agent" ] && [ ! -L "$agent" ] || fail 'Refusing to replace a non-regular agent file'
+if [ -n "$workspace" ]; then
+    # The installed agent reads root's account home even when sudo preserves HOME.
+    configured=$(run_as_root sh -c 'if [ -f ~root/.zadig-agent/agent_config.yaml ]; then echo yes; fi')
+    if [ "$configured" = yes ]; then workspace=; fi
 fi
+# Legacy agents watched ~/.zadig-agent/.stop and did not hold the instance lock.
+# Inspect executable names only; the command line may contain the registration token.
+find_agent() {
+    processes=$(run_as_root ps -A -ww -o pid=,uid=,comm=) || fail 'Cannot inspect running agents'
+    matches=$(printf '%s\n' "$processes" | awk -v agent="$agent" '
+        NF == 3 && ($3 == agent || $3 == "zadig-agent") { print $1, $2 }
+    ')
+    set -- $matches
+    [ "$#" -gt 0 ] || return 0
+    [ "$#" -eq 2 ] || fail 'Multiple Zadig Agent processes found; stop them before installing'
+    if [ "$platform" = linux ]; then
+        executable=$(run_as_root readlink "/proc/$1/exe") || {
+            # The process can exit between ps and readlink.
+            [ ! -d "/proc/$1" ] && return 0
+            fail "Cannot verify executable for PID $1; retry installation"
+        }
+        [ "$executable" != "$agent (deleted)" ] || fail "Agent PID $1 still uses a deleted executable; stop it before installing"
+        [ "$executable" = "$agent" ] || fail "Agent PID $1 runs from another path; stop it before installing"
+    fi
+    echo "$1:$2"
+}
+stop_existing_agent() {
+    running=$(find_agent)
+    if [ -n "$running" ]; then
+        owner=${running#*:}
+        progress "Stopping Zadig Agent (PID ${running%:*}, UID $owner)..."
+        if [ "$owner" = "$caller_uid" ]; then
+            "$agent_stage" stop
+        elif [ "$owner" = 0 ]; then
+            run_as_root "$agent_stage" stop
+        else
+            command -v sudo >/dev/null 2>&1 || fail "Stop the agent as UID $owner before installing; sudo is unavailable"
+            sudo -H -u "#$owner" "$agent_stage" stop
+        fi
+        remaining=60
+        while [ "$remaining" -gt 0 ]; do
+            sleep 1
+            current=$(find_agent)
+            [ -n "$current" ] || break
+            [ "$current" = "$running" ] || fail 'Agent restarted during installation; stop it before retrying'
+            remaining=$((remaining - 1))
+        done
+        [ "$remaining" -gt 0 ] || fail 'Existing agent did not exit within 60 seconds; executable unchanged'
+    fi
+    run_as_root "$agent_stage" wait-for-stop
+}
 agent_file=$(mktemp)
 agent_stage=
 cleanup() {
@@ -67,25 +115,27 @@ cleanup() {
     if [ -n "$agent_stage" ]; then run_as_root rm -f "$agent_stage"; fi
 }
 trap cleanup EXIT
-protocols='=https'
-case "$download_url" in http://*) protocols='=http,https' ;; esac
 progress "Downloading Zadig Agent ($platform/$arch)..."
 download_started=$(date +%s)
-curl --proto "$protocols" --proto-redir "$protocols" -fsSL -H "X-Zadig-Agent-Token: $token" "$download_url" -o "$agent_file"
+# Never forward the agent token to a redirect target, even if curlrc enables -L.
+status=$(curl -q --compressed --proto '=http,https' -fsS --no-location -w '%{http_code}' \
+    -H "X-Zadig-Agent-Token: $token" "$download_url" -o "$agent_file")
+[ "$status" = 200 ] || fail "Agent download returned HTTP $status; use a direct download URL"
 progress "Download complete ($(($(date +%s) - download_started))s)."
-if "$upgrade" && { [ -e "$agent" ] || [ -L "$agent" ]; }; then
-    progress "Stopping the existing agent and waiting for exit (at least 6s)..."
-    run_as_root "$agent" stop
-    sleep 6
-    chmod 700 "$agent_file"
-    run_as_root "$agent_file" wait-for-stop
-    progress "Backing up the existing agent..."
-    run_as_root cp -p "$agent" "$agent.previous-$(date +%s)-$$"
-fi
-progress "Installing the executable..."
+progress "Preparing the executable..."
 run_as_root mkdir -p /usr/local/bin
 agent_stage=$(run_as_root mktemp /usr/local/bin/.zadig-agent-install-XXXXXX)
 run_as_root install -m 755 "$agent_file" "$agent_stage"
+run_as_root "$agent_stage" upgrade-probe >/dev/null
+if [ -e "$agent" ] || [ -L "$agent" ]; then
+    [ -f "$agent" ] && [ ! -L "$agent" ] || fail 'Refusing to replace a non-regular agent file'
+    stop_existing_agent
+    progress "Backing up the existing agent..."
+    run_as_root cp -p "$agent" "$agent.previous-$(date +%s)-$$"
+    current=$(find_agent)
+    [ -z "$current" ] || fail 'Agent is still running; executable unchanged'
+fi
+progress "Installing the executable..."
 run_as_root mv -f "$agent_stage" "$agent"
 agent_stage=
 set -- install --server-url "$server_url" --token "$token"
