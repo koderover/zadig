@@ -146,7 +146,7 @@ func PreLoadServiceManifests(base string, svc *commonmodels.Service, production 
 	switch svc.Source {
 	case setting.SourceFromGerrit:
 		return preLoadServiceManifestsFromGerrit(svc, production)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
 		return preLoadServiceManifestsFromGitee(svc, production)
 	default:
 		return preLoadServiceManifestsFromSource(svc, production)
@@ -204,8 +204,13 @@ func preLoadServiceManifestsFromGitee(svc *commonmodels.Service, isProductionSer
 }
 
 func preLoadServiceManifestsFromSource(svc *commonmodels.Service, isProductionService bool) error {
+	repoLink := svc.SrcPath
+	if svc.Source == setting.SourceFromGiteePrivate {
+		// SrcPath is the browser link, not a public GitHub repository.
+		repoLink = ""
+	}
 	tree, err := fsservice.DownloadFilesFromSource(
-		&fsservice.DownloadFromSourceArgs{CodehostID: svc.CodehostID, Owner: svc.RepoOwner, Namespace: svc.RepoNamespace, Repo: svc.RepoName, Path: svc.LoadPath, Branch: svc.BranchName, RepoLink: svc.SrcPath},
+		&fsservice.DownloadFromSourceArgs{CodehostID: svc.CodehostID, Owner: svc.RepoOwner, Namespace: svc.RepoNamespace, Repo: svc.RepoName, Path: svc.LoadPath, Branch: svc.BranchName, RepoLink: repoLink},
 		func(afero.Fs) (string, error) {
 			return svc.ServiceName, nil
 		})

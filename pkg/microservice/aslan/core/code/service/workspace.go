@@ -29,6 +29,8 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/command"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/fs"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/git"
+	giteeservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitee"
+	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
 	"github.com/koderover/zadig/v2/pkg/util"
@@ -135,20 +137,50 @@ type FileInfo struct {
 	IsDir bool `json:"is_dir"`
 }
 
+func listUltimateDir(detail *systemconfig.CodeHost, namespace, name, branch, dir string) ([]*FileInfo, error) {
+	api, err := giteeservice.NewUltimate(detail)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := api.GetTree(namespace, name, dir, branch)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]*FileInfo, 0, len(nodes))
+	for _, node := range nodes {
+		file := &FileInfo{Parent: dir, Name: node.Name, IsDir: node.IsDir}
+		if node.IsDir {
+			file.Mode = os.ModeDir
+		}
+		files = append(files, file)
+	}
+	return files, nil
+}
+
 func GetGitRepoInfo(codehostID int, repoOwner, repoNamespace, repoName, branchName, remoteName, dir string, log *zap.SugaredLogger) ([]*FileInfo, error) {
 	fis := make([]*FileInfo, 0)
 	if dir == "" {
 		dir = "/"
 	}
 
-	base := path.Join(config.S3StoragePath(), strings.Replace(repoName, "/", "-", -1))
-	if err := os.RemoveAll(base); err != nil {
-		log.Warnf("dir remove err:%s", err)
-	}
 	detail, err := systemconfig.New().GetCodeHost(codehostID)
 	if err != nil {
 		log.Errorf("GetGitRepoInfo GetCodehostDetail err:%s", err)
 		return fis, e.ErrListRepoDir.AddDesc(err.Error())
+	}
+	if detail.Type == setting.SourceFromGiteePrivate {
+		if repoNamespace == "" {
+			repoNamespace = repoOwner
+		}
+		files, err := listUltimateDir(detail, repoNamespace, repoName, branchName, dir)
+		if err != nil {
+			return fis, e.ErrListRepoDir.AddDesc(err.Error())
+		}
+		return files, nil
+	}
+	base := path.Join(config.S3StoragePath(), strings.ReplaceAll(repoName, "/", "-"))
+	if err := os.RemoveAll(base); err != nil {
+		log.Warnf("dir remove err:%s", err)
 	}
 	err = command.RunGitCmds(detail, repoOwner, repoNamespace, repoName, branchName, remoteName)
 	if err != nil {

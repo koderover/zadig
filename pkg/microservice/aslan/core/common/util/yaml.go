@@ -7,6 +7,7 @@ import (
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/git"
+	giteeservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitee"
 	githubservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/github"
 	gitlabservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitlab"
 	"github.com/koderover/zadig/v2/pkg/setting"
@@ -22,6 +23,8 @@ type YAMLLoader interface {
 
 func GetYAMLLoader(ch *systemconfig.CodeHost) (YAMLLoader, error) {
 	switch ch.Type {
+	case setting.SourceFromGiteePrivate:
+		return giteeservice.NewUltimate(ch)
 	case setting.SourceFromGithub:
 		return githubservice.NewClient(ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy), nil
 	case setting.SourceFromGitlab:

@@ -83,11 +83,11 @@ func PreloadYamlTemplateFromCodeHost(codehostID int, repoOwner, repoName, repoUU
 	}
 
 	switch ch.Type {
-	case setting.SourceFromGithub, setting.SourceFromGitlab:
+	case setting.SourceFromGithub, setting.SourceFromGitlab, setting.SourceFromGiteePrivate:
 		templates, err = preloadYamlTemplatesFromTreeGetter(ch, repoOwner, repoName, branchName, loadPaths, logger)
 	case setting.SourceFromGerrit:
 		templates, err = preloadYamlTemplatesFromGerrit(ch, repoOwner, repoName, branchName, remoteName, loadPaths, logger)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
 		templates, err = preloadYamlTemplatesFromGitee(ch, repoOwner, repoName, branchName, remoteName, loadPaths, logger)
 	default:
 		logger.Errorf("unsupported code source: %s", ch.Type)
@@ -360,14 +360,14 @@ func LoadYamlTemplateFromCodeHost(username string, codehostID int, repoOwner, na
 	}
 
 	switch ch.Type {
-	case setting.SourceFromGithub, setting.SourceFromGitlab:
+	case setting.SourceFromGithub, setting.SourceFromGitlab, setting.SourceFromGiteePrivate:
+		if ch.Type == setting.SourceFromGiteePrivate && namespace == "" {
+			namespace = repoOwner
+		}
 		return loadYamlTemplateFromTreeGetter(ch, repoOwner, namespace, repoName, branchName, remoteName, args, isSync, logger)
 	case setting.SourceFromGerrit:
 		return loadYamlTemplateFromGerrit(ch, repoOwner, namespace, repoName, branchName, remoteName, args, isSync, logger)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
-		if ch.Type == setting.SourceFromGiteePrivate && namespace != "" {
-			repoOwner = namespace
-		}
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
 		return loadYamlTemplateFromGitee(ch, repoOwner, namespace, repoName, branchName, remoteName, args, isSync, logger)
 	default:
 		logger.Errorf("unsupported code source: %s", ch.Type)

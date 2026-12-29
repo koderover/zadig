@@ -18,9 +18,7 @@ package fs
 
 import (
 	"fmt"
-	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/command"
 	"io/fs"
-	"os/exec"
 	"path"
 	"strings"
 
@@ -28,6 +26,7 @@ import (
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/git"
+	giteeservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitee"
 	githubservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/github"
 	gitlabservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitlab"
 	"github.com/koderover/zadig/v2/pkg/setting"
@@ -53,26 +52,7 @@ func (args *DownloadFromSourceArgs) GetNamespace() string {
 }
 
 func DownloadFileFromSource(args *DownloadFromSourceArgs) ([]byte, error) {
-	var getter TreeGetter
-	var err error
-	if args.RepoLink != "" {
-		getter, err = GetPublicTreeGetter(args.RepoLink)
-	} else {
-		ch, e := systemconfig.New().GetCodeHost(args.CodehostID)
-		if e != nil {
-			return nil, e
-		}
-		if ch.Type == setting.SourceFromGiteePrivate {
-			ns := args.GetNamespace()
-			if err := command.RunGitCmds(ch, args.Owner, ns, args.Repo, args.Branch, "origin"); err != nil {
-				return nil, err
-			}
-			dir := path.Join(config.S3StoragePath(), command.CheckoutDir(ch.Type, ch.ID, ns, args.Repo, args.Branch))
-			// Read tracked content only, without following symlinks or exposing .git/config.
-			return exec.Command("git", "-C", dir, "show", "HEAD:"+strings.TrimLeft(args.Path, "/")).Output()
-		}
-		getter, err = hostTreeGetter(ch)
-	}
+	getter, err := treeGetter(args.RepoLink, args.CodehostID)
 	if err != nil {
 		log.Errorf("Failed to get tree getter, err: %s", err)
 		return nil, err
@@ -108,7 +88,11 @@ func DownloadFilesFromSource(args *DownloadFromSourceArgs, rootNameGetter func(a
 		if err != nil {
 			return nil, err
 		}
-		if len(f) == 1 {
+		if _, ultimate := getter.(*giteeservice.Ultimate); ultimate && path.Clean(strings.Trim(args.Path, "/")) == "." {
+			if err := wrapRootChart(chartTree, rootName, f); err != nil {
+				return nil, err
+			}
+		} else if len(f) == 1 {
 			if err = chartTree.Rename(f[0].Name(), rootName); err != nil {
 				log.Errorf("Failed to rename dir name from %s to %s, err: %s", f[0].Name(), rootName, err)
 				return nil, err
@@ -149,6 +133,8 @@ func GetTreeGetter(codeHostID int) (TreeGetter, error) {
 }
 func hostTreeGetter(ch *systemconfig.CodeHost) (TreeGetter, error) {
 	switch ch.Type {
+	case setting.SourceFromGiteePrivate:
+		return giteeservice.NewUltimate(ch)
 	case setting.SourceFromGithub:
 		return githubservice.NewClient(ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy), nil
 	case setting.SourceFromGitlab:
@@ -157,4 +143,21 @@ func hostTreeGetter(ch *systemconfig.CodeHost) (TreeGetter, error) {
 		log.Errorf("GetTreeGetter invalid source: %s", ch.Type)
 		return nil, fmt.Errorf("invalid source: %s", ch.Type)
 	}
+}
+
+// A chart at the repository root has no enclosing directory to rename.
+func wrapRootChart(tree afero.Fs, name string, entries []fs.DirEntry) error {
+	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "/\\") {
+		return fmt.Errorf("invalid chart name %q", name)
+	}
+	tmp, err := afero.TempDir(tree, ".", "chart-")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := tree.Rename(entry.Name(), path.Join(tmp, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return tree.Rename(tmp, name)
 }

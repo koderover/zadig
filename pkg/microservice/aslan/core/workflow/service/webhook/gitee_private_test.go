@@ -6,9 +6,11 @@ import (
 	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
 	"github.com/koderover/zadig/v2/pkg/tool/gitee"
+	"github.com/koderover/zadig/v2/pkg/tool/log"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -141,4 +143,44 @@ func TestGiteePrivateConcurrentDelivery(t *testing.T) {
 	release()
 	_, ok, _ = claimDelivery(s, "b", "again")
 	require.False(t, ok)
+}
+
+func TestGiteePrivateYAMLSync(t *testing.T) {
+	log.Init(&log.Config{Level: "error"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/branches/main"):
+			fmt.Fprint(w, `{"commit":{"id":"snapshot"}}`)
+		case r.URL.Query().Get("ref") != "snapshot":
+			t.Error("expected sync to use the commit SHA")
+			http.Error(w, "incorrect ref", 400)
+		case strings.HasSuffix(r.URL.Path, "/file_tree") && r.URL.Query().Get("path") == "yaml":
+			fmt.Fprint(w, `[{"name":"service.yaml","path":"yaml/service.yaml","type":"blob"}]`)
+		case strings.HasSuffix(r.URL.Path, "/files/yaml/service.yaml/raw"):
+			fmt.Fprint(w, "kind: Service")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	host := &systemconfig.CodeHost{Type: setting.SourceFromGiteePrivate, Address: srv.URL, PrivateAccessToken: "test"}
+	tmpl := &commonmodels.YamlTemplate{RepoName: "test1", Path: "yaml", LoadFromDir: true, Commit: &commonmodels.Commit{SHA: "snapshot"}}
+	content, err := giteeTemplateContent(host, tmpl, "org/team")
+	require.NoError(t, err)
+	require.Equal(t, "kind: Service", content)
+	svc := &commonmodels.Service{RepoOwner: "org/team", RepoName: "test1", LoadPath: "yaml/service.yaml", Yaml: content, BranchName: "main"}
+	require.NoError(t, syncUltimateYAMLService(host, svc, zap.NewNop().Sugar()))
+	require.Nil(t, svc.Commit, "unchanged YAML should not create a revision")
+}
+
+func TestGiteePrivateChartChanges(t *testing.T) {
+	push := &gitee.PushEvent{Commits: []gitee.PushEventCommit{
+		{Modified: []string{"charts/app2/values.yaml"}},
+		{Added: []string{"charts/web/Chart.yaml"}, Removed: []string{"charts/db/templates/svc.yaml"}},
+	}}
+	require.False(t, ultimateChartChanged(push, "charts/app"))
+	for _, dir := range []string{"/", "charts/app2", "/charts/web/", "charts/db"} {
+		require.True(t, ultimateChartChanged(push, dir), dir)
+	}
+	require.True(t, ultimateChartChanged(&gitee.PushEvent{}, "charts/app"))
 }

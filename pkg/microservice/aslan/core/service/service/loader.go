@@ -60,11 +60,11 @@ func PreloadServiceFromCodeHost(codehostID int, repoOwner, repoName, repoUUID, b
 		return nil, e.ErrPreloadServiceTemplate.AddDesc(err.Error())
 	}
 	switch ch.Type {
-	case setting.SourceFromGithub, setting.SourceFromGitlab:
+	case setting.SourceFromGithub, setting.SourceFromGitlab, setting.SourceFromGiteePrivate:
 		ret, err = preloadService(ch, repoOwner, repoName, branchName, paths, log)
 	case setting.SourceFromGerrit:
 		ret, err = preloadGerritService(ch, repoName, branchName, remoteName, paths, log)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
 		ret, err = preloadGiteeService(ch, repoOwner, repoName, branchName, remoteName, paths, log)
 	default:
 		return nil, e.ErrPreloadServiceTemplate.AddDesc("Not supported code source")
@@ -97,14 +97,14 @@ func LoadServiceFromCodeHost(username string, codehostID int, repoOwner, namespa
 	}
 
 	switch ch.Type {
-	case setting.SourceFromGithub, setting.SourceFromGitlab:
+	case setting.SourceFromGithub, setting.SourceFromGitlab, setting.SourceFromGiteePrivate:
+		if ch.Type == setting.SourceFromGiteePrivate && namespace == "" {
+			namespace = repoOwner
+		}
 		return loadService(username, ch, repoOwner, namespace, repoName, branchName, args, force, production, log)
 	case setting.SourceFromGerrit:
 		return loadGerritService(username, ch, repoOwner, repoName, branchName, remoteName, args, force, production, log)
-	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
-		if ch.Type == setting.SourceFromGiteePrivate && namespace != "" {
-			repoOwner = namespace
-		}
+	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
 		return loadGiteeService(username, ch, repoOwner, repoName, branchName, remoteName, args, force, production, log)
 	default:
 		return e.ErrLoadServiceTemplate.AddDesc("unsupported code source")

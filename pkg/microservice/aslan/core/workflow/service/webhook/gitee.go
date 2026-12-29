@@ -252,6 +252,21 @@ func updateServiceTemplateByGiteeEvent(push *gitee.PushEvent, hostID int, log *z
 				continue
 			}
 
+			if hostID > 0 && service.Type == setting.HelmDeployType {
+				if ultimateChartChanged(push, service.LoadPath) {
+					service.CreateBy = "system"
+					if err := reloadServiceTmplFromGitee(service, log); err != nil {
+						errs = multierror.Append(errs, err)
+					}
+				}
+				continue
+			}
+			if hostID > 0 && service.Type == setting.K8SDeployType {
+				if err := syncUltimateYAMLService(detail, service, log); err != nil {
+					errs = multierror.Append(errs, err)
+				}
+				continue
+			}
 			if hostID == 0 && (time.Now().Unix()-detail.UpdatedAt) >= 86000 {
 				token, err := gitee.RefreshAccessToken(detail.Address, detail.RefreshToken)
 				if err == nil {
@@ -340,6 +355,36 @@ func updateServiceTemplateByGiteeEvent(push *gitee.PushEvent, hostID int, log *z
 	return errs.ErrorOrNil()
 }
 
+func syncUltimateYAMLService(ch *systemconfig.CodeHost, svc *commonmodels.Service, log *zap.SugaredLogger) error {
+	api, err := giteesvc.NewUltimate(ch)
+	if err != nil {
+		return err
+	}
+	ns := svc.GetRepoNamespace()
+	commit, err := api.GetLatestRepositoryCommit(ns, svc.RepoName, svc.LoadPath, svc.BranchName)
+	if err != nil {
+		return err
+	}
+	if svc.Commit != nil && svc.Commit.SHA == commit.SHA {
+		return nil
+	}
+	docs, err := api.GetYAMLContents(ns, svc.RepoName, svc.LoadPath, commit.SHA, svc.LoadFromDir, true)
+	if err != nil {
+		return err
+	}
+	if len(docs) == 0 {
+		return fmt.Errorf("no YAML found at %s", svc.LoadPath)
+	}
+	content := util.CombineManifests(docs)
+	if content == svc.Yaml {
+		return nil
+	}
+	svc.CreateBy = "system"
+	svc.Yaml = content
+	svc.Commit = &commonmodels.Commit{SHA: commit.SHA, Message: commit.Message}
+	return saveGiteeYAMLService(svc, log)
+}
+
 func updateYamlTemplateByGiteePush(pushEvent *gitee.PushEvent, hostID int, log *zap.SugaredLogger) error {
 	changeFiles := make([]string, 0)
 	for _, commit := range pushEvent.Commits {
@@ -425,44 +470,9 @@ func SyncYamlTemplateFromGitee(tmpl *commonmodels.YamlTemplate, log *zap.Sugared
 		return nil
 	}
 
-	if err := command.RunGitCmds(ch, tmpl.RepoOwner, namespace, tmpl.RepoName, tmpl.BranchName, "origin"); err != nil {
+	content, err := giteeTemplateContent(ch, tmpl, namespace)
+	if err != nil {
 		return err
-	}
-
-	base, err := GetWorkspaceBasePath(command.CheckoutDir(ch.Type, ch.ID, namespace, tmpl.RepoName, tmpl.BranchName))
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
-	fullPath := path.Join(base, tmpl.Path)
-	content := ""
-	if tmpl.LoadFromDir {
-		fileInfos, err := ioutil.ReadDir(fullPath)
-		if err != nil {
-			return err
-		}
-
-		files := make([]string, 0)
-		for _, fileInfo := range fileInfos {
-			if fileInfo.IsDir() || !commonutil.IsYaml(fileInfo.Name()) {
-				continue
-			}
-			file, err := os.ReadFile(path.Join(fullPath, fileInfo.Name()))
-			if err != nil {
-				return err
-			}
-			files = append(files, string(file))
-		}
-		if len(files) == 0 {
-			return fmt.Errorf("no yaml file is found under directory %s", tmpl.Path)
-		}
-		content = util.CombineManifests(files)
-	} else {
-		file, err := os.ReadFile(fullPath)
-		if err != nil {
-			return err
-		}
-		content = string(file)
 	}
 
 	if err := templateservice.UpdateYamlTemplate(tmpl.ID.Hex(), &template.YamlTemplate{
@@ -484,6 +494,64 @@ func SyncYamlTemplateFromGitee(tmpl *commonmodels.YamlTemplate, log *zap.Sugared
 
 	log.Infof("End of sync yaml template %s from gitee path %s", tmpl.Name, tmpl.Path)
 	return nil
+}
+
+func giteeTemplateContent(ch *systemconfig.CodeHost, tmpl *commonmodels.YamlTemplate, namespace string) (string, error) {
+	if ch.Type == setting.SourceFromGiteePrivate {
+		api, err := giteesvc.NewUltimate(ch)
+		if err != nil {
+			return "", err
+		}
+		docs, err := api.GetYAMLContents(namespace, tmpl.RepoName, tmpl.Path, tmpl.Commit.SHA, tmpl.LoadFromDir, false)
+		if err != nil {
+			return "", err
+		}
+		if len(docs) == 0 {
+			return "", fmt.Errorf("no YAML found at %s", tmpl.Path)
+		}
+		return util.CombineManifests(docs), nil
+	}
+	if err := command.RunGitCmds(ch, tmpl.RepoOwner, namespace, tmpl.RepoName, tmpl.BranchName, "origin"); err != nil {
+		return "", err
+	}
+
+	base, err := GetWorkspaceBasePath(command.CheckoutDir(ch.Type, ch.ID, namespace, tmpl.RepoName, tmpl.BranchName))
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+
+	fullPath := path.Join(base, tmpl.Path)
+	content := ""
+	if tmpl.LoadFromDir {
+		fileInfos, err := ioutil.ReadDir(fullPath)
+		if err != nil {
+			return "", err
+		}
+
+		files := make([]string, 0)
+		for _, fileInfo := range fileInfos {
+			if fileInfo.IsDir() || !commonutil.IsYaml(fileInfo.Name()) {
+				continue
+			}
+			file, err := os.ReadFile(path.Join(fullPath, fileInfo.Name()))
+			if err != nil {
+				return "", err
+			}
+			files = append(files, string(file))
+		}
+		if len(files) == 0 {
+			return "", fmt.Errorf("no yaml file is found under directory %s", tmpl.Path)
+		}
+		content = util.CombineManifests(files)
+	} else {
+		file, err := os.ReadFile(fullPath)
+		if err != nil {
+			return "", err
+		}
+		content = string(file)
+	}
+
+	return content, nil
 }
 
 func GetWorkspaceBasePath(repoName string) (string, error) {
@@ -510,17 +578,7 @@ func SyncServiceTemplateFromGitee(service *commonmodels.Service, log *zap.Sugare
 	}
 
 	if service.Type == setting.K8SDeployType {
-		if err := ensureServiceTmpl(setting.WebhookTaskCreator, service, log); err != nil {
-			log.Errorf("SyncServiceTemplateFromGitee ensureServiceTmpl error: %s", err)
-			return e.ErrValidateTemplate.AddDesc(err.Error())
-		}
-
-		if err := repository.Create(service, service.Production); err != nil {
-			log.Errorf("SyncServiceTemplateFromGitee Failed to sync service %s from gitee path %s error: %s", service.ServiceName, service.SrcPath, err)
-			return e.ErrCreateTemplate.AddDesc(err.Error())
-		}
-
-		return environmentservice.AutoDeployYamlServiceToEnvs(service.CreateBy, "", service, service.Production, log)
+		return saveGiteeYAMLService(service, log)
 	}
 	// remove old repo dir
 	oldRepoDir := filepath.Join(microserviceConfig.S3StoragePath(), command.CheckoutDir(service.Source, service.CodehostID, service.GetRepoNamespace(), service.RepoName, service.BranchName))
@@ -540,6 +598,20 @@ func SyncServiceTemplateFromGitee(service *commonmodels.Service, log *zap.Sugare
 	}
 	log.Infof("End of sync service template %s from gitee path %s", service.ServiceName, service.SrcPath)
 	return nil
+}
+
+func saveGiteeYAMLService(service *commonmodels.Service, log *zap.SugaredLogger) error {
+	if err := ensureServiceTmpl(setting.WebhookTaskCreator, service, log); err != nil {
+		log.Errorf("SyncServiceTemplateFromGitee ensureServiceTmpl error: %s", err)
+		return e.ErrValidateTemplate.AddDesc(err.Error())
+	}
+
+	if err := repository.Create(service, service.Production); err != nil {
+		log.Errorf("SyncServiceTemplateFromGitee Failed to sync service %s from gitee path %s error: %s", service.ServiceName, service.SrcPath, err)
+		return e.ErrCreateTemplate.AddDesc(err.Error())
+	}
+
+	return environmentservice.AutoDeployYamlServiceToEnvs(service.CreateBy, "", service, service.Production, log)
 }
 
 func syncGiteeLatestCommit(service *commonmodels.Service) (*systemconfig.CodeHost, error) {
@@ -569,8 +641,21 @@ func syncGiteeLatestCommit(service *commonmodels.Service) (*systemconfig.CodeHos
 	return detail, nil
 }
 
+func ultimateChartChanged(push *gitee.PushEvent, dir string) bool {
+	for _, commit := range push.Commits {
+		for _, files := range [][]string{commit.Added, commit.Modified, commit.Removed} {
+			for _, file := range files {
+				if subElem(dir, file) {
+					return true
+				}
+			}
+		}
+	}
+	return len(push.Commits) == 0
+}
+
 func reloadServiceTmplFromGitee(svc *commonmodels.Service, log *zap.SugaredLogger) error {
-	_, err := service.CreateOrUpdateHelmServiceFromRepo(svc.ProductName, &service.HelmServiceCreationArgs{
+	resp, err := service.CreateOrUpdateHelmServiceFromRepo(svc.ProductName, &service.HelmServiceCreationArgs{
 		HelmLoadSource: service.HelmLoadSource{
 			Source: service.LoadSource(svc.Source),
 		},
@@ -578,11 +663,16 @@ func reloadServiceTmplFromGitee(svc *commonmodels.Service, log *zap.SugaredLogge
 		CreateFrom: &service.CreateFromRepo{
 			CodehostID: svc.CodehostID,
 			Owner:      svc.RepoOwner,
+			Namespace:  svc.GetRepoNamespace(),
 			Repo:       svc.RepoName,
 			Branch:     svc.BranchName,
 			Paths:      []string{svc.LoadPath},
 		},
 		Production: svc.Production,
+		AutoSync:   svc.AutoSync,
 	}, true, log)
+	if err == nil && resp != nil && len(resp.FailedServices) > 0 {
+		return fmt.Errorf("reload Gitee chart: %s", resp.FailedServices[0].Error)
+	}
 	return err
 }
