@@ -78,24 +78,33 @@ find_agent() {
             [ ! -d "/proc/$1" ] && return 0
             fail "Cannot verify executable for PID $1; retry installation"
         }
-        [ "$executable" != "$agent (deleted)" ] || fail "Agent PID $1 still uses a deleted executable; stop it before installing"
-        [ "$executable" = "$agent" ] || fail "Agent PID $1 runs from another path; stop it before installing"
+        # A running Linux process keeps its executable open after unlink.
+        case "$executable" in
+            "$agent"|"$agent (deleted)") ;;
+            *) fail "Agent PID $1 runs from another path; stop it before installing" ;;
+        esac
     fi
     echo "$1:$2"
 }
+as_owner() {
+    uid=$1
+    shift
+    if [ "$uid" = "$caller_uid" ]; then
+        "$@"
+    elif [ "$uid" = 0 ]; then
+        run_as_root "$@"
+    else
+        command -v sudo >/dev/null 2>&1 || fail "Stop the agent as UID $uid before installing; sudo is unavailable"
+        sudo -H -u "#$uid" "$@"
+    fi
+}
 stop_existing_agent() {
-    running=$(find_agent)
+    running=$1
+    tool=$2
     if [ -n "$running" ]; then
         owner=${running#*:}
         progress "Stopping Zadig Agent (PID ${running%:*}, UID $owner)..."
-        if [ "$owner" = "$caller_uid" ]; then
-            "$agent_stage" stop
-        elif [ "$owner" = 0 ]; then
-            run_as_root "$agent_stage" stop
-        else
-            command -v sudo >/dev/null 2>&1 || fail "Stop the agent as UID $owner before installing; sudo is unavailable"
-            sudo -H -u "#$owner" "$agent_stage" stop
-        fi
+        as_owner "$owner" "$tool" stop
         remaining=60
         while [ "$remaining" -gt 0 ]; do
             sleep 1
@@ -106,13 +115,103 @@ stop_existing_agent() {
         done
         [ "$remaining" -gt 0 ] || fail 'Existing agent did not exit within 60 seconds; executable unchanged'
     fi
-    run_as_root "$agent_stage" wait-for-stop
+    run_as_root "$tool" wait-for-stop
 }
+# A fresh running status is written by the new agent after a successful heartbeat.
+wait_for_heartbeat() {
+    progress "Waiting for the new agent to connect to Zadig..."
+    run_as_root touch "$backup/started"
+    remaining=60
+    while [ "$remaining" -gt 0 ]; do
+        sleep 1
+        if run_as_root test -e "$config_dir/.disconnected"; then
+            disconnected=yes
+            was_connected=no
+            fail 'Agent disconnected while waiting for a heartbeat'
+        fi
+        if run_as_root sh -c '
+            test "$1/agent_config.yaml" -nt "$2/started" &&
+            grep -q "^status: running$" "$1/agent_config.yaml"
+        ' sh "$config_dir" "$backup"; then
+            current=$(find_agent)
+            case "$current" in *:0) return 0 ;; esac
+        fi
+        remaining=$((remaining - 1))
+    done
+    fail 'New agent did not confirm a heartbeat within 60 seconds'
+}
+
+restore_agent() {
+    progress "Restoring the previous agent..."
+    if [ "$replaced" = yes ]; then
+        if run_as_root test -f "$config_dir/service.json"; then
+            if run_as_root test -f "$backup/service.json"; then
+                run_as_root "$agent" service stop
+            else
+                run_as_root "$agent" service uninstall
+            fi
+        fi
+        current=$(find_agent)
+        stop_existing_agent "$current" "$agent"
+        run_as_root mv -f "$backup/previous" "$agent"
+        for name in agent_config.yaml service.json; do
+            if run_as_root test -f "$backup/$name"; then
+                run_as_root mv -f "$backup/$name" "$config_dir/$name"
+            else
+                run_as_root rm -f "$config_dir/$name"
+            fi
+        done
+    else
+        current=$(find_agent)
+        [ -z "$current" ] || fail 'Agent is still running; inspect its status before retrying'
+    fi
+    run_as_root rm -f "$config_dir/.stop"
+    if [ "$disconnected" = yes ]; then
+        run_as_root touch "$config_dir/.disconnected"
+    else
+        run_as_root rm -f "$config_dir/.disconnected"
+    fi
+    if [ -n "$previous" ] && [ "$was_connected" = yes ]; then
+        old_uid=${previous#*:}
+        if [ "$old_uid" != 0 ]; then
+            as_owner "$old_uid" sh -c 'rm -f "$HOME/.zadig-agent/.disconnected" "$HOME/.zadig-agent/.stop"'
+        fi
+        if [ "$old_uid" = 0 ] && run_as_root grep -Eq '"backend"[[:space:]]*:[[:space:]]*"(systemd|launchd)"' "$config_dir/service.json" 2>/dev/null; then
+            run_as_root "$agent" service start
+        else
+            as_owner "$old_uid" sh -c 'nohup "$1" start </dev/null >/dev/null 2>&1 &' sh "$agent"
+        fi
+        remaining=10
+        while [ "$remaining" -gt 0 ]; do
+            sleep 1
+            current=$(find_agent)
+            case "$current" in *:"$old_uid") break ;; esac
+            remaining=$((remaining - 1))
+        done
+        [ "$remaining" -gt 0 ] || fail 'Previous executable restored but restart could not be confirmed'
+    fi
+    progress "Previous executable restored."
+}
+
 agent_file=$(mktemp)
 agent_stage=
+backup=
+rollback=no
+replaced=no
 cleanup() {
-    rm -f "$agent_file"
-    if [ -n "$agent_stage" ]; then run_as_root rm -f "$agent_stage"; fi
+    result=$?
+    trap - EXIT
+    rm -f "$agent_file" || echo "Cannot remove $agent_file" >&2
+    if [ -n "$agent_stage" ]; then run_as_root rm -f "$agent_stage" || echo "Cannot remove $agent_stage" >&2; fi
+    if [ "$rollback" = yes ]; then
+        echo "Installation failed. Recovery files: $backup" >&2
+        restore_agent
+    fi
+    if [ -n "$backup" ]; then
+        run_as_root rm -f "$backup/previous" "$backup/agent_config.yaml" "$backup/service.json" "$backup/started" &&
+        run_as_root rmdir "$backup" || echo "Could not remove backup directory: $backup" >&2
+    fi
+    exit "$result"
 }
 trap cleanup EXIT
 progress "Downloading Zadig Agent ($platform/$arch)..."
@@ -120,7 +219,7 @@ download_started=$(date +%s)
 meter=--silent
 if [ -t 2 ]; then meter=--progress-bar; fi
 # Never forward the agent token to a redirect target, even if curlrc enables -L.
-status=$(curl -q --compressed --proto '=http,https' -fS "$meter" --no-location -w '%{http_code}' \
+status=$(curl -q --compressed --proto '=http,https' -fS "$meter" -w '%{http_code}' \
     -H "X-Zadig-Agent-Token: $token" "$download_url" -o "$agent_file")
 [ "$status" = 200 ] || fail "Agent download returned HTTP $status; use a direct download URL"
 progress "Download complete ($(($(date +%s) - download_started))s)."
@@ -129,19 +228,50 @@ run_as_root mkdir -p /usr/local/bin
 agent_stage=$(run_as_root mktemp /usr/local/bin/.zadig-agent-install-XXXXXX)
 run_as_root install -m 755 "$agent_file" "$agent_stage"
 run_as_root "$agent_stage" upgrade-probe >/dev/null
-if [ -e "$agent" ] || [ -L "$agent" ]; then
-    [ -f "$agent" ] && [ ! -L "$agent" ] || fail 'Refusing to replace a non-regular agent file'
-    stop_existing_agent
-    progress "Backing up the existing agent..."
-    run_as_root cp -p "$agent" "$agent.previous-$(date +%s)-$$"
-    current=$(find_agent)
-    [ -z "$current" ] || fail 'Agent is still running; executable unchanged'
+if [ -L "$agent" ] || { [ -e "$agent" ] && [ ! -f "$agent" ]; }; then
+    fail 'Refusing to replace a non-regular agent file'
 fi
+previous=$(find_agent)
+if [ -f "$agent" ]; then
+    progress "Backing up the existing agent..."
+    config_dir=$(run_as_root sh -c 'echo ~root/.zadig-agent')
+    backup=$(run_as_root mktemp -d /usr/local/bin/.zadig-agent-backup-XXXXXX)
+    run_as_root cp -p "$agent" "$backup/previous"
+    disconnected=no
+    if run_as_root test -e "$config_dir/.disconnected"; then disconnected=yes; fi
+    was_connected=yes
+    if [ "${previous#*:}" = 0 ]; then
+        if [ "$disconnected" = yes ]; then was_connected=no; fi
+    elif [ -n "$previous" ] && as_owner "${previous#*:}" sh -c 'test -e "$HOME/.zadig-agent/.disconnected"'; then
+        was_connected=no
+    fi
+    rollback=yes
+fi
+stop_existing_agent "$previous" "$agent_stage"
+if [ -n "$backup" ]; then
+    # Snapshot configuration only after the old heartbeat writer has exited.
+    for name in agent_config.yaml service.json; do
+        if run_as_root test -f "$config_dir/$name"; then
+            run_as_root cp -p "$config_dir/$name" "$backup/$name"
+        fi
+    done
+fi
+current=$(find_agent)
+[ -z "$current" ] || fail 'Agent is still running; executable unchanged'
 progress "Installing the executable..."
 run_as_root mv -f "$agent_stage" "$agent"
 agent_stage=
+replaced=yes
 set -- install --server-url "$server_url" --token "$token"
 if [ -n "$workspace" ]; then set -- "$@" --work-dir "$workspace"; fi
+if [ -n "$backup" ] && run_as_root grep -Eq '"auto_start"[[:space:]]*:[[:space:]]*false' "$backup/service.json" 2>/dev/null; then
+    set -- "$@" --auto-start=false
+fi
 progress "Running agent setup..."
 run_as_root "$agent" "$@"
+if [ -n "$backup" ]; then
+    wait_for_heartbeat
+    rollback=no
+    progress "Heartbeat confirmed. Removing installation backup..."
+fi
 progress "Installer finished in $(($(date +%s) - started))s."

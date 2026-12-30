@@ -82,6 +82,75 @@ if (Test-Path -LiteralPath $agent) {
   $existing = Get-Item -Force -LiteralPath $agent
   if ($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Refusing to replace a directory or linked agent executable' }
 }
+function Stop-ExistingAgent($tool, $service, $existingProcess) {
+  Show-InstallStage 'Stopping the existing agent and waiting for exit...'
+  & $tool stop
+  if ($LASTEXITCODE -ne 0) { throw 'Could not stop the existing agent' }
+  if ($service) {
+    $service.Refresh()
+    if ($service.Status -ne 'Stopped') {
+      if ($service.Status -ne 'StopPending') { Stop-Service -Name zadig-agent }
+      $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+    }
+  }
+  $deadline = [DateTime]::UtcNow.AddSeconds(60)
+  while ($true) {
+    $running = Get-RunningAgent
+    if (-not $running) { break }
+    if ($running.ProcessId -ne $existingProcess.ProcessId -or $running.CreationDate -ne $existingProcess.CreationDate) { throw 'Agent restarted during installation; stop it before retrying' }
+    if ([DateTime]::UtcNow -ge $deadline) { throw 'Existing agent did not exit within 60 seconds; executable unchanged' }
+    Start-Sleep -Seconds 1
+  }
+  & $tool wait-for-stop
+  if ($LASTEXITCODE -ne 0) { throw 'Existing agent has not stopped' }
+}
+function Wait-AgentHeartbeat {
+  Show-InstallStage 'Waiting for the new agent to connect to Zadig...'
+  $since = [DateTime]::UtcNow
+  while ([DateTime]::UtcNow -lt $since.AddSeconds(60)) {
+    Start-Sleep -Seconds 1
+    if (Test-Path -LiteralPath $disconnect) { throw 'Agent disconnected while waiting for a heartbeat' }
+    $file = Get-Item -LiteralPath $agentConfig -ErrorAction SilentlyContinue
+    if ($file -and $file.LastWriteTimeUtc -gt $since -and
+        (Select-String -LiteralPath $agentConfig -Pattern '^status: running\s*$' -Quiet -ErrorAction SilentlyContinue) -and
+        (Get-RunningAgent).ExecutablePath -eq $agent) { return }
+  }
+  throw 'New agent did not confirm a heartbeat within 60 seconds'
+}
+function Restore-Agent {
+  Show-InstallStage 'Restoring the previous agent...'
+  $current = Get-RunningAgent
+  if ($replaced) {
+    if ($current -and $current.ExecutablePath -ne $agent) { throw 'Another agent is running' }
+    $currentService = Get-Service -Name zadig-agent -ErrorAction SilentlyContinue
+    Stop-ExistingAgent $agent $currentService $current
+    if ($currentService -and -not $service) {
+      & $agent service uninstall
+      if ($LASTEXITCODE -ne 0) { throw 'Could not remove the new service' }
+    }
+    foreach ($path in @($agentConfig, $settings)) {
+      if ($saved.ContainsKey($path)) { [IO.File]::WriteAllBytes($path, $saved[$path]) }
+      else { [IO.File]::Delete($path) }
+    }
+    [IO.File]::Replace($backup, $agent, [NullString]::Value)
+  } elseif ($current) {
+    throw 'Agent is still running; inspect its status before retrying'
+  }
+  [IO.File]::Delete((Join-Path $agentHome '.zadig-agent\.stop'))
+  if ($wasDisconnected) { [IO.File]::WriteAllText($disconnect, '') }
+  else { [IO.File]::Delete($disconnect) }
+  if ($existingProcess -and -not $wasDisconnected) {
+    if ($service) { Start-Service -Name zadig-agent }
+    else { Start-Process -FilePath $agent -ArgumentList 'start' -WorkingDirectory $agentHome }
+  }
+  Show-InstallStage 'Previous executable restored.'
+}
+$agentConfig = Join-Path $agentHome '.zadig-agent\agent_config.yaml'
+$disconnect = Join-Path $agentHome '.zadig-agent\.disconnected'
+$backup = $null
+$rollback = $false
+$replaced = $false
+$waitingForHeartbeat = $false
 $previousProfile = $env:USERPROFILE
 Push-Location -LiteralPath $agentHome
 try {
@@ -123,36 +192,28 @@ try {
   Show-InstallStage ('Download complete ({0:F1}s).' -f $downloadTimer.Elapsed.TotalSeconds)
   & $download upgrade-probe | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Downloaded agent failed its startup check' }
-  if ($service -or (Test-Path -LiteralPath $agent)) {
-    $existingProcess = Get-RunningAgent
-    if ($existingProcess -and $existingProcess.ExecutablePath -ne $agent) { throw 'Running agent path changed; retry installation' }
-    Show-InstallStage 'Stopping the existing agent and waiting for exit...'
-    & $download stop
-    if ($LASTEXITCODE -ne 0) { throw 'Could not stop the existing agent' }
-    if ($service) {
-      $service.Refresh()
-      if ($service.Status -ne 'Stopped') {
-        if ($service.Status -ne 'StopPending') { Stop-Service -Name zadig-agent }
-        $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
-      }
-    }
-    $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    while ($true) {
-      $running = Get-RunningAgent
-      if (-not $running) { break }
-      if ($running.ProcessId -ne $existingProcess.ProcessId -or $running.CreationDate -ne $existingProcess.CreationDate) { throw 'Agent restarted during installation; stop it before retrying' }
-      if ([DateTime]::UtcNow -ge $deadline) { throw 'Existing agent did not exit within 60 seconds; executable unchanged' }
-      Start-Sleep -Seconds 1
-    }
-    & $download wait-for-stop
-    if ($LASTEXITCODE -ne 0) { throw 'Existing agent has not stopped' }
-    if (Get-RunningAgent) { throw 'Agent is still running; executable unchanged' }
-  }
-  Show-InstallStage 'Installing the executable...'
+  $existingProcess = Get-RunningAgent
+  if ($existingProcess -and $existingProcess.ExecutablePath -ne $agent) { throw 'Running agent path changed; retry installation' }
   if (Test-Path -LiteralPath $agent) {
+    Show-InstallStage 'Backing up the existing agent...'
     $backup = "$agent.previous-$([guid]::NewGuid().ToString('N'))"
-    [IO.File]::Replace($download, $agent, $backup)
-    Write-Host "Previous executable: $backup"
+    [IO.File]::Copy($agent, $backup)
+    $wasDisconnected = Test-Path -LiteralPath $disconnect
+    $rollback = $true
+  }
+  if ($existingProcess -or $service -or $backup) {
+    Stop-ExistingAgent $download $service $existingProcess
+  }
+  if (Get-RunningAgent) { throw 'Agent is still running; executable unchanged' }
+  Show-InstallStage 'Installing the executable...'
+  if ($backup) {
+    # Snapshot only after the old agent has stopped writing its configuration.
+    $saved = @{}
+    foreach ($path in @($agentConfig, $settings)) {
+      if (Test-Path -LiteralPath $path) { $saved[$path] = [IO.File]::ReadAllBytes($path) }
+    }
+    [IO.File]::Replace($download, $agent, [NullString]::Value)
+    $replaced = $true
   } else {
     Move-Item -LiteralPath $download -Destination $agent
   }
@@ -163,7 +224,23 @@ try {
   Show-InstallStage 'Running agent setup...'
   & $agent @agentArgs
   if ($LASTEXITCODE -ne 0) { throw 'Agent installation/start failed' }
+  if ($backup) {
+    $waitingForHeartbeat = $true
+    Wait-AgentHeartbeat
+    $rollback = $false
+    Show-InstallStage 'Heartbeat confirmed. Removing installation backup...'
+    Remove-Item -LiteralPath $backup -Force -ErrorAction Continue
+  }
   Show-InstallStage ('Installer finished in {0:F1}s.' -f $installTimer.Elapsed.TotalSeconds)
+} catch {
+  if ($rollback) {
+    Write-Warning "Installation failed. Recovery file: $backup"
+    try {
+      if ($waitingForHeartbeat -and (Test-Path -LiteralPath $disconnect)) { $wasDisconnected = $true }
+      Restore-Agent
+    } catch { Write-Warning "Recovery failed: $_" }
+  }
+  throw
 } finally {
   $env:USERPROFILE = $previousProfile
   Pop-Location
