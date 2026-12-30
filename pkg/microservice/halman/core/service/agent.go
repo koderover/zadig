@@ -37,6 +37,7 @@ import (
 type executionKey struct{}
 
 type execution struct {
+	workflowMCP        workflowMCPClient
 	Language           language.Language
 	Run                *models.Run
 	User               string
@@ -119,6 +120,7 @@ func (a *activeRun) evictOldest() {
 }
 
 type AgentService struct {
+	mcpServerURL         string
 	Store                *ormrepo.Store
 	Platform             *PlatformClient
 	Sessions             session.Service
@@ -140,6 +142,7 @@ func NewAgentService(ctx context.Context, store *ormrepo.Store, platform *Platfo
 		Platform:             platform,
 		Context:              ctx,
 		active:               make(map[string]*activeRun),
+		mcpServerURL:         cfg.MCPServerURL,
 		maxConcurrentRuns:    cfg.MaxConcurrentRuns,
 		admissionWaitTimeout: cfg.AdmissionWaitTimeout,
 	}
@@ -777,6 +780,9 @@ func (s *AgentService) execute(ctx context.Context, cancel context.CancelFunc, r
 	defer s.wg.Done()
 	defer cancel()
 	defer r.Close()
+	if e, ok := ctx.Value(executionKey{}).(*execution); ok {
+		defer e.workflowMCP.close()
+	}
 	lang := language.Normalize(cfg.Language)
 	status, failure := "succeeded", ""
 	failureType := ""

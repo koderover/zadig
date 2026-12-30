@@ -34,7 +34,7 @@ skill_execution_id 仅供工具调用和后端恢复草稿使用，不在面向�
 func (s *AgentService) tools() []tool.Tool {
 	// 工具结果包含对象或数组，显式 Schema 避免框架反射 any 的零值时发生 panic。
 	outputSchema := function.WithOutputSchema(&tool.Schema{})
-	return []tool.Tool{
+	tools := []tool.Tool{
 		function.NewFunctionTool(s.requestQuestion, outputSchema, function.WithInputSchema(uiToolInputSchema("question")), function.WithName("request_question"), function.WithDescription("一次询问一到五个短问题、单选或多选，等待用户回答。")),
 		function.NewFunctionTool(s.requestForm, outputSchema, function.WithInputSchema(uiToolInputSchema("form")), function.WithName("request_form"), function.WithDescription("收集有类型和格式约束的参数，例如数字、开关、长文本。禁止索要凭据。")),
 		function.NewFunctionTool(s.requestResourceSelection, outputSchema, function.WithInputSchema(uiToolInputSchema("resource_selector")), function.WithName("request_resource_selection"), function.WithDescription("请用户检索和选择有权访问的项目、环境与服务。")),
@@ -87,6 +87,12 @@ func (s *AgentService) tools() []tool.Tool {
 		function.NewFunctionTool(s.environmentServiceEvidence, outputSchema, function.WithName("environment_service_evidence"), function.WithDescription("仅在已经开始的环境巡检内补充指定服务的有限日志、事件和状态，每轮最多三个服务，不执行修复。单独查看服务日志使用 service_diagnosis，goal=diagnose。")),
 		function.NewFunctionTool(s.diagnoseEfficiency, outputSchema, function.WithName("efficiency_diagnosis"), function.WithDescription("效能诊断：仅分析明确指定的项目，使用原功能报告；需效能洞察权限，直接指定项目不要求逐项目查看权限。默认三十天，最多十个项目、九十天。用户未指定项目时仍先调用本工具，省略 project_list，后端保存草稿并在时间范围已知时发项目多选卡；不要另行拼装发卡参数。")),
 	}
+	if s.mcpServerURL != "" {
+		tools = append(tools, function.NewFunctionTool(s.queryWorkflow, outputSchema,
+			function.WithName(workflowMCPName),
+			function.WithDescription("只读查询自定义工作流。list 按项目列出工作流，get 查看阶段和任务配置，task_list 分页查询执行历史，task_get 查看指定执行的阶段和任务状态。后三者需 workflow_key，task_get 还需 task_id。错误诊断使用 workflow_diagnosis。")))
+	}
+	return tools
 }
 
 func (s *AgentService) skillExecution(ctx context.Context, skill string) (*execution, error) {

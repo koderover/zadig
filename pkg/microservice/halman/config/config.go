@@ -20,6 +20,7 @@ const (
 )
 
 type Config struct {
+	MCPServerURL                        string
 	UserAuthAddress, ListenAddress      string
 	MaxConcurrentRuns, DBMaxConnections int
 	AdmissionWaitTimeout                time.Duration
@@ -27,6 +28,7 @@ type Config struct {
 
 func Load() (*Config, error) {
 	c := &Config{
+		MCPServerURL:    os.Getenv("HALMAN_MCP_SERVER_URL"),
 		UserAuthAddress: os.Getenv("HALMAN_USER_AUTH_ADDRESS"),
 		ListenAddress:   os.Getenv("HALMAN_LISTEN_ADDRESS"),
 	}
