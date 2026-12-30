@@ -1308,6 +1308,7 @@ func mergeApolloRetryState(currentSpec, retrySpec *commonmodels.JobTaskApolloSpe
 		if !ok {
 			continue
 		}
+		namespace.AppCreated = current.AppCreated
 		namespace.AppNamespaceCreated = current.AppNamespaceCreated
 		if namespace.Action == commonmodels.ApolloActionCreate {
 			namespace.Namespace = current.Namespace

@@ -1153,12 +1153,20 @@ const (
 type ApolloNamespace struct {
 	Action         ApolloActionType `bson:"action"            json:"action"                      yaml:"action"`
 	AppID          string           `bson:"appID"             json:"appID"                       yaml:"appID"`
+	CreateApp      bool             `bson:"create_app"        json:"create_app,omitempty"        yaml:"create_app,omitempty"`
+	AppInfo        *ApolloAppInfo   `bson:"app_info"          json:"app_info,omitempty"          yaml:"app_info,omitempty"`
 	ClusterID      string           `bson:"clusterID"         json:"clusterID"                   yaml:"clusterID"`
 	Env            string           `bson:"env"               json:"env"                         yaml:"env"`
 	Namespace      string           `bson:"namespace"         json:"namespace"                   yaml:"namespace"`
 	Type           string           `bson:"type"              json:"type"                        yaml:"type"`
 	OriginalConfig []*ApolloKV      `bson:"original_config"   json:"original_config,omitempty"   yaml:"original_config"`
 	KeyValList     []*ApolloKV      `bson:"kv"                json:"kv"                          yaml:"kv"`
+}
+
+type ApolloAppInfo struct {
+	Name    string `bson:"name"     json:"name"     yaml:"name"`
+	OrgID   string `bson:"org_id"   json:"org_id"   yaml:"org_id"`
+	OrgName string `bson:"org_name" json:"org_name" yaml:"org_name"`
 }
 
 type MeegoTransitionJobSpec struct {

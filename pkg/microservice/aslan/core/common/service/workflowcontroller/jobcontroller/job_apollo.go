@@ -84,6 +84,7 @@ func (c *ApolloJobCtl) Run(ctx context.Context) {
 
 	var fail bool
 	client := apollo.NewClient(info.ServerAddress, info.Token)
+	appCreateErrors := c.ensureAppsCreated(client, info.ApolloAuthConfig.User)
 	for _, namespace := range c.jobTaskSpec.NamespaceList {
 		if namespace == nil {
 			fail = true
@@ -103,14 +104,16 @@ func (c *ApolloJobCtl) Run(ctx context.Context) {
 		if namespace.Action == commonmodels.ApolloActionCreate && namespace.Type == "" {
 			namespace.Type = apollo.FormatYAML
 		}
-		var err error
-		switch namespace.Action {
-		case commonmodels.ApolloActionCreate:
-			err = c.createNamespace(client, namespace, info.ApolloAuthConfig.User, releaseArgs)
-		case commonmodels.ApolloActionUpdate:
-			err = c.updateNamespace(ctx, client, &namespace.ApolloNamespace, info.ApolloAuthConfig.User, releaseArgs)
-		default:
-			err = fmt.Errorf("unsupported apollo action: %s", namespace.Action)
+		err := appCreateErrors[namespace.AppID]
+		if err == nil {
+			switch namespace.Action {
+			case commonmodels.ApolloActionCreate:
+				err = c.createNamespace(client, namespace, info.ApolloAuthConfig.User, releaseArgs)
+			case commonmodels.ApolloActionUpdate:
+				err = c.updateNamespace(ctx, client, &namespace.ApolloNamespace, info.ApolloAuthConfig.User, releaseArgs)
+			default:
+				err = fmt.Errorf("unsupported apollo action: %s", namespace.Action)
+			}
 		}
 		if err != nil {
 			fail = true
@@ -128,6 +131,79 @@ func (c *ApolloJobCtl) Run(ctx context.Context) {
 	}
 	c.job.Status = config.StatusPassed
 	c.ack()
+}
+
+func (c *ApolloJobCtl) ensureAppsCreated(client *apollo.Client, user string) map[string]error {
+	type appGroup struct {
+		request *commonmodels.JobTaskApolloNamespace
+		pending []*commonmodels.JobTaskApolloNamespace
+		created bool
+	}
+	groups := make(map[string]*appGroup)
+	var ordered []*appGroup
+	for _, ns := range c.jobTaskSpec.NamespaceList {
+		if ns == nil || ns.Action != commonmodels.ApolloActionCreate {
+			continue
+		}
+		group := groups[ns.AppID]
+		if group == nil {
+			group = &appGroup{}
+			groups[ns.AppID] = group
+		}
+		if ns.AppCreated {
+			group.created = true
+		} else {
+			group.pending = append(group.pending, ns)
+		}
+		if ns.CreateApp && group.request == nil {
+			group.request = ns
+			ordered = append(ordered, group)
+		}
+	}
+
+	failures := make(map[string]error)
+	for _, group := range ordered {
+		if len(group.pending) == 0 {
+			continue
+		}
+		ns := group.request
+		if !group.created {
+			if err := c.createApp(client, ns, user); err != nil {
+				failures[ns.AppID] = err
+				continue
+			}
+		}
+		for _, pending := range group.pending {
+			pending.AppCreated = true
+		}
+		c.ack()
+	}
+	return failures
+}
+
+func (c *ApolloJobCtl) createApp(client *apollo.Client, ns *commonmodels.JobTaskApolloNamespace, user string) error {
+	info := ns.AppInfo
+	if info == nil {
+		return errors.New("create app failed: app_info is required")
+	}
+	err := client.CreateApp(&apollo.CreateAppArgs{
+		AppID:               ns.AppID,
+		Name:                info.Name,
+		OrgID:               info.OrgID,
+		OrgName:             info.OrgName,
+		OwnerName:           user,
+		DataChangeCreatedBy: user,
+	})
+	if err == nil {
+		return nil
+	}
+	if exists, checkErr := client.AppExists(ns.AppID); checkErr != nil || !exists {
+		return fmt.Errorf("create app failed: %w", err)
+	}
+	if c.logger != nil {
+		c.logger.Warnf("apollo app %s already exists after create error (%v), continuing", ns.AppID, err)
+	}
+	return nil
 }
 
 func (c *ApolloJobCtl) createNamespace(client *apollo.Client, namespace *commonmodels.JobTaskApolloNamespace, user string, releaseArgs *apollo.ReleaseArgs) error {
