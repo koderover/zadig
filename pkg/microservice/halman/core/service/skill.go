@@ -88,9 +88,12 @@ func (s *AgentService) tools() []tool.Tool {
 		function.NewFunctionTool(s.diagnoseEfficiency, outputSchema, function.WithName("efficiency_diagnosis"), function.WithDescription("效能诊断：仅分析明确指定的项目，使用原功能报告；需效能洞察权限，直接指定项目不要求逐项目查看权限。默认三十天，最多十个项目、九十天。用户未指定项目时仍先调用本工具，省略 project_list，后端保存草稿并在时间范围已知时发项目多选卡；不要另行拼装发卡参数。")),
 	}
 	if s.mcpServerURL != "" {
-		tools = append(tools, function.NewFunctionTool(s.queryWorkflow, outputSchema,
-			function.WithName(workflowMCPName),
-			function.WithDescription("只读查询工作流。list 按项目列出自定义工作流（custom）和产品工作流（product），按 type 区分。列表为空时只说明本次未查到工作流，不推断项目内工作流总数。以下操作仅支持自定义工作流，均需 workflow_key：get 查看阶段和任务配置，task_list 分页查询执行历史，task_get 查看指定执行的阶段和任务状态（还需 task_id）。错误诊断使用 workflow_diagnosis。")))
+		tools = append(tools, function.NewFunctionTool(s.queryProject, outputSchema,
+			function.WithName(projectMCPName),
+			function.WithDescription("按项目标识只读查询项目名称、标识、部署类型和创建时间。仅知道显示名称时先用 query_catalog 的 projects 搜索。")),
+			function.NewFunctionTool(s.queryWorkflow, outputSchema,
+				function.WithName(workflowMCPName),
+				function.WithDescription("只读查询工作流。list 按项目列出自定义工作流（custom）和产品工作流（product），按 type 区分。列表为空时工具会核实项目。核实失败时提示检查标识和权限，不报告数量；只有项目名称时先用 query_catalog 搜索项目。以下操作仅支持自定义工作流，均需 workflow_key：get 查看阶段和任务配置，task_list 分页查询执行历史，task_get 查看指定执行的阶段和任务状态（还需 task_id）。错误诊断使用 workflow_diagnosis。")))
 	}
 	return tools
 }

@@ -37,7 +37,7 @@ import (
 type executionKey struct{}
 
 type execution struct {
-	workflowMCP        workflowMCPClient
+	readMCP            readMCPClient
 	Language           language.Language
 	Run                *models.Run
 	User               string
@@ -781,7 +781,7 @@ func (s *AgentService) execute(ctx context.Context, cancel context.CancelFunc, r
 	defer cancel()
 	defer r.Close()
 	if e, ok := ctx.Value(executionKey{}).(*execution); ok {
-		defer e.workflowMCP.close()
+		defer e.readMCP.close()
 	}
 	lang := language.Normalize(cfg.Language)
 	status, failure := "succeeded", ""

@@ -13,6 +13,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
 
+const projectMCPName = "zadig_project_crud"
 const workflowMCPName = "zadig_workflow_crud"
 
 // 只将查询参数重新编码给 MCP，身份来自本轮运行。
@@ -26,15 +27,94 @@ type workflowQuery struct {
 	Size     int    `json:"pageSize,omitempty"`
 }
 
-type workflowMCPClient struct {
-	set    *mcp.ToolSet
-	remote tool.CallableTool
+type readMCPClient struct {
+	set   *mcp.ToolSet
+	tools map[string]tool.CallableTool
 }
 
-func (c *workflowMCPClient) close() {
+func (c *readMCPClient) close() {
 	if c.set != nil {
 		c.set.Close()
 	}
+}
+
+func (s *AgentService) callReadMCP(ctx context.Context, e *execution, name string, args any) (json.RawMessage, error) {
+	client := &e.readMCP
+	if client.set == nil {
+		client.set = mcp.NewMCPToolSet(mcp.ConnectionConfig{
+			Transport: "streamable",
+			ServerURL: s.mcpServerURL,
+			Headers:   map[string]string{"Authorization": e.Authorization},
+			Timeout:   15 * time.Second,
+		})
+		client.tools = make(map[string]tool.CallableTool)
+		for _, t := range client.set.Tools(ctx) {
+			toolName := t.Declaration().Name
+			if toolName == workflowMCPName || toolName == projectMCPName {
+				client.tools[toolName] = t.(tool.CallableTool)
+			}
+		}
+	}
+	remote := client.tools[name]
+	if remote == nil {
+		return nil, fmt.Errorf("MCP 工具 %s 不可用", name)
+	}
+	result, err := remote.Call(ctx, common.JSON(args))
+	status, ok := result.(interface{ RetryResultError() bool })
+	if err != nil || !ok || status.RetryResultError() {
+		return nil, fmt.Errorf("MCP 查询失败")
+	}
+	// tRPC ToolSet 将 MCP Content 序列化为数组，Zadig MCP 将结构化结果放在首个文本块中。
+	var blocks []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(common.JSON(result), &blocks) != nil || len(blocks) != 1 {
+		return nil, fmt.Errorf("MCP 响应无效")
+	}
+	return json.RawMessage(blocks[0].Text), nil
+}
+
+type projectQuery struct {
+	Project string `json:"project_key"`
+}
+
+func (s *AgentService) queryProject(ctx context.Context, q projectQuery) (any, error) {
+	e, ok := ctx.Value(executionKey{}).(*execution)
+	if !ok {
+		return nil, fmt.Errorf("运行上下文缺失")
+	}
+	if q.Project == "" {
+		return nil, fmt.Errorf("请提供 project_key")
+	}
+	target := models.PageContext{ProjectKey: q.Project}
+	if err := s.Platform.authorizeContext(ctx, e.Authorization, target); err != nil {
+		return nil, err
+	}
+	value, err := s.projectDetail(ctx, e, q.Project)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.recordScope(ctx, e, target); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+func (s *AgentService) projectDetail(ctx context.Context, e *execution, key string) (any, error) {
+	raw, err := s.callReadMCP(ctx, e, projectMCPName, map[string]string{"action": "get", "project_key": key})
+	if err != nil {
+		return nil, fmt.Errorf("无法核实项目，请检查项目标识、访问权限和 MCP 服务状态")
+	}
+	var project struct {
+		Key        string `json:"project_key"`
+		Name       string `json:"project_name"`
+		DeployType string `json:"deploy_type"`
+		Created    int64  `json:"create_time,omitempty"`
+	}
+	if json.Unmarshal(raw, &project) != nil || project.Key != key {
+		return nil, fmt.Errorf("项目查询结果与目标不符")
+	}
+	return safeJSON(common.JSON(project))
 }
 
 func (s *AgentService) queryWorkflow(ctx context.Context, q workflowQuery) (any, error) {
@@ -65,37 +145,11 @@ func (s *AgentService) queryWorkflow(ctx context.Context, q workflowQuery) (any,
 	if err := s.Platform.authorizeContext(ctx, e.Authorization, target); err != nil {
 		return nil, err
 	}
-	client := &e.workflowMCP
-	if client.set == nil {
-		client.set = mcp.NewMCPToolSet(mcp.ConnectionConfig{
-			Transport: "streamable",
-			ServerURL: s.mcpServerURL,
-			Headers:   map[string]string{"Authorization": e.Authorization},
-			Timeout:   15 * time.Second,
-		})
-		for _, t := range client.set.Tools(ctx) {
-			if t.Declaration().Name == workflowMCPName {
-				client.remote = t.(tool.CallableTool)
-				break
-			}
-		}
+	raw, err := s.callReadMCP(ctx, e, workflowMCPName, q)
+	if err != nil {
+		return nil, err
 	}
-	if client.remote == nil {
-		return nil, fmt.Errorf("MCP 工作流工具不可用")
-	}
-	result, err := client.remote.Call(ctx, common.JSON(q))
-	status, ok := result.(interface{ RetryResultError() bool })
-	if err != nil || !ok || status.RetryResultError() {
-		return nil, fmt.Errorf("MCP 工作流查询失败")
-	}
-	// tRPC ToolSet 将 MCP Content 序列化为数组，Zadig MCP 将结构化结果放在首个文本块中。
-	var blocks []struct {
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(common.JSON(result), &blocks) != nil || len(blocks) != 1 {
-		return nil, fmt.Errorf("MCP 工作流响应无效")
-	}
-	value, err := q.summary([]byte(blocks[0].Text))
+	value, err := s.workflowSummary(ctx, e, q, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +181,7 @@ type workflowSummary struct {
 	} `json:"stages,omitempty"`
 }
 
-func (q workflowQuery) summary(raw []byte) (any, error) {
+func (s *AgentService) workflowSummary(ctx context.Context, e *execution, q workflowQuery, raw []byte) (any, error) {
 	invalid := fmt.Errorf("工作流查询结果与目标不符")
 	var value any
 	switch q.Action {
@@ -137,6 +191,14 @@ func (q workflowQuery) summary(raw []byte) (any, error) {
 		}
 		if json.Unmarshal(raw, &list) != nil || list.Workflows == nil {
 			return nil, invalid
+		}
+		// 无效项目也可能返回空数组，只在空列表时核实项目。
+		if len(list.Workflows) == 0 {
+			project, err := s.projectDetail(ctx, e, q.Project)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"project": project, "workflows": list.Workflows, "note": "项目可访问，本次查询范围内未查到工作流，不代表项目工作流总数为零。"}, nil
 		}
 		value = list
 	case "task_list":
