@@ -65,6 +65,7 @@ fi
 # Legacy agents watched ~/.zadig-agent/.stop and did not hold the instance lock.
 # Inspect executable names only; the command line may contain the registration token.
 find_agent() {
+    stopping=${1:-}
     processes=$(run_as_root ps -A -ww -o pid=,uid=,comm=) || fail 'Cannot inspect running agents'
     matches=$(printf '%s\n' "$processes" | awk -v agent="$agent" '
         NF == 3 && ($3 == agent || $3 == "zadig-agent") { print $1, $2 }
@@ -76,6 +77,12 @@ find_agent() {
         executable=$(run_as_root readlink "/proc/$1/exe") || {
             # The process can exit between ps and readlink.
             [ ! -d "/proc/$1" ] && return 0
+            # During exit, /proc/PID/exe can disappear before the PID does.
+            # Keep waiting for the verified process; do not consider it stopped yet.
+            if [ "$1:$2" = "$stopping" ]; then
+                echo "$stopping"
+                return 0
+            fi
             fail "Cannot verify executable for PID $1; retry installation"
         }
         # A running Linux process keeps its executable open after unlink.
@@ -108,7 +115,7 @@ stop_existing_agent() {
         remaining=60
         while [ "$remaining" -gt 0 ]; do
             sleep 1
-            current=$(find_agent)
+            current=$(find_agent "$running")
             [ -n "$current" ] || break
             [ "$current" = "$running" ] || fail 'Agent restarted during installation; stop it before retrying'
             remaining=$((remaining - 1))
