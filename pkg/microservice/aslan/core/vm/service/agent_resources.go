@@ -11,7 +11,6 @@ import (
 
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
-	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/tool/agentupgrade"
 	"go.uber.org/zap"
 )
@@ -48,9 +47,6 @@ func ValidateAgentResourceToken(token string) error {
 	})
 	if err != nil || vm == nil || vm.Agent == nil {
 		return fmt.Errorf("invalid agent token")
-	}
-	if vm.Status == setting.VMOffline || vm.Agent.Disconnected {
-		return fmt.Errorf("agent is offline")
 	}
 	return nil
 }
