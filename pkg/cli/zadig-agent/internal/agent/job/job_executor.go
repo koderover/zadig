@@ -427,7 +427,7 @@ func (e *JobExecutor) getJobOutputVars() ([]*job.JobOutput, error) {
 			return outputs, err
 		}
 
-		value := strings.TrimSpace(string(fileContents))
+		value := strings.Trim(string(fileContents), "\r\n")
 		outputs = append(outputs, &job.JobOutput{Name: outputName, Value: value})
 	}
 	return outputs, nil

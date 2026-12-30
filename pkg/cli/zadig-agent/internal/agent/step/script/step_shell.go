@@ -169,9 +169,9 @@ func outputScript(outputsDir string, outputs []string) []string {
 
 		if runtime.GOOS == "windows" {
 			scriptPath := filepath.FromSlash(filepath.ToSlash(filepath.Join(outputsDir, output)))
-			resp = append(resp, fmt.Sprintf("echo $%s > %s", output, scriptPath))
+			resp = append(resp, fmt.Sprintf("printf '%%s' \"$%s\" > '%s'", output, scriptPath))
 		} else {
-			resp = append(resp, fmt.Sprintf("echo $%s > %s", output, filepath.Join(outputsDir, output)))
+			resp = append(resp, fmt.Sprintf("printf '%%s' \"$%s\" > %s", output, filepath.Join(outputsDir, output)))
 		}
 	}
 	return resp
