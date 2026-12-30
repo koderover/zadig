@@ -105,11 +105,12 @@ func (s *AgentService) queryWorkflow(ctx context.Context, q workflowQuery) (any,
 	return value, nil
 }
 
-// 只向模型返回标识、时间和阶段摘要，排除变量、脚本及任务 spec。
+// 只向模型返回标识、类型、时间和阶段摘要，排除变量、脚本及任务 spec。
 type workflowSummary struct {
 	Project  string `json:"project_key,omitempty"`
 	Workflow string `json:"workflow_key"`
 	Name     string `json:"workflow_name,omitempty"`
+	Type     string `json:"type,omitempty"`
 	TaskID   int64  `json:"task_id,omitempty"`
 	Status   string `json:"status,omitempty"`
 	Created  int64  `json:"create_time,omitempty"`

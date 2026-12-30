@@ -90,7 +90,7 @@ func (s *AgentService) tools() []tool.Tool {
 	if s.mcpServerURL != "" {
 		tools = append(tools, function.NewFunctionTool(s.queryWorkflow, outputSchema,
 			function.WithName(workflowMCPName),
-			function.WithDescription("只读查询自定义工作流。list 按项目列出工作流，get 查看阶段和任务配置，task_list 分页查询执行历史，task_get 查看指定执行的阶段和任务状态。后三者需 workflow_key，task_get 还需 task_id。错误诊断使用 workflow_diagnosis。")))
+			function.WithDescription("只读查询工作流。list 按项目列出自定义工作流（custom）和产品工作流（product），按 type 区分。列表为空时只说明本次未查到工作流，不推断项目内工作流总数。以下操作仅支持自定义工作流，均需 workflow_key：get 查看阶段和任务配置，task_list 分页查询执行历史，task_get 查看指定执行的阶段和任务状态（还需 task_id）。错误诊断使用 workflow_diagnosis。")))
 	}
 	return tools
 }
