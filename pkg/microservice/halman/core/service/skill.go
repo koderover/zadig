@@ -91,6 +91,9 @@ func (s *AgentService) tools() []tool.Tool {
 		tools = append(tools, function.NewFunctionTool(s.queryProject, outputSchema,
 			function.WithName(projectMCPName),
 			function.WithDescription("按项目标识只读查询项目名称、标识、部署类型和创建时间。仅知道显示名称时先用 query_catalog 的 projects 搜索。")),
+			function.NewFunctionTool(s.queryEnvironment, outputSchema,
+				function.WithName(environmentMCPName),
+				function.WithDescription("只读查询环境和服务配置镜像。list 按项目列出可见环境，get 按 env_name（列表中的 env_key）查看服务与容器。production 必填，测试为 false，生产为 true。列出全部环境时分别查询两类。对比环境时分别 get，按服务名和容器名对齐，列出完整镜像差异及单边服务，不推断 Pod 实际运行版本。查询失败或未返回镜像须注明，不能当成空列表或版本一致。")),
 			function.NewFunctionTool(s.queryWorkflow, outputSchema,
 				function.WithName(workflowMCPName),
 				function.WithDescription("只读查询工作流。list 按项目列出自定义工作流（custom）和产品工作流（product），按 type 区分。列表为空时工具会核实项目。核实失败时提示检查标识和权限，不报告数量；只有项目名称时先用 query_catalog 搜索项目。以下操作仅支持自定义工作流，均需 workflow_key：get 查看阶段和任务配置，task_list 分页查询执行历史，task_get 查看指定执行的阶段和任务状态（还需 task_id）。错误诊断使用 workflow_diagnosis。")))

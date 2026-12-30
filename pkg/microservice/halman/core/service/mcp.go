@@ -13,6 +13,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
 
+const environmentMCPName = "zadig_environment_crud"
 const projectMCPName = "zadig_project_crud"
 const workflowMCPName = "zadig_workflow_crud"
 
@@ -50,7 +51,7 @@ func (s *AgentService) callReadMCP(ctx context.Context, e *execution, name strin
 		client.tools = make(map[string]tool.CallableTool)
 		for _, t := range client.set.Tools(ctx) {
 			toolName := t.Declaration().Name
-			if toolName == workflowMCPName || toolName == projectMCPName {
+			if toolName == workflowMCPName || toolName == projectMCPName || toolName == environmentMCPName {
 				client.tools[toolName] = t.(tool.CallableTool)
 			}
 		}
@@ -223,4 +224,96 @@ func (s *AgentService) workflowSummary(ctx context.Context, e *execution, q work
 		value = detail
 	}
 	return safeJSON(common.JSON(value))
+}
+
+type environmentQuery struct {
+	Action     string `json:"action" jsonschema:"enum=list,enum=get"`
+	Project    string `json:"project_key"`
+	Env        string `json:"env_name,omitempty"`
+	Production *bool  `json:"production"`
+}
+
+type mcpEnvironment struct {
+	Env        string `json:"env_key"`
+	Namespace  string `json:"namespace,omitempty"`
+	Status     string `json:"status,omitempty"`
+	Production *bool  `json:"production"`
+}
+
+func (s *AgentService) queryEnvironment(ctx context.Context, q environmentQuery) (any, error) {
+	e, ok := ctx.Value(executionKey{}).(*execution)
+	if !ok {
+		return nil, fmt.Errorf("运行上下文缺失")
+	}
+	if q.Project == "" || q.Production == nil {
+		return nil, fmt.Errorf("请指定项目标识和环境类型")
+	}
+	switch q.Action {
+	case "list":
+		if q.Env != "" {
+			return nil, fmt.Errorf("查询单个环境请使用 get")
+		}
+	case "get":
+		if q.Env == "" {
+			return nil, fmt.Errorf("请提供环境标识 env_name")
+		}
+	default:
+		return nil, fmt.Errorf("仅支持 list 和 get 查询环境")
+	}
+	target := models.PageContext{ProjectKey: q.Project, EnvName: q.Env, Production: *q.Production}
+	if err := s.Platform.authorizeContext(ctx, e.Authorization, target); err != nil {
+		return nil, err
+	}
+	raw, err := s.callReadMCP(ctx, e, environmentMCPName, q)
+	if err != nil {
+		if target.Production {
+			return nil, fmt.Errorf("生产环境查询失败，请核对访问权限和 MCP 服务是否支持生产查询")
+		}
+		return nil, err
+	}
+	var resp struct {
+		Action string          `json:"action"`
+		Data   json.RawMessage `json:"data"`
+	}
+	invalid := fmt.Errorf("环境查询结果与目标不符")
+	if json.Unmarshal(raw, &resp) != nil || resp.Action != q.Action {
+		return nil, invalid
+	}
+	if q.Action == "list" {
+		var list []mcpEnvironment
+		if json.Unmarshal(resp.Data, &list) != nil || list == nil {
+			return nil, invalid
+		}
+		for _, env := range list {
+			if env.Env == "" || env.Production == nil || *env.Production != target.Production {
+				return nil, invalid
+			}
+		}
+		// 列表由 OpenAPI 按用户权限过滤，不在后续对话中复用目录快照。
+		if err := s.Store.RecordCatalogScope(ctx, e.User, e.Run.ID, "environments"); err != nil {
+			return nil, err
+		}
+		return safeJSON(common.JSON(map[string]any{"project_key": q.Project, "production": target.Production, "environments": list}))
+	}
+	var detail struct {
+		mcpEnvironment
+		Project  string `json:"project_key"`
+		Services []struct {
+			Name       string `json:"service_name"`
+			Status     string `json:"status,omitempty"`
+			Containers []struct {
+				Name  string `json:"name"`
+				Image string `json:"image"`
+			} `json:"containers"`
+		} `json:"services"`
+	}
+	if json.Unmarshal(resp.Data, &detail) != nil || detail.Project != q.Project || detail.Env != q.Env || (detail.Production != nil && *detail.Production != target.Production) {
+		return nil, invalid
+	}
+	// 详情通过不同的测试、生产接口获取，当前 OpenAPI 不回传 production。
+	detail.Production = q.Production
+	if err := s.recordScope(ctx, e, target); err != nil {
+		return nil, err
+	}
+	return safeJSON(common.JSON(detail))
 }
