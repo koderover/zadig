@@ -77,6 +77,7 @@ type AgentConfig struct {
 	InstallTime       int64  `yaml:"install_time"`
 	InstallUser       string `yaml:"install_user"`
 	Status            string `yaml:"status"`
+	HeartbeatPID      int    `yaml:"heartbeat_pid,omitempty"`
 	ErrMsg            string `yaml:"err_msg"`
 	ScheduleWorkflow  bool   `yaml:"schedule_workflow"`
 	WorkDirectory     string `yaml:"work_directory"`
@@ -162,12 +163,17 @@ func SetAgentStatus(status string) {
 	// update config file
 	config := GetAgentConfigFile(path)
 	config.Status = status
+	config.HeartbeatPID = 0
+	if status == common.AGENT_STATUS_RUNNING {
+		config.HeartbeatPID = os.Getpid()
+	}
 	err = UpdateAgentConfigFile(config, path)
 	if err != nil {
 		log.Panicf("failed to update agent config file: %v", err)
 	}
 
 	agentConfig.Status = status
+	agentConfig.HeartbeatPID = config.HeartbeatPID
 }
 
 func GetScheduleWorkflow() bool {

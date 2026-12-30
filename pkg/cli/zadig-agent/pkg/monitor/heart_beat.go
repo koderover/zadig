@@ -46,6 +46,9 @@ func NewHeartbeatService(agentCtl *agent.AgentController, manager *updater.Manag
 
 func (h *HeartbeatService) Start(ctx context.Context) {
 	h.minInterval = h.Interval
+	started := time.Now()
+	firstAttempt := true
+	connected := false
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -53,7 +56,12 @@ func (h *HeartbeatService) Start(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			if err := h.heartbeat(ctx); err != nil {
+			err := h.heartbeat(ctx, firstAttempt)
+			firstAttempt = false
+			if err == agentconfig.ErrDisconnected {
+				return
+			}
+			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
@@ -75,13 +83,17 @@ func (h *HeartbeatService) Start(ctx context.Context) {
 				if agentconfig.GetAgentStatus() != common.AGENT_STATUS_RUNNING {
 					agentconfig.SetAgentStatus(common.AGENT_STATUS_RUNNING)
 				}
+				if !connected {
+					log.Infof("first heartbeat confirmed after %s", time.Since(started).Round(time.Millisecond))
+					connected = true
+				}
 			}
 			timer.Reset(time.Duration(h.Interval) * time.Second)
 		}
 	}
 }
 
-func (h *HeartbeatService) heartbeat(ctx context.Context) error {
+func (h *HeartbeatService) heartbeat(ctx context.Context, firstAttempt bool) error {
 	parameters, err := osutil.GetPlatformParameters()
 	if err != nil {
 		return fmt.Errorf("failed to get platform parameters: %v", err)
@@ -107,7 +119,16 @@ func (h *HeartbeatService) heartbeat(ctx context.Context) error {
 		URL:   agentconfig.GetServerURL(),
 	}
 
-	resp, err := network.Heartbeat(ctx, config, params)
+	// Leave time for a retry within the installer's 60s health check. Subsequent
+	// attempts retain the normal timeout for slow but reachable servers.
+	requestCtx := ctx
+	cancel := func() {}
+	if firstAttempt {
+		requestCtx, cancel = context.WithTimeout(ctx, 8*time.Second)
+		log.Infof("sending first heartbeat to Zadig")
+	}
+	resp, err := network.Heartbeat(requestCtx, config, params)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -123,7 +144,7 @@ func (h *HeartbeatService) heartbeat(ctx context.Context) error {
 		case h.StopAgentChan <- struct{}{}:
 		default:
 		}
-		return nil
+		return agentconfig.ErrDisconnected
 	}
 
 	agentConfig := new(agentconfig.AgentConfig)

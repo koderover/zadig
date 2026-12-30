@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -311,11 +312,15 @@ func setAutoStartNative(s *Settings, enabled bool) error {
 		if err != nil {
 			return err
 		}
-		if err := writeFile(bootPath, data, 0644); err != nil {
-			return err
+		// Replacing an identical plist can invalidate launchd's cached launch constraints.
+		current, readErr := os.ReadFile(bootPath)
+		if readErr != nil || !bytes.Equal(current, data) {
+			if err := writeFile(bootPath, data, 0644); err != nil {
+				return err
+			}
 		}
 		_, err = runCommand(context.Background(), "launchctl", "enable", "system/"+Label)
-		if err != nil {
+		if err != nil && errors.Is(readErr, os.ErrNotExist) {
 			os.Remove(bootPath)
 		}
 		return err
@@ -323,6 +328,18 @@ func setAutoStartNative(s *Settings, enabled bool) error {
 		return updateCron(s, enabled)
 	}
 	return fmt.Errorf("unsupported service backend")
+}
+
+func launchdLoaded(ctx context.Context) (bool, error) {
+	out, err := runCommand(ctx, "launchctl", "print", "system/"+Label)
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if (errors.As(err, &exit) && exit.ExitCode() == 113) || bytes.Contains(out, []byte("Could not find service")) {
+		return false, nil
+	}
+	return false, err
 }
 
 func startNative(ctx context.Context, s *Settings) error {
@@ -337,11 +354,15 @@ func startNative(ctx context.Context, s *Settings) error {
 		_, err := runCommand(ctx, "systemctl", "start", Name+".service")
 		return err
 	case Launchd:
-		if _, err := runCommand(ctx, "launchctl", "print", "system/"+Label); err != nil {
+		loaded, err := launchdLoaded(ctx)
+		if err != nil {
+			return err
+		}
+		if !loaded {
 			_, err = runCommand(ctx, "launchctl", "bootstrap", "system", filepath.Join(launchConfigurationDirectory, Label+".plist"))
 			return err
 		}
-		_, err := runCommand(ctx, "launchctl", "kickstart", "system/"+Label)
+		_, err = runCommand(ctx, "launchctl", "kickstart", "system/"+Label)
 		return err
 	case Cron:
 		return fmt.Errorf("cron only configures boot startup; run zadig-agent start to connect now")
@@ -360,11 +381,29 @@ func stopNative(ctx context.Context, s *Settings) error {
 		_, err := runCommand(ctx, "systemctl", "stop", Name+".service")
 		return err
 	case Launchd:
-		if _, err := runCommand(ctx, "launchctl", "print", "system/"+Label); err != nil {
-			return nil
+		ctx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		loaded, err := launchdLoaded(ctx)
+		if err != nil || !loaded {
+			return err
 		}
-		_, err := runCommand(ctx, "launchctl", "bootout", "system/"+Label)
-		return err
+		target := "system/" + Label
+		if _, err := runCommand(ctx, "launchctl", "bootout", target); err != nil {
+			return err
+		}
+		// bootout can return before launchd releases the old job. A subsequent
+		// start must bootstrap the new executable, never kickstart the old job.
+		for {
+			loaded, err := launchdLoaded(ctx)
+			if err != nil || !loaded {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("waiting for launchd to unload %s: %w", target, ctx.Err())
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
 	case Cron:
 		return nil
 	}

@@ -124,28 +124,58 @@ stop_existing_agent() {
     fi
     run_as_root "$tool" wait-for-stop
 }
-# A fresh running status is written by the new agent after a successful heartbeat.
+# New agents record the PID that completed the heartbeat, even if it arrived
+# before install returned. Older agents need a fresh config write instead.
 wait_for_heartbeat() {
     progress "Waiting for the new agent to connect to Zadig..."
     run_as_root touch "$backup/started"
+    since=$(date +%s)
+    report_at=5
     remaining=60
     while [ "$remaining" -gt 0 ]; do
-        sleep 1
-        if run_as_root test -e "$config_dir/.disconnected"; then
-            disconnected=yes
-            was_connected=no
-            fail 'Agent disconnected while waiting for a heartbeat'
-        fi
-        if run_as_root sh -c '
-            test "$1/agent_config.yaml" -nt "$2/started" &&
-            grep -q "^status: running$" "$1/agent_config.yaml"
-        ' sh "$config_dir" "$backup"; then
+        health=$(run_as_root sh -c '
+            if [ -e "$1/.disconnected" ]; then echo disconnected; exit; fi
+            file="$1/agent_config.yaml"
+            if [ -f "$file" ]; then
+                if test "$file" -nt "$2/started"; then echo fresh; fi
+                grep -E "^(status: (init|registered|running|abnormal|stop)|heartbeat_pid: [0-9]+)$" "$file" || :
+            fi
+        ' sh "$config_dir" "$backup" | awk '
+            /^disconnected$/ { status="disconnected" }
+            /^fresh$/ { fresh=1 }
+            /^status:/ { status=$2 }
+            /^heartbeat_pid:/ { pid=$2 }
+            END {
+                if (status == "running" && pid) print "pid:" pid
+                else if (status == "running" && fresh) print "legacy"
+                else if (status == "running" || !status) print "pending"
+                else print status
+            }
+        ')
+        elapsed=$(($(date +%s) - since))
+        case "$health" in
+            disconnected)
+                disconnected=yes
+                was_connected=no
+                fail 'Agent disconnected while waiting for a heartbeat' ;;
+            pid:*|legacy)
+                current=$(find_agent)
+                case "$current" in
+                    *:0) if [ "$health" = legacy ] || [ "$health" = "pid:${current%:*}" ]; then return 0; fi ;;
+                esac
+                health="waiting for matching process" ;;
+        esac
+        if [ "$elapsed" -ge "$report_at" ]; then
             current=$(find_agent)
-            case "$current" in *:0) return 0 ;; esac
+            pid=${current%:*}
+            progress "Waiting for heartbeat (${elapsed}s, agent PID: ${pid:-not running}, status: $health)..."
+            report_at=$((elapsed + 5))
         fi
+        [ "$elapsed" -lt 60 ] || break
         remaining=$((remaining - 1))
+        sleep 1
     done
-    fail 'New agent did not confirm a heartbeat within 60 seconds'
+    fail "New agent did not confirm a heartbeat within 60 seconds; check $config_dir/log/service.log and zadig-agent.log"
 }
 
 restore_agent() {
@@ -239,9 +269,16 @@ if [ -L "$agent" ] || { [ -e "$agent" ] && [ ! -f "$agent" ]; }; then
     fail 'Refusing to replace a non-regular agent file'
 fi
 previous=$(find_agent)
+config_dir=$(run_as_root sh -c 'echo ~root/.zadig-agent')
+launchd=no
+if [ "$platform" = darwin ] &&
+    run_as_root grep -Eq '"backend"[[:space:]]*:[[:space:]]*"launchd"' "$config_dir/service.json" 2>/dev/null; then
+    run_as_root grep -Eq '"executable"[[:space:]]*:[[:space:]]*"/usr/local/bin/zadig-agent"' "$config_dir/service.json" ||
+        fail 'Existing launchd service uses another executable; check service.json'
+    launchd=yes
+fi
 if [ -f "$agent" ]; then
     progress "Backing up the existing agent..."
-    config_dir=$(run_as_root sh -c 'echo ~root/.zadig-agent')
     backup=$(run_as_root mktemp -d /usr/local/bin/.zadig-agent-backup-XXXXXX)
     run_as_root cp -p "$agent" "$backup/previous"
     disconnected=no
@@ -254,7 +291,15 @@ if [ -f "$agent" ]; then
     fi
     rollback=yes
 fi
-stop_existing_agent "$previous" "$agent_stage"
+# Unload even a crash-looping service with no live PID. Stopping only the
+# process leaves launchd holding the previous binary's launch constraints.
+running_before_stop=$previous
+if [ "$launchd" = yes ]; then
+    progress "Unloading the previous Zadig Agent from launchd..."
+    run_as_root "$agent_stage" service stop
+    running_before_stop=$(find_agent)
+fi
+stop_existing_agent "$running_before_stop" "$agent_stage"
 if [ -n "$backup" ]; then
     # Snapshot configuration only after the old heartbeat writer has exited.
     for name in agent_config.yaml service.json; do
@@ -271,7 +316,7 @@ agent_stage=
 replaced=yes
 set -- install --server-url "$server_url" --token "$token"
 if [ -n "$workspace" ]; then set -- "$@" --work-dir "$workspace"; fi
-if [ -n "$backup" ] && run_as_root grep -Eq '"auto_start"[[:space:]]*:[[:space:]]*false' "$backup/service.json" 2>/dev/null; then
+if run_as_root grep -Eq '"auto_start"[[:space:]]*:[[:space:]]*false' "$config_dir/service.json" 2>/dev/null; then
     set -- "$@" --auto-start=false
 fi
 progress "Running agent setup..."

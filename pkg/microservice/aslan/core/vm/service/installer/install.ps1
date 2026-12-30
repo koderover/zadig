@@ -107,13 +107,30 @@ function Stop-ExistingAgent($tool, $service, $existingProcess) {
 function Wait-AgentHeartbeat {
   Show-InstallStage 'Waiting for the new agent to connect to Zadig...'
   $since = [DateTime]::UtcNow
+  $reportAt = 5
   while ([DateTime]::UtcNow -lt $since.AddSeconds(60)) {
-    Start-Sleep -Seconds 1
     if (Test-Path -LiteralPath $disconnect) { throw 'Agent disconnected while waiting for a heartbeat' }
     $file = Get-Item -LiteralPath $agentConfig -ErrorAction SilentlyContinue
-    if ($file -and $file.LastWriteTimeUtc -gt $since -and
-        (Select-String -LiteralPath $agentConfig -Pattern '^status: running\s*$' -Quiet -ErrorAction SilentlyContinue) -and
-        (Get-RunningAgent).ExecutablePath -eq $agent) { return }
+    $status = 'pending'
+    if ($file) {
+      $contents = Get-Content -Raw -LiteralPath $agentConfig -ErrorAction SilentlyContinue
+      if ($contents -match '(?m)^status: (init|registered|running|abnormal|stop)\r?$') { $status = $Matches[1] }
+      if ($status -eq 'running') {
+        $process = Get-RunningAgent
+        if ($process -and $process.ExecutablePath -eq $agent) {
+          if ($contents -match '(?m)^heartbeat_pid: (\d+)\r?$') {
+            if ($process.ProcessId -eq [int]$Matches[1]) { return }
+          } elseif ($file.LastWriteTimeUtc -gt $since) { return }
+        }
+        $status = 'waiting for matching heartbeat'
+      }
+    }
+    $elapsed = [int][Math]::Floor(([DateTime]::UtcNow - $since).TotalSeconds)
+    if ($elapsed -ge $reportAt) {
+      Show-InstallStage "Waiting for heartbeat (${elapsed}s, status: $status)..."
+      $reportAt = $elapsed + 5
+    }
+    Start-Sleep -Seconds 1
   }
   throw 'New agent did not confirm a heartbeat within 60 seconds'
 }

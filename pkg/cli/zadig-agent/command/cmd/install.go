@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentconfig "github.com/koderover/zadig/v2/pkg/cli/zadig-agent/config"
+	"github.com/koderover/zadig/v2/pkg/cli/zadig-agent/internal/common"
 	"github.com/koderover/zadig/v2/pkg/cli/zadig-agent/pkg/daemon"
 	"github.com/koderover/zadig/v2/pkg/cli/zadig-agent/pkg/updater"
 	"github.com/spf13/cobra"
@@ -36,6 +37,8 @@ func init() {
 		if err := startPreRun(server, token, workdir); err != nil {
 			return err
 		}
+		// Invalidate the previous process's heartbeat while holding the instance lock.
+		agentconfig.SetAgentStatus(common.AGENT_STATUS_INIT)
 		if err := agentconfig.SetConnectionAllowed(true); err != nil {
 			return err
 		}
