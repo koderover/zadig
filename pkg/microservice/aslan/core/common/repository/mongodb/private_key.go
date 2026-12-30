@@ -188,6 +188,12 @@ func (c *PrivateKeyColl) Update(id string, args *models.PrivateKey) error {
 	return err
 }
 
+// Agent updates must leave project scopes untouched, including missing and explicitly empty scopes.
+func (c *PrivateKeyColl) UpdateAgentFields(id primitive.ObjectID, fields bson.M) error {
+	_, err := c.UpdateOne(context.TODO(), bson.M{"_id": id}, bson.M{"$set": fields})
+	return err
+}
+
 func (c *PrivateKeyColl) Delete(id string) error {
 	oid, err := primitive.ObjectIDFromHex(id)
 	if err != nil {

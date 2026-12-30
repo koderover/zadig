@@ -53,6 +53,7 @@ type Migration struct {
 	Migration510LarkPreferredUsernameClaim      bool               `bson:"migration_510_lark_preferred_username_claim"`
 	Migration510DockerBuildProxy                bool               `bson:"migration_510_docker_build_proxy"`
 	Migration510WorkflowJobPolicies             bool               `bson:"migration_510_workflow_job_policies"`
+	Migration510HostProjects                    bool               `bson:"migration_510_host_projects"`
 	Error                                       string             `bson:"error"`
 }
 

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.uber.org/zap"
@@ -56,11 +57,11 @@ func GetAgentAccessCmd(vmID string, logger *zap.SugaredLogger) (*AgentAccessCmds
 	}
 	if vm.Agent.Token == "" {
 		vm.Agent.Token = GenerateAgentToken()
-	}
-	err = commonrepo.NewPrivateKeyColl().Update(vm.ID.Hex(), vm)
-	if err != nil {
-		logger.Errorf("failed to update vm %s, error: %s", vmID, err)
-		return nil, fmt.Errorf("failed to update vm %s, error: %s", vmID, err)
+		err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, bson.M{"agent.token": vm.Agent.Token})
+		if err != nil {
+			logger.Errorf("failed to update vm %s, error: %s", vmID, err)
+			return nil, fmt.Errorf("failed to update vm %s, error: %s", vmID, err)
+		}
 	}
 
 	return GenerateAgentAccessCmds(vm)
@@ -77,10 +78,9 @@ func OfflineVM(idString, user string, logger *zap.SugaredLogger) error {
 		return e.ErrOfflineZadigVM.AddErr(fmt.Errorf("vm %s not exists", idString))
 	}
 
-	vm.Status = setting.VMOffline
-	vm.UpdateBy = user
-	vm.UpdateTime = time.Now().Unix()
-	err = commonrepo.NewPrivateKeyColl().Update(idString, vm)
+	err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, bson.M{
+		"status": setting.VMOffline, "update_by": user, "update_time": time.Now().Unix(),
+	})
 	if err != nil {
 		logger.Errorf("failed to offline vm %s, error: %s", idString, err)
 		return e.ErrOfflineZadigVM.AddErr(fmt.Errorf("failed to offline vm %s, error: %s", idString, err))
@@ -104,10 +104,9 @@ func RecoveryVM(idString, user string, logger *zap.SugaredLogger) (*RecoveryAgen
 		return nil, e.ErrRecoveryZadigVM.AddErr(fmt.Errorf("vm %s not exists", idString))
 	}
 
-	vm.Status = setting.VMAbnormal
-	vm.UpdateBy = user
-	vm.UpdateTime = time.Now().Unix()
-	err = commonrepo.NewPrivateKeyColl().Update(idString, vm)
+	err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, bson.M{
+		"status": setting.VMAbnormal, "update_by": user, "update_time": time.Now().Unix(),
+	})
 	if err != nil {
 		logger.Errorf("failed to recovery vm %s, error: %s", idString, err)
 		return nil, e.ErrRecoveryZadigVM.AddErr(fmt.Errorf("failed to recovery vm %s, error: %s", idString, err))
@@ -311,10 +310,9 @@ func generateAgentUpgradeCmd(vm *commonmodels.PrivateKey, logger *zap.SugaredLog
 		}
 	}
 
-	if vm.Agent != nil {
-		vm.Agent.AgentVersion = version
-	}
-	err = commonrepo.NewPrivateKeyColl().Update(vm.ID.Hex(), vm)
+	err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, bson.M{
+		"agent.agent_version": version, "update_by": vm.UpdateBy, "update_time": vm.UpdateTime,
+	})
 	if err != nil {
 		logger.Errorf("failed to upgrade vm agent %s, error: %s", vm.ID.Hex(), err)
 		return nil, e.ErrUpgradeZadigVMAgent.AddErr(fmt.Errorf("failed to upgrade vm agent %s, error: %s", vm.ID.Hex(), err))
@@ -362,7 +360,10 @@ func ListVMLabels(projectKey string, logger *zap.SugaredLogger) ([]string, error
 
 	labelSet := sets.NewString()
 	for _, vm := range vms {
-		if vm.ProjectName != "" && vm.ProjectName != projectKey {
+		if projectKey == "" && vm.ProjectName != "" {
+			continue
+		}
+		if projectKey != "" && !vm.IsAvailableToProject(projectKey) {
 			continue
 		}
 
@@ -390,9 +391,9 @@ func RegisterAgent(args *RegisterAgentRequest, logger *zap.SugaredLogger) (*Regi
 		return nil, err
 	}
 
-	vm.Status = setting.VMRegistered
+	fields := bson.M{"status": setting.VMRegistered}
 	if args.Parameters != nil {
-		vm.VMInfo = &commonmodels.VMInfo{
+		fields["vm_info"] = &commonmodels.VMInfo{
 			Platform:      args.Parameters.OS,
 			Architecture:  args.Parameters.Arch,
 			MemeryTotal:   args.Parameters.MemTotal,
@@ -404,7 +405,7 @@ func RegisterAgent(args *RegisterAgentRequest, logger *zap.SugaredLogger) (*Regi
 		}
 
 		if vm.IP == "" && args.Parameters.IP != "" {
-			vm.IP = args.Parameters.IP
+			fields["ip"] = args.Parameters.IP
 		}
 
 		if vm.Agent == nil {
@@ -413,8 +414,11 @@ func RegisterAgent(args *RegisterAgentRequest, logger *zap.SugaredLogger) (*Regi
 		}
 		vm.Agent.AgentVersion = args.Parameters.AgentVersion
 		updateAgentVersionStatus(vm.Agent, logger)
+		fields["agent.agent_version"] = vm.Agent.AgentVersion
+		fields["agent.zadig_version"] = vm.Agent.ZadigVersion
+		fields["agent.need_update"] = vm.Agent.NeedUpdate
 	}
-	err = commonrepo.NewPrivateKeyColl().Update(vm.ID.Hex(), vm)
+	err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, fields)
 	if err != nil {
 		logger.Errorf("failed to update vm %s, error: %s", args.Token, err)
 		return nil, err
@@ -480,28 +484,32 @@ func Heartbeat(args *HeartbeatRequest, logger *zap.SugaredLogger) (*HeartbeatRes
 		return resp, nil
 	}
 
-	vm.Status = setting.VMNormal
-	if args.Parameters != nil && vm.VMInfo != nil {
-		vm.VMInfo.MemeryTotal = args.Parameters.MemTotal
-		vm.VMInfo.UsedMemery = args.Parameters.UsedMem
-		vm.VMInfo.DiskSpace = args.Parameters.DiskSpace
-		vm.VMInfo.FreeDiskSpace = args.Parameters.FreeDiskSpace
-	}
-	vm.UpdateBy = setting.SystemUser
-	vm.UpdateTime = time.Now().Unix()
-
-	// set vm heartbeat time
 	if vm.Agent == nil {
 		logger.Errorf("zadig server vm %s agent is nil in db", vm.Name)
 		return nil, fmt.Errorf("zadig server vm %s agent is nil in db", args.Token)
 	}
-	vm.Agent.LastHeartbeatTime = time.Now().Unix()
+	now := time.Now().Unix()
+	fields := bson.M{
+		"status":                    setting.VMNormal,
+		"update_by":                 setting.SystemUser,
+		"update_time":               now,
+		"agent.last_heartbeat_time": now,
+	}
+	if args.Parameters != nil && vm.VMInfo != nil {
+		fields["vm_info.memery_total"] = args.Parameters.MemTotal
+		fields["vm_info.used_memery"] = args.Parameters.UsedMem
+		fields["vm_info.disk_space"] = args.Parameters.DiskSpace
+		fields["vm_info.free_disk_space"] = args.Parameters.FreeDiskSpace
+	}
 	if args.Parameters != nil && args.Parameters.AgentVersion != "" {
 		vm.Agent.AgentVersion = args.Parameters.AgentVersion
+		fields["agent.agent_version"] = vm.Agent.AgentVersion
 	}
 	updateAgentVersionStatus(vm.Agent, logger)
+	fields["agent.zadig_version"] = vm.Agent.ZadigVersion
+	fields["agent.need_update"] = vm.Agent.NeedUpdate
 
-	err = commonrepo.NewPrivateKeyColl().Update(vm.ID.Hex(), vm)
+	err = commonrepo.NewPrivateKeyColl().UpdateAgentFields(vm.ID, fields)
 	if err != nil {
 		logger.Errorf("failed to update vm %s, error: %s", args.Token, err)
 		return nil, fmt.Errorf("failed to update vm %s, error: %s", args.Token, err)
