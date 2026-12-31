@@ -61,31 +61,32 @@ func MergeHelmValues(oldVals, newVals map[string]interface{}) map[string]interfa
 	return result
 }
 
+func upsertOverrideKV(kvs []*helmtool.KV, kv *helmtool.KV) []*helmtool.KV {
+	if kv == nil || kv.Key == "" {
+		return kvs
+	}
+	for i := len(kvs) - 1; i >= 0; i-- {
+		if kvs[i].Key == kv.Key {
+			kvs[i].Value = kv.Value
+			return kvs
+		}
+	}
+	return append(kvs, &helmtool.KV{Key: kv.Key, Value: kv.Value})
+}
+
 // MergeOverrideKVStrings merges Helm --set values by key. Values in overlay
 // take precedence over values in base. This is used when a request only
 // contains user-editable values: environment-persisted values must remain in
 // the result when they are omitted from the request.
 func MergeOverrideKVStrings(base, overlay string) (string, error) {
 	merged := make([]*helmtool.KV, 0)
-	upsert := func(kv *helmtool.KV) {
-		if kv == nil || kv.Key == "" {
-			return
-		}
-		for i := len(merged) - 1; i >= 0; i-- {
-			if merged[i].Key == kv.Key {
-				merged[i].Value = kv.Value
-				return
-			}
-		}
-		merged = append(merged, kv)
-	}
 	decode := func(values string) error {
 		kvs := make([]*helmtool.KV, 0)
 		if err := json.Unmarshal([]byte(values), &kvs); err != nil {
 			return err
 		}
 		for _, kv := range kvs {
-			upsert(kv)
+			merged = upsertOverrideKV(merged, kv)
 		}
 		return nil
 	}
@@ -180,15 +181,6 @@ func buildHelmOverrideKVs(taskOrigin string, configs []*commonmodels.DeployVaria
 	}
 
 	result := make([]*helmtool.KV, 0)
-	upsert := func(kv *helmtool.KV) {
-		for i := len(result) - 1; i >= 0; i-- {
-			if result[i].Key == kv.Key {
-				result[i].Value = kv.Value
-				return
-			}
-		}
-		result = append(result, &helmtool.KV{Key: kv.Key, Value: kv.Value})
-	}
 
 	if len(runtimeKeys) > 0 {
 		inputKVs, err := decodeOverrideKVString(taskOrigin)
@@ -200,13 +192,13 @@ func buildHelmOverrideKVs(taskOrigin string, configs []*commonmodels.DeployVaria
 				continue
 			}
 			if _, ok := runtimeKeys[kv.Key]; ok {
-				upsert(kv)
+				result = upsertOverrideKV(result, kv)
 			}
 		}
 	}
 
 	for _, cfg := range otherConfigs {
-		upsert(&helmtool.KV{Key: cfg.VariableKey, Value: cfg.Value})
+		result = upsertOverrideKV(result, &helmtool.KV{Key: cfg.VariableKey, Value: cfg.Value})
 	}
 
 	if len(result) == 0 {
@@ -226,13 +218,12 @@ func buildHelmOverrideKVs(taskOrigin string, configs []*commonmodels.DeployVaria
 // trimmed to match job runtime variable rendering; when strict is false,
 // unresolved expressions are preserved for later execution-time resolution.
 func RenderHelmOverrideKVs(origin string, variables map[string]string, strict bool) (string, error) {
-	trimmed := strings.TrimSpace(origin)
-	if trimmed == "" || trimmed == "null" {
-		return "", nil
-	}
-	var kvs []*helmtool.KV
-	if err := json.Unmarshal([]byte(trimmed), &kvs); err != nil {
+	kvs, err := decodeOverrideKVString(origin)
+	if err != nil {
 		return "", fmt.Errorf("failed to decode helm override values: %w", err)
+	}
+	if len(kvs) == 0 {
+		return "", nil
 	}
 
 	normalizedVars := commonutil.WorkflowGlobalContextToKeyMap(variables)
