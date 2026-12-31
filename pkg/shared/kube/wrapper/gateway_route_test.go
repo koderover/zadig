@@ -17,8 +17,6 @@ limitations under the License.
 package wrapper
 
 import (
-	"encoding/json"
-	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,7 +25,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/setting"
 )
 
-func TestParseGatewayRoute_HTTPRouteAndZeroWeight(t *testing.T) {
+func TestParseGatewayRoute_HTTPRoute(t *testing.T) {
 	u := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "gateway.networking.k8s.io/v1",
@@ -36,7 +34,6 @@ func TestParseGatewayRoute_HTTPRouteAndZeroWeight(t *testing.T) {
 				"name":              "order-http-route",
 				"namespace":         "prod-env",
 				"creationTimestamp": "2026-12-20T10:00:00Z",
-				"labels":            map[string]interface{}{"app": "order"},
 			},
 			"spec": map[string]interface{}{
 				"hostnames": []interface{}{"api.example.com"},
@@ -49,28 +46,9 @@ func TestParseGatewayRoute_HTTPRouteAndZeroWeight(t *testing.T) {
 				},
 				"rules": []interface{}{
 					map[string]interface{}{
-						"matches": []interface{}{
-							map[string]interface{}{
-								"path":   map[string]interface{}{"type": "PathPrefix", "value": "/api/v1/orders"},
-								"method": "GET",
-								"headers": []interface{}{
-									map[string]interface{}{"type": "Exact", "name": "x-env", "value": "canary"},
-								},
-							},
-						},
 						"backendRefs": []interface{}{
-							map[string]interface{}{"name": "order-svc", "port": int64(8080), "weight": int64(100)},
-							map[string]interface{}{"name": "order-drained", "port": int64(8080), "weight": int64(0)},
-						},
-					},
-				},
-			},
-			"status": map[string]interface{}{
-				"parents": []interface{}{
-					map[string]interface{}{
-						"conditions": []interface{}{
-							map[string]interface{}{"type": "Accepted", "status": "True", "reason": "Accepted"},
-							map[string]interface{}{"type": "ResolvedRefs", "status": "False", "reason": "BackendNotFound", "message": "Service order-drained not found"},
+							map[string]interface{}{"name": "order-svc", "port": int64(8080)},
+							map[string]interface{}{"name": "order-canary", "port": int64(8080)},
 						},
 					},
 				},
@@ -85,22 +63,11 @@ func TestParseGatewayRoute_HTTPRouteAndZeroWeight(t *testing.T) {
 	if route.Kind != setting.HTTPRoute || route.Name != "order-http-route" || route.Namespace != "prod-env" {
 		t.Fatalf("unexpected route identity: %+v", route)
 	}
-	if len(route.Rules) != 1 || len(route.Rules[0].BackendRefs) != 2 {
-		t.Fatalf("unexpected rules: %+v", route.Rules)
+	if len(route.Hostnames) != 1 || route.Hostnames[0] != "api.example.com" {
+		t.Fatalf("unexpected hostnames: %+v", route.Hostnames)
 	}
-	b0, b1 := route.Rules[0].BackendRefs[0], route.Rules[0].BackendRefs[1]
-	if b0.Weight == nil || *b0.Weight != 100 {
-		t.Fatalf("expected weight 100, got %+v", b0.Weight)
-	}
-	if b1.Weight == nil || *b1.Weight != 0 {
-		t.Fatalf("expected explicit weight 0 to be preserved, got %+v", b1.Weight)
-	}
-	bs, err := json.Marshal(b1)
-	if err != nil || !strings.Contains(string(bs), `"weight":0`) {
-		t.Fatalf("expected JSON to preserve explicit weight:0, got %s (err=%v)", string(bs), err)
-	}
-	if route.Status == nil || !route.Status.Accepted || route.Status.ResolvedRefs || route.Status.Reason != "BackendNotFound" {
-		t.Fatalf("unexpected status: %+v", route.Status)
+	if len(route.BackendRefs) != 2 || route.BackendRefs[0].ServiceName != "order-svc" || route.BackendRefs[0].Kind != setting.Service || route.BackendRefs[0].Namespace != "prod-env" {
+		t.Fatalf("unexpected backendRefs: %+v", route.BackendRefs)
 	}
 }
 
@@ -158,32 +125,26 @@ func TestEnrichGatewayRouteWithGateways_ListenerMatching(t *testing.T) {
 		t.Fatalf("expected gateway address 10.0.0.10, got %+v", ref0.Addresses)
 	}
 
-	// Non-Gateway API group parentRef must NOT be enriched
 	ref1 := route.ParentRefs[1]
 	if ref1.Protocol != "" || ref1.GatewayPort != 0 || len(ref1.Addresses) != 0 {
 		t.Fatalf("expected non-gateway-api group parentRef to be skipped, got %+v", ref1)
 	}
 }
 
-func TestParseGatewayRoute_GRPCRouteFallbackHostname(t *testing.T) {
+func TestParseGatewayRoute_FallbackHostnameFromGateway(t *testing.T) {
 	u := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "gateway.networking.k8s.io/v1",
-			"kind":       "GRPCRoute",
-			"metadata":   map[string]interface{}{"name": "order-grpc", "namespace": "prod-env"},
+			"kind":       "HTTPRoute",
+			"metadata":   map[string]interface{}{"name": "order-http", "namespace": "prod-env"},
 			"spec": map[string]interface{}{
 				"parentRefs": []interface{}{
-					map[string]interface{}{"name": "shared-gw", "namespace": "gateway-system", "sectionName": "grpc"},
+					map[string]interface{}{"name": "shared-gw", "namespace": "gateway-system", "sectionName": "https"},
 				},
 				"rules": []interface{}{
 					map[string]interface{}{
-						"matches": []interface{}{
-							map[string]interface{}{
-								"method": map[string]interface{}{"type": "Exact", "service": "order.OrderService", "method": "CreateOrder"},
-							},
-						},
 						"backendRefs": []interface{}{
-							map[string]interface{}{"name": "order-grpc-svc", "port": int64(9090)},
+							map[string]interface{}{"name": "order-svc", "port": int64(8080)},
 						},
 					},
 				},
@@ -201,16 +162,12 @@ func TestParseGatewayRoute_GRPCRouteFallbackHostname(t *testing.T) {
 			Name:      "shared-gw",
 			Addresses: []string{"10.0.0.10"},
 			Listeners: []GatewayListenerInfo{
-				{Name: "grpc", Hostname: "grpc.example.com", Protocol: "HTTPS", Port: 443},
+				{Name: "https", Hostname: "api.example.com", Protocol: "HTTPS", Port: 443},
 			},
 		},
 	})
 
-	gm := route.Rules[0].Matches[0]
-	if gm.GRPCService != "order.OrderService" || gm.GRPCMethod != "CreateOrder" || gm.GRPCMethodType != "Exact" {
-		t.Fatalf("unexpected grpc match: %+v", gm)
-	}
-	if len(route.Hostnames) != 1 || route.Hostnames[0] != "grpc.example.com" {
+	if len(route.Hostnames) != 1 || route.Hostnames[0] != "api.example.com" {
 		t.Fatalf("expected fallback hostname from gateway listener, got %+v", route.Hostnames)
 	}
 }

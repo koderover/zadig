@@ -150,7 +150,6 @@ const (
 	GatewayAPIGroup       = "gateway.networking.k8s.io"
 	Gateway               = "Gateway"
 	HTTPRoute             = "HTTPRoute"
-	GRPCRoute             = "GRPCRoute"
 	PersistentVolumeClaim = "PersistentVolumeClaim"
 	Service               = "Service"
 	Deployment            = "Deployment"

@@ -446,7 +446,7 @@ func (k *K8sService) listGroupServices(allServices []*commonmodels.ProductServic
 
 	var gatewayRoutes []*resource.GatewayRoute
 	if apiReader, readerErr := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(productInfo.ClusterID); readerErr == nil {
-		gatewayRoutes = commonservice.ListEnrichedGatewayRoutes(productInfo.ClusterID, productInfo.Namespace, "", apiReader, cls.Discovery(), k.log)
+		gatewayRoutes = commonservice.ListEnrichedGatewayRoutes(productInfo.ClusterID, productInfo.Namespace, apiReader, cls.Discovery(), k.log)
 	} else {
 		log.Warnf("Failed to get api reader for cluster %s: %s", productInfo.ClusterID, readerErr)
 	}

@@ -53,7 +53,6 @@ func TestGatewayRoutes_PodTemplateMatchingAndOnDemandGatewayCache(t *testing.T) 
 					APIResources: []metav1.APIResource{
 						{Kind: setting.Gateway},
 						{Kind: setting.HTTPRoute},
-						{Kind: setting.GRPCRoute},
 					},
 				},
 			},
@@ -93,17 +92,17 @@ func TestGatewayRoutes_PodTemplateMatchingAndOnDemandGatewayCache(t *testing.T) 
 		},
 	}
 
-	grpcRoute := &unstructured.Unstructured{
+	httpRoute2 := &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "gateway.networking.k8s.io/v1",
-			"kind":       "GRPCRoute",
-			"metadata":   map[string]interface{}{"name": "app-grpc", "namespace": "biz-env"},
+			"kind":       "HTTPRoute",
+			"metadata":   map[string]interface{}{"name": "app-admin", "namespace": "biz-env"},
 			"spec": map[string]interface{}{
-				"hostnames":  []interface{}{"grpc.example.com"},
+				"hostnames":  []interface{}{"admin.example.com"},
 				"parentRefs": []interface{}{map[string]interface{}{"name": "public-gw", "namespace": "gateway-system", "sectionName": "https"}},
 				"rules": []interface{}{
 					map[string]interface{}{
-						"backendRefs": []interface{}{map[string]interface{}{"name": "app-grpc-svc", "port": int64(9090)}},
+						"backendRefs": []interface{}{map[string]interface{}{"name": "app-admin-svc", "port": int64(9090)}},
 					},
 				},
 			},
@@ -113,11 +112,11 @@ func TestGatewayRoutes_PodTemplateMatchingAndOnDemandGatewayCache(t *testing.T) 
 	reader := &countingReader{
 		Reader: fake.NewClientBuilder().
 			WithScheme(runtime.NewScheme()).
-			WithObjects(sharedGW, httpRoute, grpcRoute).
+			WithObjects(sharedGW, httpRoute, httpRoute2).
 			Build(),
 	}
 
-	routes := ListEnrichedGatewayRoutes("cluster-svc-test", "biz-env", "", reader, disc, zap.NewNop().Sugar())
+	routes := ListEnrichedGatewayRoutes("cluster-svc-test", "biz-env", reader, disc, zap.NewNop().Sugar())
 	if len(routes) != 2 {
 		t.Fatalf("expected 2 enriched routes, got %d", len(routes))
 	}
@@ -142,7 +141,7 @@ func TestGatewayRoutes_PodTemplateMatchingAndOnDemandGatewayCache(t *testing.T) 
 			Spec:       corev1.ServiceSpec{Selector: map[string]string{"version": "v1"}},
 		},
 		{
-			ObjectMeta: metav1.ObjectMeta{Name: "app-grpc-svc", Namespace: "biz-env"},
+			ObjectMeta: metav1.ObjectMeta{Name: "app-admin-svc", Namespace: "biz-env"},
 			Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "demo"}},
 		},
 		{
@@ -153,13 +152,13 @@ func TestGatewayRoutes_PodTemplateMatchingAndOnDemandGatewayCache(t *testing.T) 
 	}
 
 	matchedSvcs := MatchWorkloadServiceNames([]*Workload{workload}, allServices)
-	if !matchedSvcs.Equal(sets.New("app-v1-svc", "app-grpc-svc")) {
-		t.Fatalf("expected both app-v1-svc and app-grpc-svc (and not selectorless svc), got %+v", matchedSvcs.UnsortedList())
+	if !matchedSvcs.Equal(sets.New("app-v1-svc", "app-admin-svc")) {
+		t.Fatalf("expected both app-v1-svc and app-admin-svc (and not selectorless svc), got %+v", matchedSvcs.UnsortedList())
 	}
 
 	// FilterGatewayRoutes deduplicates declared + service-matched routes and preserves Kind/Name order
 	filtered := FilterGatewayRoutes(routes, "biz-env", matchedSvcs, sets.New("HTTPRoute/app-http"))
-	if len(filtered) != 2 || filtered[0].Kind != setting.GRPCRoute || filtered[1].Kind != setting.HTTPRoute {
-		t.Fatalf("expected 2 sorted deduplicated routes, got %+v", filtered)
+	if len(filtered) != 2 || filtered[0].Name != "app-admin" || filtered[1].Name != "app-http" {
+		t.Fatalf("expected 2 sorted deduplicated routes [app-admin, app-http], got %+v", filtered)
 	}
 }

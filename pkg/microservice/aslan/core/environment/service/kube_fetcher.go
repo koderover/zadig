@@ -124,11 +124,9 @@ type ResourceIngress struct {
 
 type ResourceGatewayRoute struct {
 	*ResourceCommon
-	Kind       string                       `json:"kind"`
-	Hostnames  []string                     `json:"hostnames"`
-	ParentRefs []resource.GatewayParentRef  `json:"parent_refs"`
-	Rules      []resource.GatewayRouteRule  `json:"rules"`
-	Status     *resource.GatewayRouteStatus `json:"status,omitempty"`
+	Kind       string                      `json:"kind"`
+	Hostnames  []string                    `json:"hostnames"`
+	ParentRefs []resource.GatewayParentRef `json:"parent_refs"`
 }
 
 type ResourcePVC struct {
@@ -580,7 +578,7 @@ func ListIngressOverview(page, pageSize int, clusterID, namespace string, kc cli
 	return resp.handlePageFilter(page, pageSize), nil
 }
 
-func ListGatewayRouteOverview(page, pageSize int, clusterID, namespace, routeKind string, log *zap.SugaredLogger) (*K8sResourceResp, error) {
+func ListGatewayRouteOverview(page, pageSize int, clusterID, namespace string, log *zap.SugaredLogger) (*K8sResourceResp, error) {
 	cliSet, err := clientmanager.NewKubeClientManager().GetKubernetesClientSet(clusterID)
 	if err != nil {
 		return nil, err
@@ -590,7 +588,7 @@ func ListGatewayRouteOverview(page, pageSize int, clusterID, namespace, routeKin
 		return nil, err
 	}
 
-	routes, gvks := commonservice.ListGatewayRoutes(clusterID, namespace, routeKind, apiReader, cliSet.Discovery(), log)
+	routes, gvks := commonservice.ListGatewayRoutes(clusterID, namespace, apiReader, cliSet.Discovery(), log)
 	sort.SliceStable(routes, func(i, j int) bool {
 		return routes[i].CreationTime < routes[j].CreationTime
 	})
@@ -613,8 +611,6 @@ func ListGatewayRouteOverview(page, pageSize int, clusterID, namespace, routeKin
 			Kind:       r.Kind,
 			Hostnames:  r.Hostnames,
 			ParentRefs: r.ParentRefs,
-			Rules:      r.Rules,
-			Status:     r.Status,
 		})
 	}
 

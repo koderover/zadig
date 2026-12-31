@@ -248,7 +248,7 @@ func attachGatewayRoutes(clusterID, namespace string, serviceNames, declaredRout
 		log.Warnf("Failed to get api reader for cluster %s: %s", clusterID, err)
 		return make([]*internalresource.GatewayRoute, 0)
 	}
-	allRoutes, gvks := commonservice.ListGatewayRoutes(clusterID, namespace, "", apiReader, clientset.Discovery(), log)
+	allRoutes, gvks := commonservice.ListGatewayRoutes(clusterID, namespace, apiReader, clientset.Discovery(), log)
 	matched := commonservice.FilterGatewayRoutes(allRoutes, namespace, serviceNames, declaredRoutes)
 	commonservice.EnrichGatewayRoutes(clusterID, matched, gvks[setting.Gateway], apiReader, log)
 	return matched

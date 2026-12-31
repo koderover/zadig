@@ -17,68 +17,30 @@ limitations under the License.
 package resource
 
 type GatewayRoute struct {
-	Name         string              `json:"name"`
-	Namespace    string              `json:"namespace"`
-	Kind         string              `json:"kind"`
-	APIVersion   string              `json:"api_version"`
-	Labels       map[string]string   `json:"labels,omitempty"`
-	Hostnames    []string            `json:"hostnames"`
-	ParentRefs   []GatewayParentRef  `json:"parent_refs"`
-	Rules        []GatewayRouteRule  `json:"rules"`
-	Status       *GatewayRouteStatus `json:"status,omitempty"`
-	Age          string              `json:"age"`
-	CreationTime string              `json:"creation_time,omitempty"`
+	Name         string                `json:"name"`
+	Namespace    string                `json:"-"`
+	Kind         string                `json:"kind"`
+	Hostnames    []string              `json:"hostnames"`
+	ParentRefs   []GatewayParentRef    `json:"parent_refs"`
+	BackendRefs  []GatewayRouteBackend `json:"-"`
+	CreationTime string                `json:"creation_time,omitempty"`
 }
 
 type GatewayParentRef struct {
-	Group       string   `json:"group,omitempty"`
-	Kind        string   `json:"kind,omitempty"`
+	Group       string   `json:"-"`
+	Kind        string   `json:"-"`
 	Namespace   string   `json:"namespace,omitempty"`
 	Name        string   `json:"name"`
-	SectionName string   `json:"section_name,omitempty"`
-	Port        int32    `json:"port,omitempty"`
+	SectionName string   `json:"-"`
+	Port        int32    `json:"-"`
 	Addresses   []string `json:"addresses,omitempty"`
 	Protocol    string   `json:"protocol,omitempty"`
 	GatewayPort int32    `json:"gateway_port,omitempty"`
 }
 
-type GatewayRouteRule struct {
-	Matches     []GatewayRouteMatch   `json:"matches,omitempty"`
-	BackendRefs []GatewayRouteBackend `json:"backend_refs"`
-}
-
-type GatewayRouteMatch struct {
-	// HTTPRoute match fields
-	PathType string `json:"path_type,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Method   string `json:"method,omitempty"`
-	// GRPCRoute match fields
-	GRPCMethodType string `json:"grpc_method_type,omitempty"`
-	GRPCService    string `json:"grpc_service,omitempty"`
-	GRPCMethod     string `json:"grpc_method,omitempty"`
-	// Common match fields
-	Headers     []GatewayRouteNameValue `json:"headers,omitempty"`
-	QueryParams []GatewayRouteNameValue `json:"query_params,omitempty"`
-}
-
-type GatewayRouteNameValue struct {
-	Type  string `json:"type,omitempty"`
-	Name  string `json:"name"`
-	Value string `json:"value"`
-}
-
 type GatewayRouteBackend struct {
-	Group       string `json:"group,omitempty"`
-	Kind        string `json:"kind,omitempty"`
-	ServiceName string `json:"service_name"`
-	Namespace   string `json:"namespace,omitempty"`
-	Port        int32  `json:"port,omitempty"`
-	Weight      *int32 `json:"weight,omitempty"`
-}
-
-type GatewayRouteStatus struct {
-	Accepted     bool   `json:"accepted"`
-	ResolvedRefs bool   `json:"resolved_refs"`
-	Reason       string `json:"reason,omitempty"`
-	Message      string `json:"message,omitempty"`
+	Group       string
+	Kind        string
+	ServiceName string
+	Namespace   string
 }

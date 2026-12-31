@@ -1613,7 +1613,7 @@ func GetServiceImpl(serviceName string, serviceTmpl *commonmodels.Service, workL
 				}
 
 				ret.Services = append(ret.Services, wrapper.Service(svc).Resource())
-			case setting.HTTPRoute, setting.GRPCRoute:
+			case setting.HTTPRoute:
 				ret.DeclaredGatewayRoutes.Insert(u.GetKind() + "/" + u.GetName())
 			}
 		}

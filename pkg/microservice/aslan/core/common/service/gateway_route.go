@@ -34,14 +34,14 @@ import (
 	"github.com/koderover/zadig/v2/pkg/tool/kube/getter"
 )
 
-// ListGatewayRoutes lists and parses HTTPRoute and/or GRPCRoute objects in namespace (sorted by Kind, Name)
+// ListGatewayRoutes lists and parses HTTPRoute objects in namespace (sorted by Kind, Name)
 // and returns the discovered GVK map so callers can enrich only filtered/paginated routes without re-running discovery.
-func ListGatewayRoutes(clusterID, namespace, routeKind string, reader client.Reader, disc discovery.DiscoveryInterface, log *zap.SugaredLogger) ([]*resource.GatewayRoute, getter.GatewayAPIGVKs) {
+func ListGatewayRoutes(clusterID, namespace string, reader client.Reader, disc discovery.DiscoveryInterface, log *zap.SugaredLogger) ([]*resource.GatewayRoute, getter.GatewayAPIGVKs) {
 	if reader == nil || disc == nil {
 		return make([]*resource.GatewayRoute, 0), nil
 	}
 
-	rawRoutes, gvks, err := getter.ListUnstructuredGatewayRoutes(clusterID, namespace, routeKind, reader, disc)
+	rawRoutes, gvks, err := getter.ListUnstructuredGatewayRoutes(clusterID, namespace, reader, disc)
 	if err != nil && log != nil {
 		log.Warnf("Failed to list gateway routes in namespace %s (cluster %s): %s", namespace, clusterID, err)
 	}
@@ -116,9 +116,9 @@ func EnrichGatewayRoutes(clusterID string, routes []*resource.GatewayRoute, gate
 	}
 }
 
-// ListEnrichedGatewayRoutes lists, parses, and enriches HTTPRoute/GRPCRoute objects in namespace.
-func ListEnrichedGatewayRoutes(clusterID, namespace, routeKind string, reader client.Reader, disc discovery.DiscoveryInterface, log *zap.SugaredLogger) []*resource.GatewayRoute {
-	routes, gvks := ListGatewayRoutes(clusterID, namespace, routeKind, reader, disc, log)
+// ListEnrichedGatewayRoutes lists, parses, and enriches HTTPRoute objects in namespace.
+func ListEnrichedGatewayRoutes(clusterID, namespace string, reader client.Reader, disc discovery.DiscoveryInterface, log *zap.SugaredLogger) []*resource.GatewayRoute {
+	routes, gvks := ListGatewayRoutes(clusterID, namespace, reader, disc, log)
 	EnrichGatewayRoutes(clusterID, routes, gvks[setting.Gateway], reader, log)
 	return routes
 }
@@ -178,17 +178,15 @@ func routeMatchesServices(route *resource.GatewayRoute, namespace string, servic
 	if services.Len() == 0 {
 		return false
 	}
-	for _, rule := range route.Rules {
-		for _, backend := range rule.BackendRefs {
-			if backend.Group != "" || (backend.Kind != "" && backend.Kind != setting.Service) {
-				continue
-			}
-			if namespace != "" && backend.Namespace != "" && backend.Namespace != namespace {
-				continue
-			}
-			if services.Has(backend.ServiceName) {
-				return true
-			}
+	for _, backend := range route.BackendRefs {
+		if backend.Group != "" || (backend.Kind != "" && backend.Kind != setting.Service) {
+			continue
+		}
+		if namespace != "" && backend.Namespace != "" && backend.Namespace != namespace {
+			continue
+		}
+		if services.Has(backend.ServiceName) {
+			return true
 		}
 	}
 	return false

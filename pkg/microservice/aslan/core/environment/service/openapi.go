@@ -255,7 +255,7 @@ func getHelmServiceRuntimeResources(env *commonmodels.Product, serviceName strin
 		switch res.Kind {
 		case setting.Service:
 			svcNames.Insert(res.Name)
-		case setting.HTTPRoute, setting.GRPCRoute:
+		case setting.HTTPRoute:
 			declaredRoutes.Insert(res.Kind + "/" + res.Name)
 		}
 	}

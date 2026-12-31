@@ -39,7 +39,7 @@ type GatewayAPIGVKs map[string]schema.GroupVersionKind
 
 var gatewayAPIDiscoveryCache = cache.New(5*time.Minute, 10*time.Minute)
 
-// DiscoverGatewayAPIGVKs checks whether Gateway API CRDs (Gateway, HTTPRoute, GRPCRoute) exist in the cluster,
+// DiscoverGatewayAPIGVKs checks whether Gateway API CRDs (Gateway, HTTPRoute) exist in the cluster,
 // preferring v1 and falling back to v1beta1. Results are cached per clusterID only when discovery succeeds
 // cleanly (including explicit 404 NotFound); transient errors are returned and not cached.
 func DiscoverGatewayAPIGVKs(clusterID string, disc discovery.DiscoveryInterface) (GatewayAPIGVKs, error) {
@@ -68,7 +68,7 @@ func DiscoverGatewayAPIGVKs(clusterID string, disc discovery.DiscoveryInterface)
 		}
 		for _, r := range resList.APIResources {
 			switch r.Kind {
-			case setting.Gateway, setting.HTTPRoute, setting.GRPCRoute:
+			case setting.Gateway, setting.HTTPRoute:
 				if _, exists := gvks[r.Kind]; !exists {
 					gvks[r.Kind] = schema.GroupVersionKind{
 						Group:   setting.GatewayAPIGroup,
@@ -86,39 +86,33 @@ func DiscoverGatewayAPIGVKs(clusterID string, disc discovery.DiscoveryInterface)
 	return gvks, transientErr
 }
 
-// ListUnstructuredGatewayRoutes lists HTTPRoute and/or GRPCRoute objects in namespace via reader
+// ListUnstructuredGatewayRoutes lists HTTPRoute objects in namespace via reader
 // and returns the discovered GVK map so callers can reuse it for subsequent Gateway lookups.
-func ListUnstructuredGatewayRoutes(clusterID, namespace, routeKind string, reader client.Reader, disc discovery.DiscoveryInterface) ([]*unstructured.Unstructured, GatewayAPIGVKs, error) {
+func ListUnstructuredGatewayRoutes(clusterID, namespace string, reader client.Reader, disc discovery.DiscoveryInterface) ([]*unstructured.Unstructured, GatewayAPIGVKs, error) {
 	gvks, firstErr := DiscoverGatewayAPIGVKs(clusterID, disc)
-	kinds := []string{setting.HTTPRoute, setting.GRPCRoute}
-	if routeKind != "" {
-		kinds = []string{routeKind}
-	}
 
 	res := make([]*unstructured.Unstructured, 0)
-	for _, kind := range kinds {
-		gvk := gvks[kind]
-		if gvk.Kind == "" {
-			continue
+	gvk := gvks[setting.HTTPRoute]
+	if gvk.Kind == "" {
+		return res, gvks, firstErr
+	}
+	listGVK := schema.GroupVersionKind{
+		Group:   gvk.Group,
+		Version: gvk.Version,
+		Kind:    gvk.Kind + "List",
+	}
+	items, err := ListUnstructuredResourceInCache(namespace, nil, nil, listGVK, reader)
+	if err != nil {
+		if firstErr == nil {
+			firstErr = err
 		}
-		listGVK := schema.GroupVersionKind{
-			Group:   gvk.Group,
-			Version: gvk.Version,
-			Kind:    gvk.Kind + "List",
+		return res, gvks, firstErr
+	}
+	for _, item := range items {
+		if item.GetKind() == "" {
+			item.SetGroupVersionKind(gvk)
 		}
-		items, err := ListUnstructuredResourceInCache(namespace, nil, nil, listGVK, reader)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		for _, item := range items {
-			if item.GetKind() == "" {
-				item.SetGroupVersionKind(gvk)
-			}
-			res = append(res, item)
-		}
+		res = append(res, item)
 	}
 	return res, gvks, firstErr
 }
@@ -140,7 +134,7 @@ func GetUnstructuredGatewayByGVK(namespace, name string, gvk schema.GroupVersion
 	return u, true, nil
 }
 
-// GetUnstructuredGatewayResource fetches a single HTTPRoute, GRPCRoute, or Gateway by namespace, name, and kind.
+// GetUnstructuredGatewayResource fetches a single HTTPRoute or Gateway by namespace, name, and kind.
 func GetUnstructuredGatewayResource(clusterID, namespace, name, kind string, reader client.Reader, disc discovery.DiscoveryInterface) (*unstructured.Unstructured, bool, error) {
 	gvks, err := DiscoverGatewayAPIGVKs(clusterID, disc)
 	gvk := gvks[kind]

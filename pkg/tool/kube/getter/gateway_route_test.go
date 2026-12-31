@@ -44,7 +44,7 @@ func (r *trackingReader) List(ctx context.Context, list client.ObjectList, opts 
 	if u, ok := list.(*unstructured.UnstructuredList); ok {
 		r.listedKinds = append(r.listedKinds, u.GetKind())
 		if r.forbiddenKind != "" && u.GetKind() == r.forbiddenKind+"List" {
-			return apierrors.NewForbidden(schema.GroupResource{Group: setting.GatewayAPIGroup, Resource: "grpcroutes"}, "", nil)
+			return apierrors.NewForbidden(schema.GroupResource{Group: setting.GatewayAPIGroup, Resource: "httproutes"}, "", nil)
 		}
 	}
 	return r.Reader.List(ctx, list, opts...)
@@ -108,17 +108,17 @@ func TestDiscoverGatewayAPIGVKs_AndTransientErrorNotCached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if gvks[setting.HTTPRoute].Version != GatewayAPIV1Beta1 || gvks[setting.Gateway].Version != GatewayAPIV1Beta1 || gvks[setting.GRPCRoute].Kind != "" {
+	if gvks[setting.HTTPRoute].Version != GatewayAPIV1Beta1 || gvks[setting.Gateway].Version != GatewayAPIV1Beta1 {
 		t.Fatalf("unexpected v1beta1 discovery result: %+v", gvks)
 	}
 }
 
-func TestListUnstructuredGatewayRoutes_SingleKindAndPartialForbidden(t *testing.T) {
+func TestListUnstructuredGatewayRoutes_SuccessAndForbidden(t *testing.T) {
 	gatewayAPIDiscoveryCache.Flush()
 
 	disc := newFakeDiscovery(&metav1.APIResourceList{
 		GroupVersion: "gateway.networking.k8s.io/v1",
-		APIResources: []metav1.APIResource{{Kind: setting.HTTPRoute}, {Kind: setting.GRPCRoute}},
+		APIResources: []metav1.APIResource{{Kind: setting.HTTPRoute}},
 	})
 
 	httpRoute := &unstructured.Unstructured{
@@ -131,29 +131,23 @@ func TestListUnstructuredGatewayRoutes_SingleKindAndPartialForbidden(t *testing.
 
 	baseClient := fake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithObjects(httpRoute).Build()
 
-	// Querying only HTTPRoute should NOT query GRPCRoute
-	singleKindReader := &trackingReader{Reader: baseClient, forbiddenKind: setting.GRPCRoute}
-	routes, gvks, err := ListUnstructuredGatewayRoutes("cluster-v1", "dev", setting.HTTPRoute, singleKindReader, disc)
+	routes, gvks, err := ListUnstructuredGatewayRoutes("cluster-v1", "dev", baseClient, disc)
 	if err != nil {
-		t.Fatalf("expected no error when querying only HTTPRoute, got %v", err)
+		t.Fatalf("unexpected error: %v", err)
 	}
 	if gvks[setting.HTTPRoute].Version != GatewayAPIVersionV1 {
 		t.Fatalf("expected discovered GVKs to be returned, got %+v", gvks)
 	}
-	if len(singleKindReader.listedKinds) != 1 || singleKindReader.listedKinds[0] != "HTTPRouteList" {
-		t.Fatalf("expected only HTTPRouteList to be queried, got %+v", singleKindReader.listedKinds)
-	}
 	if len(routes) != 1 || routes[0].GetName() != "web-route" {
-		t.Fatalf("unexpected routes: %+v", routes)
+		t.Fatalf("expected web-route, got %+v", routes)
 	}
 
-	// Querying both kinds tolerates 403 on GRPCRoute and still returns HTTPRoute
-	bothKindsReader := &trackingReader{Reader: baseClient, forbiddenKind: setting.GRPCRoute}
-	routes, _, err = ListUnstructuredGatewayRoutes("cluster-v1", "dev", "", bothKindsReader, disc)
+	forbiddenReader := &trackingReader{Reader: baseClient, forbiddenKind: setting.HTTPRoute}
+	routes, _, err = ListUnstructuredGatewayRoutes("cluster-v1", "dev", forbiddenReader, disc)
 	if err == nil {
-		t.Fatal("expected partial error for forbidden GRPCRoute")
+		t.Fatal("expected forbidden error")
 	}
-	if len(routes) != 1 || routes[0].GetName() != "web-route" {
-		t.Fatalf("expected HTTPRoute to still be returned, got %+v", routes)
+	if len(routes) != 0 {
+		t.Fatalf("expected empty routes on forbidden, got %+v", routes)
 	}
 }

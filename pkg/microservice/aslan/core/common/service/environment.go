@@ -906,7 +906,7 @@ func ListWorkloadDetails(envName, clusterID, namespace, productName string, perP
 
 	var gatewayRoutes []*resource.GatewayRoute
 	if apiReader, err := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(clusterID); err == nil {
-		gatewayRoutes = ListEnrichedGatewayRoutes(clusterID, namespace, "", apiReader, cls.Discovery(), log)
+		gatewayRoutes = ListEnrichedGatewayRoutes(clusterID, namespace, apiReader, cls.Discovery(), log)
 	} else {
 		log.Warnf("Failed to get api reader for cluster %s: %s", clusterID, err)
 	}
