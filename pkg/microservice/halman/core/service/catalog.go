@@ -136,6 +136,12 @@ func (p *PlatformClient) catalog(ctx context.Context, auth string, args models.C
 
 	var path string
 	switch args.Kind {
+	case "project":
+		project, err := p.project(ctx, auth, args.ProjectKey)
+		if err != nil {
+			return nil, err
+		}
+		return common.JSON(map[string]any{"project_key": project.Key, "project_name": project.Name, "deploy_type": project.Feature.GetDeployType(), "create_time": project.Created}), nil
 	case "projects":
 		path = "/api/v1/picket/projects"
 		query.Set("verbosity", "detailed")

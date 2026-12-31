@@ -51,7 +51,7 @@ func (s *AgentService) tools() []tool.Tool {
 			s.diagnoseWorkflow,
 			outputSchema,
 			function.WithName("workflow_diagnosis"),
-			function.WithDescription("工作流报错分析：校验当前用户权限，读取任务当次状态、失败步骤、原任务详情中的有限信息；仅为支持日志的步骤读取有限日志。Grafana 等任务不产生日志，应分析 error、检查条件和告警结果，不把无日志当作故障证据。只读并给出证据，缺失配置不能用当前配置或推断的脚本替代。缺参先保存草稿并返回补问字段。"),
+			function.WithDescription("查询指定工作流执行的阶段和步骤状态或分析报错。仅查状态时直接回答，不展开诊断。校验当前用户权限，读取任务当次状态、失败步骤、原任务详情中的有限信息；仅为支持日志的步骤读取有限日志。Grafana 等任务不产生日志，应分析 error、检查条件和告警结果，不把无日志当作故障证据。只读并给出证据，缺失配置不能用当前配置或推断的脚本替代。缺参先保存草稿并返回补问字段。"),
 		),
 		function.NewFunctionTool(
 			s.diagnoseService,
@@ -75,7 +75,7 @@ func (s *AgentService) tools() []tool.Tool {
 			s.catalog,
 			outputSchema,
 			function.WithName("query_catalog"),
-			function.WithDescription("查询当前用户可访问的项目、代码源、仓库、分支、配置路径、服务模板、构建模板、集群和镜像仓库。configuration_paths 仅查询用户明确提供或原任务草稿已保存的路径；未提供路径时直接补问，不搜索仓库或猜测路径。YAML 和构建模板的 keyword 填用户指定的完整名称，按原列表分页精确匹配；未匹配时按 next_page 继续查询，不因当前页为空就认定不存在。其他资源复用原名称查询；有歧义时请用户确认，不要求用户填写内部 ID。只能选择预置目录类型。"),
+			function.WithDescription("查询当前用户可访问的项目、代码源、仓库、分支、配置路径、服务模板、构建模板、集群和镜像仓库。projects 按关键词搜索项目，project 按 project_key 查询名称、部署类型和创建时间。configuration_paths 仅查询用户明确提供或原任务草稿已保存的路径；未提供路径时直接补问，不搜索仓库或猜测路径。YAML 和构建模板的 keyword 填用户指定的完整名称，按原列表分页精确匹配；未匹配时按 next_page 继续查询，不因当前页为空就认定不存在。其他资源复用原名称查询；有歧义时请用户确认，不要求用户填写内部 ID。只能选择预置目录类型。"),
 		),
 		function.NewFunctionTool(
 			s.prepareRepair,

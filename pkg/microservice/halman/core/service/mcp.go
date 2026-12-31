@@ -16,11 +16,10 @@ import (
 
 // 只将查询参数重新编码给 MCP，身份来自本轮运行。
 type workflowQuery struct {
-	Action   string `json:"action" jsonschema:"enum=list,enum=get,enum=task_list,enum=task_get"`
+	Action   string `json:"action" jsonschema:"enum=list,enum=get,enum=task_list"`
 	Project  string `json:"project_key"`
 	Workflow string `json:"workflow_key,omitempty"`
 	View     string `json:"view_name,omitempty"`
-	TaskID   int64  `json:"task_id,omitempty"`
 	Page     int    `json:"pageNum,omitempty"`
 	Size     int    `json:"pageSize,omitempty"`
 }
@@ -80,49 +79,6 @@ func (s *AgentService) callReadMCP(ctx context.Context, e *execution, name strin
 	return json.RawMessage(blocks[0].Text), nil
 }
 
-type projectQuery struct {
-	Project string `json:"project_key"`
-}
-
-func (s *AgentService) queryProject(ctx context.Context, q projectQuery) (any, error) {
-	e, ok := ctx.Value(executionKey{}).(*execution)
-	if !ok {
-		return nil, fmt.Errorf("运行上下文缺失")
-	}
-	if q.Project == "" {
-		return nil, fmt.Errorf("请提供 project_key")
-	}
-	target := models.PageContext{ProjectKey: q.Project}
-	if err := s.Platform.authorizeContext(ctx, e.Authorization, target); err != nil {
-		return nil, err
-	}
-	value, err := s.projectDetail(ctx, e, q.Project)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.recordScope(ctx, e, target); err != nil {
-		return nil, err
-	}
-	return value, nil
-}
-
-func (s *AgentService) projectDetail(ctx context.Context, e *execution, key string) (any, error) {
-	raw, err := s.callReadMCP(ctx, e, projectMCPName, map[string]string{"action": "get", "project_key": key})
-	if err != nil {
-		return nil, fmt.Errorf("无法核实项目，请检查项目标识、访问权限和 MCP 服务状态")
-	}
-	var project struct {
-		Key        string `json:"project_key"`
-		Name       string `json:"project_name"`
-		DeployType string `json:"deploy_type"`
-		Created    int64  `json:"create_time,omitempty"`
-	}
-	if json.Unmarshal(raw, &project) != nil || project.Key != key {
-		return nil, fmt.Errorf("项目查询结果与目标不符")
-	}
-	return safeJSON(common.JSON(project))
-}
-
 func (s *AgentService) queryWorkflow(ctx context.Context, q workflowQuery) (any, error) {
 	e, ok := ctx.Value(executionKey{}).(*execution)
 	if !ok {
@@ -134,12 +90,9 @@ func (s *AgentService) queryWorkflow(ctx context.Context, q workflowQuery) (any,
 		if q.Workflow != "" {
 			return nil, fmt.Errorf("list 不接受 workflow_key")
 		}
-	case "get", "task_list", "task_get":
+	case "get", "task_list":
 		if q.Workflow == "" {
 			return nil, fmt.Errorf("请提供 workflow_key")
-		}
-		if q.Action == "task_get" && q.TaskID <= 0 {
-			return nil, fmt.Errorf("请提供有效的 task_id")
 		}
 	default:
 		return nil, fmt.Errorf("不支持该工作流操作")
@@ -147,7 +100,7 @@ func (s *AgentService) queryWorkflow(ctx context.Context, q workflowQuery) (any,
 	if q.Project == "" {
 		return nil, fmt.Errorf("请提供 project_key")
 	}
-	target := models.PageContext{ProjectKey: q.Project, WorkflowName: q.Workflow, TaskID: q.TaskID}
+	target := models.PageContext{ProjectKey: q.Project, WorkflowName: q.Workflow}
 	if err := s.Platform.authorizeContext(ctx, e.Authorization, target); err != nil {
 		return nil, err
 	}
@@ -200,11 +153,10 @@ func (s *AgentService) workflowSummary(ctx context.Context, e *execution, q work
 		}
 		// 无效项目也可能返回空数组，只在空列表时核实项目。
 		if len(list.Workflows) == 0 {
-			project, err := s.projectDetail(ctx, e, q.Project)
-			if err != nil {
-				return nil, err
+			if _, err := s.Platform.project(ctx, e.Authorization, q.Project); err != nil {
+				return nil, fmt.Errorf("无法核实项目，请检查项目标识和访问权限")
 			}
-			return map[string]any{"project": project, "workflows": list.Workflows, "note": "项目可访问，本次查询范围内未查到工作流，不代表项目工作流总数为零。"}, nil
+			return map[string]any{"project_key": q.Project, "workflows": list.Workflows, "note": "项目可访问，本次查询范围内未查到工作流，不代表项目工作流总数为零。"}, nil
 		}
 		value = list
 	case "task_list":
@@ -223,7 +175,7 @@ func (s *AgentService) workflowSummary(ctx context.Context, e *execution, q work
 		value = list
 	default:
 		var detail workflowSummary
-		if json.Unmarshal(raw, &detail) != nil || detail.Project != q.Project || detail.Workflow != q.Workflow || detail.TaskID != q.TaskID {
+		if json.Unmarshal(raw, &detail) != nil || detail.Project != q.Project || detail.Workflow != q.Workflow || detail.TaskID != 0 {
 			return nil, invalid
 		}
 		value = detail
