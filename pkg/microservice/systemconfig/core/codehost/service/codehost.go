@@ -23,6 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	sysconfig "github.com/koderover/zadig/v2/pkg/microservice/systemconfig/config"
+	"github.com/koderover/zadig/v2/pkg/tool/giteeprivate"
 	"io"
 	"net/http"
 	"net/netip"
@@ -51,6 +53,11 @@ import (
 const callback = "/api/directory/codehosts/callback"
 
 func CreateSystemCodeHost(codehost *models.CodeHost, _ *zap.SugaredLogger) (*models.CodeHost, error) {
+	if codehost.Type == setting.SourceFromGiteePrivate {
+		if err := PrepareGiteePrivate(codehost, nil); err != nil {
+			return nil, err
+		}
+	}
 	if codehost.Type == types.ProviderOther {
 		codehost.IsReady = "2"
 	}
@@ -176,6 +183,14 @@ func UpdateCodeHost(host *models.CodeHost, _ *zap.SugaredLogger) (*models.CodeHo
 			return nil, e.ErrNotFound.AddDesc(fmt.Sprintf("代码源 %d 不存在", host.ID))
 		}
 		return nil, err
+	}
+	if oldCodeHost.Type != host.Type && (oldCodeHost.Type == setting.SourceFromGiteePrivate || host.Type == setting.SourceFromGiteePrivate) {
+		return nil, fmt.Errorf("cannot change Gitee Ultimate provider type")
+	}
+	if host.Type == setting.SourceFromGiteePrivate {
+		if err := PrepareGiteePrivate(host, oldCodeHost); err != nil {
+			return nil, err
+		}
 	}
 	if host.Alias != "" && host.Alias != oldCodeHost.Alias {
 		if _, err := mongodb.NewCodehostColl().GetSystemCodeHostByAlias(host.Alias); err == nil {
@@ -362,7 +377,30 @@ func newOAuth(provider, callbackURL, clientID, clientSecret, address string) (*o
 	return nil, errors.New("illegal provider")
 }
 
+func PrepareGiteePrivate(h, old *models.CodeHost) error {
+	h.Address = strings.TrimRight(h.Address, "/")
+	if old != nil && h.PrivateAccessToken == "" && h.Address == strings.TrimRight(old.Address, "/") {
+		h.PrivateAccessToken = old.PrivateAccessToken
+	}
+	h.AccessToken, h.RefreshToken = "", ""
+	h.AuthType = types.PrivateAccessTokenAuthType
+	h.IsReady = "2"
+	_, err := privateClient(h)
+	return err
+}
+
+func privateClient(h *models.CodeHost) (*giteeprivate.Client, error) {
+	return giteeprivate.New(giteeprivate.Config{Address: h.Address, PrivateAccessToken: h.PrivateAccessToken, Enterprise: h.Enterprise, EnableProxy: h.EnableProxy}, sysconfig.ProxyHTTPSAddr())
+}
+
 func ValidateCodeHost(ctx *internalhandler.Context, codeHost *models.CodeHost) error {
+	if codeHost.Type == setting.SourceFromGiteePrivate {
+		c, err := privateClient(codeHost)
+		if err != nil {
+			return err
+		}
+		return c.Validate()
+	}
 	if codeHost.AuthType == types.SSHAuthType {
 		// 解析主机地址
 		user, host := getUserAndHost(codeHost.Address)

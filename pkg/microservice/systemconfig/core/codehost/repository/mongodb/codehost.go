@@ -327,6 +327,10 @@ func (c *CodehostColl) updateCodeHost(query bson.M, host *models.CodeHost) (*mod
 		modifyValue["access_token"] = host.AccessToken
 		modifyValue["refresh_token"] = host.RefreshToken
 		modifyValue["updated_at"] = host.UpdatedAt
+	} else if host.Type == setting.SourceFromGiteePrivate {
+		modifyValue["private_access_token"] = host.PrivateAccessToken
+		modifyValue["enterprise"] = host.Enterprise
+		modifyValue["auth_type"] = host.AuthType
 	} else if host.Type == setting.SourceFromOther {
 		modifyValue["auth_type"] = host.AuthType
 		modifyValue["ssh_key"] = host.SSHKey

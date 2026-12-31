@@ -18,6 +18,7 @@ package command
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -40,7 +41,17 @@ import (
 	"github.com/koderover/zadig/v2/pkg/util"
 )
 
+// Cache separate checkouts for same-named repositories across tenants and branches.
+func CheckoutDir(source string, id int, owner, name, branch string) string {
+	if source != setting.SourceFromGiteePrivate {
+		return strings.ReplaceAll(name, "/", "-")
+	}
+	return fmt.Sprintf("gitee-ultimate-%d-%x", id, sha256.Sum256([]byte(owner+"\x00"+name+"\x00"+branch)))
+}
+
 type Repo struct {
+	staged             bool
+	CodehostID         int
 	Source             string         `yaml:"source"`
 	Address            string         `yaml:"address"`
 	Owner              string         `yaml:"owner"`
@@ -76,19 +87,28 @@ type Command struct {
 }
 
 func RunGitCmds(codehostDetail *systemconfig.CodeHost, repoOwner, repoNamespace, repoName, branchName, remoteName string) error {
+	return RunGitCheckout(codehostDetail, repoOwner, repoNamespace, repoName, branchName, remoteName, false)
+}
+
+func RunGitCheckout(codehostDetail *systemconfig.CodeHost, repoOwner, repoNamespace, repoName, branchName, remoteName string, staged bool) error {
 	var (
 		tokens []string
 		repo   *Repo
 		envs   = make([]string, 0)
 		cmds   = make([]*Command, 0)
 	)
+	if repoNamespace == "" && codehostDetail.Type == setting.SourceFromGiteePrivate {
+		repoNamespace = repoOwner
+	}
 	repo = &Repo{
+		staged:             staged,
+		CodehostID:         codehostDetail.ID,
 		Source:             codehostDetail.Type,
 		Address:            codehostDetail.Address,
 		Name:               repoName,
 		Namespace:          repoNamespace,
 		Branch:             branchName,
-		OauthToken:         codehostDetail.AccessToken,
+		OauthToken:         codehostDetail.GitToken(),
 		RemoteName:         remoteName,
 		Owner:              repoOwner,
 		AuthType:           codehostDetail.AuthType,
@@ -176,9 +196,9 @@ func buildGitCommands(repo *Repo, hostNames sets.String) []*Command {
 		return cmds
 	}
 
-	repoName := repo.Name
-	if strings.Contains(repoName, "/") {
-		repoName = strings.Replace(repoName, "/", "-", -1)
+	repoName := CheckoutDir(repo.Source, repo.CodehostID, repo.Namespace, repo.Name, repo.Branch)
+	if repo.staged {
+		repoName += "-new"
 	}
 	workDir := filepath.Join(config.S3StoragePath(), repoName)
 	if _, err := os.Stat(workDir); os.IsNotExist(err) {
@@ -188,7 +208,7 @@ func buildGitCommands(repo *Repo, hostNames sets.String) []*Command {
 		defer setCmdsWorkDir(workDir, cmds)
 	}()
 
-	if strings.Contains(repoName, "-new") {
+	if !repo.staged && repo.Source != setting.SourceFromGiteePrivate && strings.HasSuffix(repo.Name, "-new") {
 		repo.Name = strings.TrimSuffix(repo.Name, "-new")
 	}
 
@@ -230,7 +250,10 @@ func buildGitCommands(repo *Repo, hostNames sets.String) []*Command {
 			Cmd:          RemoteAdd(repo.RemoteName, u.String()),
 			DisableTrace: true,
 		})
-	} else if repo.Source == setting.SourceFromGiteeEE || repo.Source == setting.SourceFromGitee {
+	} else if repo.Source == setting.SourceFromGiteePrivate || repo.Source == setting.SourceFromGiteeEE || repo.Source == setting.SourceFromGitee {
+		if repo.Source == setting.SourceFromGiteePrivate {
+			repo.Owner = owner
+		}
 		giteeURL := step.HTTPSCloneURL(repo.Source, repo.OauthToken, repo.Owner, repo.Name, repo.Address)
 		cmds = append(cmds, &Command{Cmd: RemoteAdd(repo.RemoteName, giteeURL), DisableTrace: true})
 	} else if repo.Source == setting.SourceFromOther {

@@ -211,7 +211,7 @@ func openAPIHelmServiceSourceDetail(svc *commonmodels.Service) (interface{}, err
 			return nil, err
 		}
 		return &OpenAPIHelmRepoSourceDetail{CodehostName: codehostName, Owner: svc.RepoOwner, Namespace: svc.GetRepoNamespace(), Repo: svc.GerritRepoName, Branch: svc.GerritBranchName, Path: svc.GerritPath}, nil
-	case setting.SourceFromGithub, setting.SourceFromGitlab, setting.SourceFromOther, setting.SourceFromGitRepo, setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case setting.SourceFromGithub, setting.SourceFromGitlab, setting.SourceFromOther, setting.SourceFromGitRepo, setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		codehostName, err := openAPICodehostName(svc.CodehostID)
 		if err != nil {
 			return nil, err

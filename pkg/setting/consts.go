@@ -276,7 +276,8 @@ const (
 	// SourceFromGerrit The configuration source is gerrit
 	SourceFromGerrit = "gerrit"
 	// SourceFromGitee Configure the source as gitee
-	SourceFromGitee = "gitee"
+	SourceFromGitee        = "gitee"
+	SourceFromGiteePrivate = "gitee-ultimate"
 	// SourceFromGiteeEE Configure the source as gitee-enterprise
 	SourceFromGiteeEE = "gitee-enterprise"
 	// SourceFromOther Configure the source as other

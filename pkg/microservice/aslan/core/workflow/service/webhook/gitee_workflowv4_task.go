@@ -49,7 +49,7 @@ type giteePushEventMatcherForWorkflowV4 struct {
 
 func (gpem *giteePushEventMatcherForWorkflowV4) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gpem.event
-	if (hookRepo.RepoOwner + "/" + hookRepo.RepoName) == ev.Repository.FullName {
+	if giteeRepoPath(hookRepo) == ev.Repository.FullName {
 		if !EventConfigured(hookRepo, config.HookEventPush) {
 			return false, nil
 		}
@@ -103,7 +103,7 @@ type giteeMergeEventMatcherForWorkflowV4 struct {
 
 func (gmem *giteeMergeEventMatcherForWorkflowV4) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gmem.event
-	if (hookRepo.RepoOwner + "/" + hookRepo.RepoName) == ev.PullRequest.Base.Repo.FullName {
+	if giteeRepoPath(hookRepo) == ev.PullRequest.Base.Repo.FullName {
 		if !EventConfigured(hookRepo, config.HookEventPr) {
 			return false, nil
 		}
@@ -152,7 +152,7 @@ type giteeTagEventMatcherForWorkflowV4 struct {
 
 func (gtem giteeTagEventMatcherForWorkflowV4) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gtem.event
-	if (hookRepo.RepoOwner + "/" + hookRepo.RepoName) == ev.Repository.FullName {
+	if giteeRepoPath(hookRepo) == ev.Repository.FullName {
 		if !EventConfigured(hookRepo, config.HookEventTag) {
 			return false, nil
 		}
@@ -213,7 +213,7 @@ func createGiteeEventMatcherForWorkflowV4(
 	return nil
 }
 
-func TriggerWorkflowV4ByGiteeEvent(event interface{}, rawPayload, baseURI, requestID string, log *zap.SugaredLogger) error {
+func TriggerWorkflowV4ByGiteeEvent(event interface{}, rawPayload, baseURI, requestID string, log *zap.SugaredLogger, delivery *privateDelivery) error {
 	workflows, _, err := commonrepo.NewWorkflowV4Coll().List(&commonrepo.ListWorkflowV4Option{}, 0, 0)
 	if err != nil {
 		errMsg := fmt.Sprintf("list workflow v4 error: %v", err)
@@ -239,7 +239,7 @@ func TriggerWorkflowV4ByGiteeEvent(event interface{}, rawPayload, baseURI, reque
 			continue
 		}
 		for _, item := range gitHooks {
-			if !item.Enabled {
+			if !item.Enabled || !delivery.matches(item.MainRepo) {
 				continue
 			}
 
@@ -260,6 +260,14 @@ func TriggerWorkflowV4ByGiteeEvent(event interface{}, rawPayload, baseURI, reque
 
 			log.Infof("event match hook %v of %s", item.MainRepo, workflow.Name)
 
+			release, ok, claimErr := delivery.claim("workflow:"+item.ID.Hex(), requestID)
+			if claimErr != nil {
+				mErr = multierror.Append(mErr, claimErr)
+				continue
+			}
+			if !ok {
+				continue
+			}
 			eventRepo := matcher.GetHookRepo(item.MainRepo)
 
 			autoCancelOpt := &AutoCancelOpt{
@@ -342,12 +350,14 @@ func TriggerWorkflowV4ByGiteeEvent(event interface{}, rawPayload, baseURI, reque
 			}
 			workflowController := controller.CreateWorkflowController(item.WorkflowArg)
 			if err := workflowservice.UpdateWorkflowControllerWithLatestRenderedWorkflow(workflowController, nil, log); err != nil {
+				release()
 				errMsg := fmt.Sprintf("merge workflow args error: %v", err)
 				log.Error(errMsg)
 				mErr = multierror.Append(mErr, fmt.Errorf(errMsg))
 				continue
 			}
 			if err := workflowController.SetRepo(eventRepo); err != nil {
+				release()
 				errMsg := fmt.Sprintf("merge webhook repo info to workflowargs error: %v", err)
 				log.Error(errMsg)
 				mErr = multierror.Append(mErr, fmt.Errorf(errMsg))
@@ -361,6 +371,7 @@ func TriggerWorkflowV4ByGiteeEvent(event interface{}, rawPayload, baseURI, reque
 				Name:     setting.WebhookTaskCreator,
 				HookRepo: eventRepo,
 			}, workflowController.WorkflowV4, log); err != nil {
+				release()
 				errMsg := fmt.Sprintf("failed to create workflow task when receive push event due to %v ", err)
 				log.Error(errMsg)
 				mErr = multierror.Append(mErr, fmt.Errorf(errMsg))

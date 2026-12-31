@@ -37,6 +37,7 @@ type CodeHost struct {
 	Alias              string                   `bson:"alias,omitempty"                 json:"alias,omitempty"                    yaml:"alias,omitempty"`
 	AuthType           types.AuthType           `bson:"auth_type,omitempty"             json:"auth_type,omitempty"                yaml:"auth_type,omitempty"`
 	SSHKey             string                   `bson:"ssh_key,omitempty"               json:"ssh_key,omitempty"                  yaml:"ssh_key,omitempty"`
+	Enterprise         string                   `bson:"enterprise,omitempty" json:"enterprise,omitempty" yaml:"enterprise,omitempty"`
 	PrivateAccessToken string                   `bson:"private_access_token,omitempty"  json:"private_access_token,omitempty"     yaml:"private_access_token,omitempty"`
 	CreatedAt          int64                    `bson:"created_at"                      json:"created_at"                         yaml:"created_at"`
 	UpdatedAt          int64                    `bson:"updated_at"                      json:"updated_at"                         yaml:"updated_at"`

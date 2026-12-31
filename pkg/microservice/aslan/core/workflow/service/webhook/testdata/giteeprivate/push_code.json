@@ -1,0 +1,31 @@
+{
+  "action": "push_code",
+  "uuid": "delivery-push_code",
+  "hook_id": "33",
+  "enterprise": {
+    "uuid": "org"
+  },
+  "repository": {
+    "full_name": "org/team/demo",
+    "html_url": "https://git.example.org/org/_code/org/team/demo/-/code",
+    "fork": false,
+    "default_branch": "main"
+  },
+  "ref": "refs/heads/master",
+  "after": "after",
+  "created": false,
+  "deleted": false,
+  "commits": [
+    {
+      "timestamp": "2026-12-25T10:15:42.000000+08:00",
+      "added": [
+        "src/main.go"
+      ],
+      "modified": [],
+      "removed": []
+    }
+  ],
+  "head_commit": {
+    "timestamp": "2026-12-25T10:15:42.000000+08:00"
+  }
+}

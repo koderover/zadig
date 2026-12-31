@@ -17,6 +17,7 @@ limitations under the License.
 package reaper
 
 import (
+	"k8s.io/apimachinery/pkg/util/sets"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,7 +30,7 @@ func TestReaper_BuildGitCommands_EmptyRepoName(t *testing.T) {
 	repo := &meta.Repo{
 		Source: meta.ProviderGerrit,
 	}
-	cmds := r.buildGitCommands(repo)
+	cmds := r.buildGitCommands(repo, sets.NewString())
 	assert.Len(t, cmds, 0)
 }
 
@@ -47,7 +48,7 @@ func TestReaper_BuildGitCommands_WithBranch(t *testing.T) {
 		Branch:     "master",
 		OauthToken: "token",
 	}
-	cmds := r.buildGitCommands(repo)
+	cmds := r.buildGitCommands(repo, sets.NewString())
 
 	assert := assert.New(t)
 	assert.Equal([]string{"git", "init"}, cmds[0].Cmd.Args)
@@ -71,10 +72,23 @@ func TestReaper_BuildGitCommands_WithTag(t *testing.T) {
 		Tag:        "aslan",
 		OauthToken: "token",
 	}
-	cmds := r.buildGitCommands(repo)
+	cmds := r.buildGitCommands(repo, sets.NewString())
 
 	assert := assert.New(t)
 	assert.Equal([]string{"git", "init"}, cmds[0].Cmd.Args)
 	assert.Equal([]string{"git", "remote", "add", "origin", "https://x-access-token:token@github.com/koderover/zadig.git"}, cmds[1].Cmd.Args)
 	assert.Equal([]string{"git", "checkout", "-qf", "FETCH_HEAD"}, cmds[3].Cmd.Args)
+}
+
+func TestGiteePrivateReaper(t *testing.T) {
+	assert.Equal(t, "gitee-ultimate", meta.ProviderGiteePrivate)
+	r := createReaperForTest(t, NewGoCacheManager())
+	r.Ctx.Git = &meta.Git{}
+	repo := &meta.Repo{Source: meta.ProviderGiteePrivate, Owner: "team", Namespace: "team/sub", Name: "demo", RemoteName: "origin", Branch: "main", Address: "https://git.example.org", OauthToken: "a@b", SubModules: true}
+	cmds := r.buildGitCommands(repo, sets.NewString())
+	assert.True(t, cmds[1].DisableTrace)
+	assert.Equal(t, "https://oauth2:a%40b@git.example.org/team/sub/demo.git", cmds[1].Cmd.Args[4])
+	sub := cmds[len(cmds)-2]
+	assert.True(t, sub.DisableTrace)
+	assert.Contains(t, sub.Cmd.Args, "url.https://oauth2:a%40b@git.example.org/.insteadOf=https://git.example.org/")
 }

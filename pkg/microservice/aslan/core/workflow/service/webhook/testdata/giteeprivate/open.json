@@ -1,0 +1,35 @@
+{
+  "action": "open",
+  "uuid": "delivery-open",
+  "hook_id": "33",
+  "enterprise": {
+    "uuid": "org"
+  },
+  "repository": {
+    "full_name": "org/team/demo",
+    "html_url": "https://git.example.org/org/_code/org/team/demo/-/code",
+    "fork": "false",
+    "default_branch": "main"
+  },
+  "action_desc": "",
+  "iid": 12,
+  "pull_request": {
+    "id": 9001,
+    "iid": 12,
+    "state": "open",
+    "base": {
+      "ref": "main",
+      "sha": "base",
+      "repo": {
+        "full_name": "org/team/demo"
+      }
+    },
+    "head": {
+      "ref": "feature",
+      "sha": "first"
+    },
+    "user": {
+      "login": "dev"
+    }
+  }
+}

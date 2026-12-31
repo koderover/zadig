@@ -17,6 +17,7 @@ limitations under the License.
 package webhook
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/hashicorp/go-multierror"
@@ -51,7 +52,7 @@ func (gpem *giteePushEventMatcherForTesting) GetHookRepo(hookRepo *commonmodels.
 
 func (gpem *giteePushEventMatcherForTesting) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gpem.event
-	if (hookRepo.RepoOwner + "/" + hookRepo.RepoName) == ev.Repository.FullName {
+	if giteeRepoPath(hookRepo) == ev.Repository.FullName {
 		if !EventConfigured(hookRepo, config.HookEventPush) {
 			return false, nil
 		}
@@ -103,7 +104,7 @@ func (gtem *giteeTagEventMatcherForTesting) GetHookRepo(hookRepo *commonmodels.M
 
 func (gtem giteeTagEventMatcherForTesting) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gtem.event
-	if (hookRepo.RepoOwner + "/" + hookRepo.RepoName) == ev.Project.PathWithNamespace {
+	if giteeRepoPath(hookRepo) == ev.Project.PathWithNamespace {
 		if !EventConfigured(hookRepo, config.HookEventTag) {
 			return false, nil
 		}
@@ -153,7 +154,7 @@ func (gmem *giteeMergeEventMatcherForTesting) GetHookRepo(hookRepo *commonmodels
 func (gmem *giteeMergeEventMatcherForTesting) Match(hookRepo *commonmodels.MainHookRepo) (bool, error) {
 	ev := gmem.event
 	// TODO: match codehost
-	if (hookRepo.RepoOwner + "/" + hookRepo.RepoName) == ev.PullRequest.Base.Repo.FullName {
+	if giteeRepoPath(hookRepo) == ev.PullRequest.Base.Repo.FullName {
 		if !EventConfigured(hookRepo, config.HookEventPr) {
 			return false, nil
 		}
@@ -216,7 +217,7 @@ func createGiteeEventMatcherForTesting(event interface{}, diffSrv giteePullReque
 	return nil
 }
 
-func TriggerTestByGiteeEvent(event interface{}, rawPayload, baseURI, requestID string, log *zap.SugaredLogger) error {
+func TriggerTestByGiteeEvent(event interface{}, rawPayload, baseURI, requestID string, log *zap.SugaredLogger, delivery *privateDelivery) error {
 	// 1. find configured testing
 	testingList, err := commonrepo.NewTestingColl().List(&commonrepo.ListTestOption{})
 	if err != nil {
@@ -235,7 +236,10 @@ func TriggerTestByGiteeEvent(event interface{}, rawPayload, baseURI, requestID s
 	for _, testing := range testingList {
 		if testing.HookCtl != nil && testing.HookCtl.Enabled {
 			log.Infof("find %d hooks in testing %s", len(testing.HookCtl.Items), testing.Name)
-			for _, item := range testing.HookCtl.Items {
+			for idx, item := range testing.HookCtl.Items {
+				if !delivery.matches(item.MainRepo) {
+					continue
+				}
 				if item.TestArgs == nil {
 					continue
 				}
@@ -249,6 +253,14 @@ func TriggerTestByGiteeEvent(event interface{}, rawPayload, baseURI, requestID s
 				if matches, err := matcher.Match(item.MainRepo); err != nil {
 					mErr = multierror.Append(mErr, err)
 				} else if matches {
+					release, ok, claimErr := delivery.claim(fmt.Sprintf("test:%s:%d", testing.ID.Hex(), idx), requestID)
+					if claimErr != nil {
+						mErr = multierror.Append(mErr, claimErr)
+						continue
+					}
+					if !ok {
+						continue
+					}
 					log.Infof("event match hook %v of %s", item.MainRepo, testing.Name)
 					var mergeRequestID, commitID, ref, eventType string
 					prID := 0
@@ -347,7 +359,8 @@ func TriggerTestByGiteeEvent(event interface{}, rawPayload, baseURI, requestID s
 
 					// 3. create task with args
 					if resp, err := testingservice.CreateTestTaskV2(args, "webhook", "", "", log); err != nil {
-						log.Errorf("failed to create testing task when receive event %v due to %s ", event, err)
+						release()
+						log.Errorf("failed to create testing task: %s", err)
 						mErr = multierror.Append(mErr, err)
 					} else {
 						log.Infof("succeed to create task %v", resp)

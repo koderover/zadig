@@ -23,6 +23,7 @@ import (
 	"path"
 	"path/filepath"
 
+	"github.com/27149chen/afero"
 	"github.com/otiai10/copy"
 	"go.uber.org/zap"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/command"
 	s3service "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/s3"
+	"github.com/koderover/zadig/v2/pkg/setting"
 	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
 	s3tool "github.com/koderover/zadig/v2/pkg/tool/s3"
 	fsutil "github.com/koderover/zadig/v2/pkg/util/fs"
@@ -210,7 +212,14 @@ func DownloadAndCopyFilesFromGitee(name, localBase string, logger *zap.SugaredLo
 		logger.Errorf("Failed to get chart template, err:%s", err)
 		return err
 	}
-	base := path.Join(config.S3StoragePath(), chartTemplate.Repo)
+	if chartTemplate.Source == setting.SourceFromGiteePrivate {
+		tree, err := DownloadFilesFromSource(&DownloadFromSourceArgs{CodehostID: chartTemplate.CodeHostID, Namespace: chartTemplate.GetNamespace(), Repo: chartTemplate.Repo, Path: chartTemplate.Path, Branch: chartTemplate.Branch}, func(afero.Fs) (string, error) { return "", nil })
+		if err != nil {
+			return err
+		}
+		return saveInMemoryFilesToDisk(tree, localBase, logger)
+	}
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(chartTemplate.Source, chartTemplate.CodeHostID, chartTemplate.GetNamespace(), chartTemplate.Repo, chartTemplate.Branch))
 	if err := os.RemoveAll(base); err != nil {
 		logger.Warnf("Failed to remove dir, err:%s", err)
 	}

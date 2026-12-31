@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/ioutil"
+	"net/url"
 	"path"
 	"strings"
 
@@ -428,6 +429,13 @@ func (g *Git) SSHCloneURL(source, owner, name string) string {
 func (g *Git) HTTPSCloneURL(source, token, owner, name string, optionalGiteeAddr string) string {
 	if strings.ToLower(source) == ProviderGitlab {
 		return fmt.Sprintf("https://%s/%s/%s.git", g.GetGitlabHost(), owner, name)
+	} else if source == ProviderGiteePrivate {
+		u, err := url.Parse(optionalGiteeAddr)
+		if err != nil {
+			return ""
+		}
+		u.User = url.UserPassword(OauthTokenPrefix, token)
+		return u.JoinPath(owner, name+".git").String()
 	} else if strings.ToLower(source) == ProviderGitee || strings.ToLower(source) == ProviderGiteeEE {
 		addrSegment := strings.Split(optionalGiteeAddr, "://")
 		return fmt.Sprintf("%s://%s:%s@%s/%s/%s.git", addrSegment[0], OauthTokenPrefix, token, addrSegment[1], owner, name)

@@ -63,7 +63,11 @@ func UpsertUserPluginRepository(args *commonmodels.PluginRepo, log *zap.SugaredL
 		}
 	}()
 
-	checkoutPath := path.Join(config.S3StoragePath(), args.RepoName)
+	namespace := args.RepoNamespace
+	if namespace == "" {
+		namespace = args.RepoOwner
+	}
+	checkoutPath := path.Join(config.S3StoragePath(), command.CheckoutDir(codehost.Type, codehost.ID, namespace, args.RepoName, args.Branch))
 	if err := os.RemoveAll(checkoutPath); err != nil {
 		log.Warnf("Failed to remove checkout path, err:%s", err)
 	}

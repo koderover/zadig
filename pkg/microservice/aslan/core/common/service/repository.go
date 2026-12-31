@@ -19,6 +19,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"github.com/koderover/zadig/v2/pkg/tool/giteeprivate"
 	"net/http"
 	"net/url"
 	"sort"
@@ -48,6 +49,32 @@ func FillRepositoryInfo(repo *types.Repository) error {
 		repo.PRs = []int{repo.PR}
 	}
 	repo.Address = codeHostInfo.Address
+	if codeHostInfo.Type == setting.SourceFromGiteePrivate {
+		if repo.CommitID != "" {
+			return nil
+		}
+		api, err := codeHostInfo.PrivateGitee(config.ProxyHTTPSAddr())
+		if err != nil {
+			return err
+		}
+		project := giteeprivate.ProjectPath(repo.GetRepoNamespace(), repo.RepoName)
+		var info giteeprivate.Commit
+		switch {
+		case len(repo.PRs) > 0:
+			info, err = api.LatestPRCommit(project, getLatestPrNum(repo))
+		case repo.Tag != "":
+			info, err = api.Commit(project, "refs/tags/"+repo.Tag)
+		case repo.Branch != "":
+			info, err = api.Branch(project, repo.Branch)
+		default:
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		repo.CommitID, repo.CommitMessage, repo.AuthorName = info.ID, info.Message, info.AuthorName
+		return nil
+	}
 	if codeHostInfo.Type == systemconfig.GitLabProvider || codeHostInfo.Type == systemconfig.GerritProvider {
 		if repo.CommitID == "" {
 			var commit *RepoCommit

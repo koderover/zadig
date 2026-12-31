@@ -259,7 +259,7 @@ func (s *GitStep) buildGitCommands(repo *types.Repository, hostNames sets.String
 			Cmd:          c.GitRemoteAdd(repo.RemoteName, u.String()),
 			DisableTrace: true,
 		})
-	} else if repo.Source == types.ProviderGitee || repo.Source == types.ProviderGiteeEE {
+	} else if repo.Source == types.ProviderGiteePrivate || repo.Source == types.ProviderGitee || repo.Source == types.ProviderGiteeEE {
 		// gitee
 		cmds = append(cmds, &c.Command{Cmd: c.GitRemoteAdd(repo.RemoteName, HTTPSCloneURL(repo.Source, repo.OauthToken, owner, repo.RepoName, repo.Address)), DisableTrace: true})
 	} else if repo.Source == types.ProviderOther {
@@ -385,6 +385,14 @@ func OAuthCloneURL(source, token, address, owner, name, scheme string) string {
 
 // HTTPSCloneURL returns HTTPS clone url
 func HTTPSCloneURL(source, token, owner, name string, optionalGiteeAddr string) string {
+	if source == types.ProviderGiteePrivate {
+		u, err := url.Parse(optionalGiteeAddr)
+		if err != nil {
+			return ""
+		}
+		u.User = url.UserPassword(step.OauthTokenPrefix, token)
+		return u.JoinPath(owner, name+".git").String()
+	}
 	if strings.ToLower(source) == types.ProviderGitee || strings.ToLower(source) == types.ProviderGiteeEE {
 		addrSegment := strings.Split(optionalGiteeAddr, "://")
 		return fmt.Sprintf("%s://%s:%s@%s/%s/%s.git", addrSegment[0], step.OauthTokenPrefix, token, addrSegment[1], owner, name)
@@ -470,6 +478,13 @@ func convertToOAuthURL(repoURL, submoduleURL string, mainRepo *types.Repository,
 
 		// return u.String(), nil
 	} else if parsedUrl.Scheme == "http" || parsedUrl.Scheme == "https" {
+		if mainRepo.Source == types.ProviderGiteePrivate {
+			result, err := setAuthInSubmoduleURL(parsedUrl, mainRepo, nil)
+			if err != nil {
+				return "", err
+			}
+			return result.String(), nil
+		}
 		// It's an http(s) protocol
 		for _, codeHost := range codeHosts {
 			newUrl, err := setAuthInSubmoduleURL(parsedUrl, mainRepo, codeHost)
@@ -488,6 +503,16 @@ func convertToOAuthURL(repoURL, submoduleURL string, mainRepo *types.Repository,
 }
 
 func setAuthInSubmoduleURL(u *url.URL, mainRepo *types.Repository, codeHost *codehostmodels.CodeHost) (*url.URL, error) {
+	if mainRepo.Source == types.ProviderGiteePrivate {
+		base, err := url.Parse(mainRepo.Address)
+		if err != nil {
+			return nil, err
+		}
+		if u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host) && strings.HasPrefix(u.Path, strings.TrimRight(base.Path, "/")+"/") {
+			u.User = url.UserPassword(step.OauthTokenPrefix, mainRepo.OauthToken)
+		}
+		return u, nil
+	}
 	if mainRepo.Source == types.ProviderGitlab || mainRepo.Source == types.ProviderGitee || mainRepo.Source == types.ProviderGiteeEE {
 		if strings.HasPrefix(u.String(), mainRepo.Address) {
 			u.User = url.UserPassword(step.OauthTokenPrefix, mainRepo.OauthToken)

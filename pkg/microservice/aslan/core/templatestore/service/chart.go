@@ -518,7 +518,7 @@ func processChartFromGitRepo(name string, args *fs.DownloadFromSourceArgs, logge
 		}
 	}
 
-	base := path.Join(config.S3StoragePath(), args.Repo)
+	base := path.Join(config.S3StoragePath(), command.CheckoutDir(codehostDetail.Type, codehostDetail.ID, args.Namespace, args.Repo, args.Branch))
 	filePath := strings.TrimLeft(args.Path, "/")
 	currentChartPath := path.Join(base, filePath)
 	wg.Start(func() {

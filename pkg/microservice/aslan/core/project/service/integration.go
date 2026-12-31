@@ -33,6 +33,11 @@ import (
 )
 
 func CreateProjectCodeHost(projectName string, codehost *models.CodeHost, _ *zap.SugaredLogger) (*models.CodeHost, error) {
+	if codehost.Type == setting.SourceFromGiteePrivate {
+		if err := systemconfig_codehost_service.PrepareGiteePrivate(codehost, nil); err != nil {
+			return nil, err
+		}
+	}
 	if codehost.Type == setting.SourceFromOther {
 		codehost.IsReady = "2"
 	}
@@ -96,6 +101,14 @@ func UpdateProjectSystemCodeHost(projectName string, host *models.CodeHost, _ *z
 			return nil, e.ErrNotFound.AddDesc(fmt.Sprintf("代码源 %d 不存在", host.ID))
 		}
 		return nil, err
+	}
+	if oldCodeHost.Type != host.Type && (oldCodeHost.Type == setting.SourceFromGiteePrivate || host.Type == setting.SourceFromGiteePrivate) {
+		return nil, fmt.Errorf("cannot change Gitee Ultimate provider type")
+	}
+	if host.Type == setting.SourceFromGiteePrivate {
+		if err := systemconfig_codehost_service.PrepareGiteePrivate(host, oldCodeHost); err != nil {
+			return nil, err
+		}
 	}
 	if host.Alias != "" && host.Alias != oldCodeHost.Alias {
 		if _, err := mongodb.NewCodehostColl().GetProjectCodeHostByAlias(projectName, host.Alias); err == nil {

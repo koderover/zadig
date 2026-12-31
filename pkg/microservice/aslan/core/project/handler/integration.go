@@ -18,6 +18,7 @@ package handler
 
 import (
 	"fmt"
+	"github.com/koderover/zadig/v2/pkg/setting"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -73,12 +74,16 @@ func CreateProjectCodeHost(c *gin.Context) {
 		return
 	}
 
-	if err != nil {
+	if req.Type == setting.SourceFromGiteePrivate && commonutil.CheckZadigEnterpriseLicense() != nil {
 		ctx.RespErr = e.ErrLicenseInvalid.AddDesc("")
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.CreateProjectCodeHost(projectKey, req, ctx.Logger)
+	host, err := service.CreateProjectCodeHost(projectKey, req, ctx.Logger)
+	if host != nil && host.Type == setting.SourceFromGiteePrivate {
+		host.PrivateAccessToken = ""
+	}
+	ctx.Resp, ctx.RespErr = host, err
 }
 
 // @Summary List Project CodeHost
@@ -240,7 +245,11 @@ func UpdateProjectCodeHost(c *gin.Context) {
 		return
 	}
 
-	ctx.Resp, ctx.RespErr = service.UpdateProjectSystemCodeHost(projectKey, req, ctx.Logger)
+	host, err := service.UpdateProjectSystemCodeHost(projectKey, req, ctx.Logger)
+	if host != nil && host.Type == setting.SourceFromGiteePrivate {
+		host.PrivateAccessToken = ""
+	}
+	ctx.Resp, ctx.RespErr = host, err
 }
 
 // @Summary Get Project CodeHost

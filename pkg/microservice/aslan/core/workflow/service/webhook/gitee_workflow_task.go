@@ -18,6 +18,7 @@ package webhook
 
 import (
 	"fmt"
+	"net/url"
 
 	"go.uber.org/zap"
 
@@ -213,6 +214,32 @@ func findChangedFilesOfPullRequestEvent(event *gitee.PullRequestEvent, codehostI
 		return nil, fmt.Errorf("failed to find codehost %d: %v", codehostID, err)
 	}
 
+	if detail.Type == setting.SourceFromGiteePrivate {
+		api, e := detail.PrivateGitee(config.ProxyHTTPSAddr())
+		if e != nil {
+			return nil, e
+		}
+		v, e := api.Compare("/projects/"+url.PathEscape(event.PullRequest.Base.Repo.FullName), event.PullRequest.Base.Sha, event.PullRequest.Head.Sha)
+		if e != nil {
+			return nil, e
+		}
+		if v.Diffs == nil {
+			return nil, fmt.Errorf("missing Gitee comparison diffs")
+		}
+		var paths []string
+		for _, d := range v.Diffs {
+			if d.Old != "" {
+				paths = append(paths, d.Old)
+			}
+			if d.New != "" && d.New != d.Old {
+				paths = append(paths, d.New)
+			}
+		}
+		return paths, nil
+	}
+	if detail.Type != setting.SourceFromGitee && detail.Type != setting.SourceFromGiteeEE {
+		return nil, fmt.Errorf("unsupported Gitee provider")
+	}
 	var commitComparison *gitee.Compare
 
 	giteeCli := gitee.NewClient(detail.ID, detail.Address, detail.AccessToken, config.ProxyHTTPSAddr(), detail.EnableProxy)

@@ -19,6 +19,8 @@ package systemconfig
 import (
 	"context"
 	"fmt"
+	"github.com/koderover/zadig/v2/pkg/setting"
+	"github.com/koderover/zadig/v2/pkg/tool/giteeprivate"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/systemconfig/core/codehost/repository/models"
 	codehostservice "github.com/koderover/zadig/v2/pkg/microservice/systemconfig/core/codehost/service"
@@ -54,6 +56,7 @@ type CodeHost struct {
 	Alias              string         `json:"alias,omitempty"`
 	AuthType           types.AuthType `json:"auth_type,omitempty"`
 	SSHKey             string         `json:"ssh_key,omitempty"`
+	Enterprise         string         `json:"enterprise,omitempty"`
 	PrivateAccessToken string         `json:"private_access_token,omitempty"`
 	DisableSSL         bool           `json:"disable_ssl"`
 	// perforce Type parameters
@@ -96,6 +99,7 @@ func (c *Client) GetCodeHostByAlias(alias string) (*CodeHost, error) {
 		Alias:              resp.Alias,
 		AuthType:           resp.AuthType,
 		SSHKey:             resp.SSHKey,
+		Enterprise:         resp.Enterprise,
 		PrivateAccessToken: resp.PrivateAccessToken,
 		P4Host:             resp.P4Host,
 		P4Port:             resp.P4Port,
@@ -127,6 +131,7 @@ func (c *Client) GetCodeHost(id int, contexts ...context.Context) (*CodeHost, er
 		Alias:              resp.Alias,
 		AuthType:           resp.AuthType,
 		SSHKey:             resp.SSHKey,
+		Enterprise:         resp.Enterprise,
 		PrivateAccessToken: resp.PrivateAccessToken,
 		P4Host:             resp.P4Host,
 		P4Port:             resp.P4Port,
@@ -158,6 +163,7 @@ func (c *Client) GetRawCodeHost(id int, contexts ...context.Context) (*CodeHost,
 		Alias:              resp.Alias,
 		AuthType:           resp.AuthType,
 		SSHKey:             resp.SSHKey,
+		Enterprise:         resp.Enterprise,
 		PrivateAccessToken: resp.PrivateAccessToken,
 		DisableSSL:         resp.DisableSSL,
 	}
@@ -189,6 +195,7 @@ func (c *Client) ListCodeHostsInternal() ([]*CodeHost, error) {
 			Alias:              ch.Alias,
 			AuthType:           ch.AuthType,
 			SSHKey:             ch.SSHKey,
+			Enterprise:         ch.Enterprise,
 			PrivateAccessToken: ch.PrivateAccessToken,
 		})
 	}
@@ -233,7 +240,18 @@ func (c *Client) GetCodeHostByAddressAndOwner(address, owner, source string) (*C
 		Alias:              resp[0].Alias,
 		AuthType:           resp[0].AuthType,
 		SSHKey:             resp[0].SSHKey,
+		Enterprise:         resp[0].Enterprise,
 		PrivateAccessToken: resp[0].PrivateAccessToken,
 	}
 	return res, nil
+}
+
+func (h *CodeHost) GitToken() string {
+	if h.Type == setting.SourceFromGiteePrivate {
+		return h.PrivateAccessToken
+	}
+	return h.AccessToken
+}
+func (h *CodeHost) PrivateGitee(proxy string) (*giteeprivate.Client, error) {
+	return giteeprivate.New(giteeprivate.Config{Address: h.Address, PrivateAccessToken: h.PrivateAccessToken, Enterprise: h.Enterprise, EnableProxy: h.EnableProxy}, proxy)
 }

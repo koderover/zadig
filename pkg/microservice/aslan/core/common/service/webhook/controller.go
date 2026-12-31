@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/koderover/zadig/v2/pkg/tool/giteeprivate"
+	"github.com/koderover/zadig/v2/pkg/util"
 	"strings"
 	"sync"
 	"time"
@@ -143,6 +145,9 @@ func ensureSafeDelete(ref, repoName, repoOwner, repoAddress string) (bool, error
 		}
 		codeHostInfo, err := codehostdb.NewCodehostColl().GetCodeHostByID(service.CodehostID, false)
 		if err == nil {
+			if codeHostInfo.Type == setting.SourceFromGiteePrivate {
+				codeHostInfo.Address = giteeprivate.HookAddress(codeHostInfo.Address, codeHostInfo.ID)
+			}
 			if codeHostInfo.Address != repoAddress {
 				continue
 			} else {
@@ -163,6 +168,13 @@ func removeWebhook(t *task, logger *zap.Logger) {
 		cl = github.NewClient(t.token, config.ProxyHTTPSAddr(), t.enableProxy)
 	case setting.SourceFromGitlab:
 		cl, err = gitlab.NewClient(t.ID, t.address, t.token, config.ProxyHTTPSAddr(), t.enableProxy, t.disbaleSSL)
+		if err != nil {
+			t.err = err
+			t.doneCh <- struct{}{}
+			return
+		}
+	case setting.SourceFromGiteePrivate:
+		cl, err = privateHooks(t)
 		if err != nil {
 			t.err = err
 			t.doneCh <- struct{}{}
@@ -251,6 +263,13 @@ func addWebhook(t *task, logger *zap.Logger) {
 			t.doneCh <- struct{}{}
 			return
 		}
+	case setting.SourceFromGiteePrivate:
+		cl, err = privateHooks(t)
+		if err != nil {
+			t.err = err
+			t.doneCh <- struct{}{}
+			return
+		}
 	case setting.SourceFromGitee, setting.SourceFromGiteeEE:
 		cl = gitee.NewClient(t.ID, t.token, config.ProxyHTTPSAddr(), t.enableProxy, t.address)
 	default:
@@ -306,4 +325,24 @@ func addWebhook(t *task, logger *zap.Logger) {
 	}
 
 	t.doneCh <- struct{}{}
+}
+
+func privateHooks(t *task) (hookCreateDeleter, error) {
+	h, err := codehostdb.NewCodehostColl().GetCodeHostByID(t.ID, false)
+	if err != nil {
+		return nil, err
+	}
+	if h.Type != setting.SourceFromGiteePrivate {
+		return nil, fmt.Errorf("invalid Gitee Ultimate code host")
+	}
+	api, err := giteeprivate.New(giteeprivate.Config{Address: h.Address, PrivateAccessToken: h.PrivateAccessToken, Enterprise: h.Enterprise, EnableProxy: h.EnableProxy}, config.ProxyHTTPSAddr())
+	if err != nil {
+		return nil, err
+	}
+	callback, err := giteeprivate.Callback(gitservice.WebHookURL(), h.ID)
+	if err != nil {
+		return nil, err
+	}
+	t.address = giteeprivate.HookAddress(h.Address, h.ID)
+	return giteeprivate.Hooks{Client: api, CallbackURL: callback, Secret: giteeprivate.HookSecret(util.GetGitHookSecret(), h.ID)}, nil
 }

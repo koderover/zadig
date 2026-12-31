@@ -17,7 +17,11 @@ limitations under the License.
 package gitee
 
 import (
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
+	"github.com/koderover/zadig/v2/pkg/setting"
+	"github.com/koderover/zadig/v2/pkg/shared/client/systemconfig"
 	"github.com/koderover/zadig/v2/pkg/tool/gitee"
+	"github.com/koderover/zadig/v2/pkg/tool/giteeprivate"
 )
 
 type Client struct {
@@ -33,4 +37,24 @@ func NewClient(id int, accessToken, proxyAddress string, enableProxy bool, optio
 		AccessToken: accessToken,
 		Address:     optionalGiteeAddr,
 	}
+}
+
+func Branch(h *systemconfig.CodeHost, owner, name, branch string) (*gitee.Branch, error) {
+	if h.Type != setting.SourceFromGiteePrivate {
+		c := gitee.NewClient(h.ID, h.Address, h.AccessToken, config.ProxyHTTPSAddr(), h.EnableProxy)
+		return c.GetSingleBranch(h.Address, h.AccessToken, owner, name, branch)
+	}
+	c, err := h.PrivateGitee(config.ProxyHTTPSAddr())
+	if err != nil {
+		return nil, err
+	}
+	v, err := c.Branch(giteeprivate.ProjectPath(owner, name), branch)
+	if err != nil {
+		return nil, err
+	}
+	out := new(gitee.Branch)
+	out.Commit.Sha = v.ID
+	out.Commit.Commit.Message = v.Message
+	out.Commit.Commit.Author.Name = v.AuthorName
+	return out, nil
 }

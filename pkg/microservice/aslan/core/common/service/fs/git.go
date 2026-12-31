@@ -19,11 +19,14 @@ package fs
 import (
 	"fmt"
 	"io/fs"
+	"path"
+	"strings"
 
 	"github.com/27149chen/afero"
 
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/git"
+	giteeservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitee"
 	githubservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/github"
 	gitlabservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/gitlab"
 	"github.com/koderover/zadig/v2/pkg/setting"
@@ -85,7 +88,11 @@ func DownloadFilesFromSource(args *DownloadFromSourceArgs, rootNameGetter func(a
 		if err != nil {
 			return nil, err
 		}
-		if len(f) == 1 {
+		if _, ultimate := getter.(*giteeservice.Ultimate); ultimate && path.Clean(strings.Trim(args.Path, "/")) == "." {
+			if err := wrapRootChart(chartTree, rootName, f); err != nil {
+				return nil, err
+			}
+		} else if len(f) == 1 {
 			if err = chartTree.Rename(f[0].Name(), rootName); err != nil {
 				log.Errorf("Failed to rename dir name from %s to %s, err: %s", f[0].Name(), rootName, err)
 				return nil, err
@@ -122,7 +129,12 @@ func GetTreeGetter(codeHostID int) (TreeGetter, error) {
 		return nil, err
 	}
 
+	return hostTreeGetter(ch)
+}
+func hostTreeGetter(ch *systemconfig.CodeHost) (TreeGetter, error) {
 	switch ch.Type {
+	case setting.SourceFromGiteePrivate:
+		return giteeservice.NewUltimate(ch)
 	case setting.SourceFromGithub:
 		return githubservice.NewClient(ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy), nil
 	case setting.SourceFromGitlab:
@@ -131,4 +143,21 @@ func GetTreeGetter(codeHostID int) (TreeGetter, error) {
 		log.Errorf("GetTreeGetter invalid source: %s", ch.Type)
 		return nil, fmt.Errorf("invalid source: %s", ch.Type)
 	}
+}
+
+// A chart at the repository root has no enclosing directory to rename.
+func wrapRootChart(tree afero.Fs, name string, entries []fs.DirEntry) error {
+	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "/\\") {
+		return fmt.Errorf("invalid chart name %q", name)
+	}
+	tmp, err := afero.TempDir(tree, ".", "chart-")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := tree.Rename(entry.Name(), path.Join(tmp, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return tree.Rename(tmp, name)
 }

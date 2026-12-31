@@ -569,7 +569,7 @@ func CreateOrUpdateHelmService(projectName string, args *HelmServiceCreationArgs
 		return CreateOrUpdateHelmServiceFromGitRepo(projectName, args, force, logger)
 	case LoadFromChartTemplate:
 		return CreateOrUpdateHelmServiceFromChartTemplate(projectName, args, force, logger)
-	case LoadFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE:
+	case LoadFromGerrit, setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate:
 		return CreateOrUpdateHelmServiceFromRepo(projectName, args, force, logger)
 	case LoadFromChartRepo:
 		return CreateOrUpdateHelmServiceFromChartRepo(projectName, args, force, logger)
@@ -949,6 +949,11 @@ func CreateOrUpdateHelmServiceFromRepo(projectName string, args *HelmServiceCrea
 		return nil, err
 	}
 
+	if codehostDetail.Type == setting.SourceFromGiteePrivate {
+		request := *args
+		request.CreateFrom = &createFromRepo
+		return CreateOrUpdateHelmServiceFromGitRepo(projectName, &request, force, log)
+	}
 	if codehostDetail.Type == setting.SourceFromOther {
 		err = command.RunGitCmds(codehostDetail, createFromRepo.Owner, createFromRepo.Namespace, createFromRepo.Repo, createFromRepo.Branch, "origin")
 		if err != nil {
@@ -958,7 +963,7 @@ func CreateOrUpdateHelmServiceFromRepo(projectName string, args *HelmServiceCrea
 	}
 
 	filePaths = createFromRepo.Paths
-	base = path.Join(config.S3StoragePath(), createFromRepo.Repo)
+	base = path.Join(config.S3StoragePath(), command.CheckoutDir(codehostDetail.Type, codehostDetail.ID, createFromRepo.Namespace, createFromRepo.Repo, createFromRepo.Branch))
 
 	var wg wait.Group
 	var mux sync.RWMutex
@@ -1131,7 +1136,11 @@ func CreateOrUpdateHelmServiceFromGitRepo(projectName string, args *HelmServiceC
 		return CreateOrUpdateHelmServiceFromRepo(projectName, args, force, log)
 	}
 
-	helmRenderCharts := make([]*templatemodels.ServiceRender, 0, len(repoArgs.Paths))
+	if source == setting.SourceFromGiteePrivate && repoArgs.Namespace == "" {
+		normalized := *repoArgs
+		normalized.Namespace = normalized.Owner
+		repoArgs = &normalized
+	}
 
 	var wg wait.Group
 	var mux sync.RWMutex
@@ -1139,6 +1148,7 @@ func CreateOrUpdateHelmServiceFromGitRepo(projectName string, args *HelmServiceC
 	for _, p := range repoArgs.Paths {
 		filePath := strings.TrimLeft(p, "/")
 		wg.Start(func() {
+			chartLink := repoLink
 			var (
 				serviceName  string
 				chartVersion string
@@ -1212,7 +1222,7 @@ func CreateOrUpdateHelmServiceFromGitRepo(projectName string, args *HelmServiceC
 			}
 
 			if source != setting.SourceFromPublicRepo && codehostInfo != nil {
-				repoLink = fmt.Sprintf("%s/%s/%s/%s/%s/%s", codehostInfo.Address, repoArgs.Namespace, repoArgs.Repo, "tree", repoArgs.Branch, filePath)
+				chartLink = fmt.Sprintf("%s/%s/%s/%s/%s/%s", codehostInfo.Address, repoArgs.Namespace, repoArgs.Repo, "tree", repoArgs.Branch, filePath)
 			}
 
 			svc, err := createOrUpdateHelmService(
@@ -1232,7 +1242,8 @@ func CreateOrUpdateHelmServiceFromGitRepo(projectName string, args *HelmServiceC
 					Namespace:       repoArgs.Namespace,
 					Repo:            repoArgs.Repo,
 					Branch:          repoArgs.Branch,
-					RepoLink:        repoLink,
+					RepoLink:        chartLink,
+					AutoSync:        args.AutoSync,
 					Source:          source,
 					Production:      args.Production,
 				}, force,
@@ -1243,13 +1254,9 @@ func CreateOrUpdateHelmServiceFromGitRepo(projectName string, args *HelmServiceC
 				finalErr = e.ErrCreateTemplate.AddErr(err)
 				return
 			}
+			mux.Lock()
 			serviceList = append(serviceList, svc)
-
-			helmRenderCharts = append(helmRenderCharts, &templatemodels.ServiceRender{
-				ServiceName:  serviceName,
-				ChartVersion: svc.HelmChart.Version,
-				// ValuesYaml:   svc.HelmChart.ValuesYaml,
-			})
+			mux.Unlock()
 		})
 	}
 
@@ -1512,7 +1519,7 @@ func geneCreationDetail(args *helmServiceCreationArgs) interface{} {
 		setting.SourceFromGithub,
 		setting.SourceFromGerrit,
 		setting.SourceFromGitee,
-		setting.SourceFromGiteeEE,
+		setting.SourceFromGiteeEE, setting.SourceFromGiteePrivate,
 		// FIXME this is a temporary solution, remove when possible
 		setting.SourceFromGitRepo:
 		return &models.CreateFromRepo{
@@ -1621,7 +1628,7 @@ func createOrUpdateHelmService(fsTree fs.FS, args *helmServiceCreationArgs, forc
 		base := path.Join(config.S3StoragePath(), args.GerritRepoName)
 		chartName, chartVersion, err = readChartYAMLFromLocal(filepath.Join(base, args.FilePath), logger)
 	case setting.SourceFromGitee, setting.SourceFromGiteeEE, setting.SourceFromOther:
-		base := path.Join(config.S3StoragePath(), args.Repo)
+		base := path.Join(config.S3StoragePath(), command.CheckoutDir(tempSource, args.CodehostID, args.Namespace, args.Repo, args.Branch))
 		chartName, chartVersion, err = readChartYAMLFromLocal(filepath.Join(base, args.FilePath), logger)
 	default:
 		chartName, chartVersion, err = readChartYAML(fsTree, args.ServiceName, logger)

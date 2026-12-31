@@ -42,6 +42,7 @@ import (
 )
 
 type Service struct {
+	getCodeHost  func(int) (*systemconfig.CodeHost, error)
 	Client       *Client
 	Coll         *mongodb.NotificationColl
 	DiffNoteColl *mongodb.DiffNoteColl
@@ -49,6 +50,9 @@ type Service struct {
 
 func NewService() *Service {
 	return &Service{
+		getCodeHost: func(id int) (*systemconfig.CodeHost, error) {
+			return systemconfig.New().GetCodeHost(id)
+		},
 		Client:       NewClient(),
 		Coll:         mongodb.NewNotificationColl(),
 		DiffNoteColl: mongodb.NewDiffNoteColl(),
@@ -682,11 +686,27 @@ func (s *Service) UpdateEnvAndTaskWebhookComment(workflowArgs *models.WorkflowTa
 	return nil
 }
 
+// Check the provider before resolving a GitHub App by owner, since owners may overlap.
+func (s *Service) githubCheckHost(hook *models.HookPayload) (*systemconfig.CodeHost, error) {
+	if hook == nil || !hook.IsPr {
+		return nil, nil
+	}
+	ch, err := s.getCodeHost(hook.CodehostID)
+	if err != nil {
+		return nil, e.ErrGithubUpdateStatus.AddErr(err)
+	}
+	if ch.Type != setting.SourceFromGithub {
+		return nil, nil
+	}
+	return ch, nil
+}
+
 func (s *Service) CreateGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4, taskID int64, log *zap.SugaredLogger) error {
 	hook := workflowArgs.HookPayload
 
-	if hook == nil || !hook.IsPr {
-		return nil
+	ch, err := s.githubCheckHost(hook)
+	if err != nil || ch == nil {
+		return err
 	}
 	taskURL := getWorkflowV4TaskURL(workflowArgs, taskID, config.StatusCreated, log)
 
@@ -721,11 +741,6 @@ func (s *Service) CreateGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4, t
 	}
 
 	log.Infof("Init GitHub status")
-	ch, err := systemconfig.New().GetCodeHost(hook.CodehostID)
-	if err != nil {
-		log.Errorf("Failed to get codeHost, err:%v", err)
-		return e.ErrGithubUpdateStatus.AddErr(err)
-	}
 	gc := github.NewClient(ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy)
 
 	return gc.UpdateCheckStatus(&github.StatusOptions{
@@ -747,8 +762,9 @@ func (s *Service) CreateGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4, t
 func (s *Service) UpdateGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4, taskID int64, log *zap.SugaredLogger) error {
 	hook := workflowArgs.HookPayload
 
-	if hook == nil || !hook.IsPr {
-		return nil
+	ch, err := s.githubCheckHost(hook)
+	if err != nil || ch == nil {
+		return err
 	}
 	taskURL := getWorkflowV4TaskURL(workflowArgs, taskID, config.StatusRunning, log)
 
@@ -784,11 +800,6 @@ func (s *Service) UpdateGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4, t
 	}
 
 	log.Info("Start to update GitHub status to running")
-	ch, err := systemconfig.New().GetCodeHost(hook.CodehostID)
-	if err != nil {
-		log.Errorf("Failed to get codeHost, err:%v", err)
-		return e.ErrGithubUpdateStatus.AddErr(err)
-	}
 	gc := github.NewClient(ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy)
 
 	return gc.UpdateCheckStatus(&github.StatusOptions{
@@ -810,8 +821,9 @@ func (s *Service) UpdateGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4, t
 func (s *Service) CompleteGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4, taskID int64, status config.Status, log *zap.SugaredLogger) error {
 	hook := workflowArgs.HookPayload
 
-	if hook == nil || !hook.IsPr {
-		return nil
+	ch, err := s.githubCheckHost(hook)
+	if err != nil || ch == nil {
+		return err
 	}
 	taskURL := getWorkflowV4TaskURL(workflowArgs, taskID, status, log)
 
@@ -848,11 +860,6 @@ func (s *Service) CompleteGitCheckForWorkflowV4(workflowArgs *models.WorkflowV4,
 
 	ciStatus := getCheckStatus(status)
 	log.Infof("Start to update GitHub status to %s", ciStatus)
-	ch, err := systemconfig.New().GetCodeHost(hook.CodehostID)
-	if err != nil {
-		log.Errorf("Failed to get codeHost, err:%v", err)
-		return e.ErrGithubUpdateStatus.AddErr(err)
-	}
 	gc := github.NewClient(ch.AccessToken, config.ProxyHTTPSAddr(), ch.EnableProxy)
 
 	return gc.UpdateCheckStatus(&github.StatusOptions{
