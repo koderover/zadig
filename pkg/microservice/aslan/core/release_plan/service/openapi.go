@@ -86,6 +86,59 @@ func OpenAPIGetReleasePlan(id string) (*models.ReleasePlan, error) {
 	return mongodb.NewReleasePlanColl().GetByID(context.Background(), id)
 }
 
+type OpenAPIGetReleasePlanLogsResponse struct {
+	List []OpenAPIReleasePlanLog `json:"list"`
+}
+
+type OpenAPIReleasePlanLog struct {
+	ID          primitive.ObjectID `json:"id"`
+	PlanID      string             `json:"plan_id"`
+	Username    string             `json:"username"`
+	Account     string             `json:"account"`
+	Verb        string             `json:"verb"`
+	TargetName  string             `json:"target_name"`
+	TargetType  string             `json:"target_type"`
+	Before      interface{}        `json:"before,omitempty"`
+	After       interface{}        `json:"after,omitempty"`
+	Detail      string             `json:"detail"`
+	Version     int64              `json:"version,omitempty"`
+	SectionKey  string             `json:"section_key,omitempty"`
+	SectionName string             `json:"section_name,omitempty"`
+	SectionType string             `json:"section_type,omitempty"`
+	CreatedAt   int64              `json:"created_at"`
+}
+
+func OpenAPIGetReleasePlanLogs(id string) (*OpenAPIGetReleasePlanLogsResponse, error) {
+	logs, err := GetReleasePlanLogs(id)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := &OpenAPIGetReleasePlanLogsResponse{
+		List: make([]OpenAPIReleasePlanLog, len(logs.List)),
+	}
+	for i, item := range logs.List {
+		resp.List[i] = OpenAPIReleasePlanLog{
+			ID:          item.ID,
+			PlanID:      item.PlanID,
+			Username:    item.Username,
+			Account:     item.Account,
+			Verb:        item.Verb,
+			TargetName:  item.TargetName,
+			TargetType:  item.TargetType,
+			Before:      item.Before,
+			After:       item.After,
+			Detail:      item.Detail,
+			Version:     item.Version,
+			SectionKey:  item.SectionKey,
+			SectionName: item.SectionName,
+			SectionType: item.SectionType,
+			CreatedAt:   item.CreatedAt,
+		}
+	}
+	return resp, nil
+}
+
 type OpenAPICreateReleasePlanArgs struct {
 	Name                string                 `bson:"name"       yaml:"name"                   json:"name"`
 	Manager             string                 `bson:"manager"       yaml:"manager"                   json:"manager"`
