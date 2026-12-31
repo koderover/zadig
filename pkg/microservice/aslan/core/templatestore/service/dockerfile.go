@@ -17,7 +17,6 @@ limitations under the License.
 package service
 
 import (
-	"errors"
 	"strings"
 
 	dockerfileinstructions "github.com/moby/buildkit/frontend/dockerfile/instructions"
@@ -77,7 +76,15 @@ func DeleteDockerfileTemplate(id string, logger *zap.SugaredLogger) error {
 		return err
 	}
 	if len(ref) > 0 {
-		return errors.New("this template is in use")
+		return templateInUseError("项目构建")
+	}
+	buildTemplateReferences, err := commonrepo.NewBuildTemplateColl().GetDockerfileTemplateReference(id)
+	if err != nil {
+		logger.Errorf("Failed to get build template reference for dockerfile template id: %s, the error is: %s", id, err)
+		return err
+	}
+	if len(buildTemplateReferences) > 0 {
+		return templateInUseError("构建模板")
 	}
 	err = commonrepo.NewDockerfileTemplateColl().DeleteByID(id)
 	if err != nil {
