@@ -100,13 +100,14 @@ type WorkloadCommonData struct {
 }
 
 type WorkloadDetailResp struct {
-	Name     string                    `json:"name"`
-	Type     string                    `json:"type"`
-	Replicas int32                     `json:"replicas"`
-	Images   []resource.ContainerImage `json:"images"`
-	Pods     []*resource.Pod           `json:"pods"`
-	Ingress  []*resource.Ingress       `json:"ingress"`
-	Services []*resource.Service       `json:"service_endpoints"`
+	Name          string                    `json:"name"`
+	Type          string                    `json:"type"`
+	Replicas      int32                     `json:"replicas"`
+	Images        []resource.ContainerImage `json:"images"`
+	Pods          []*resource.Pod           `json:"pods"`
+	Ingress       []*resource.Ingress       `json:"ingress"`
+	GatewayRoutes []*resource.GatewayRoute  `json:"gateway_routes"`
+	Services      []*resource.Service       `json:"service_endpoints"`
 }
 
 type AvailableNamespace struct {
@@ -842,6 +843,10 @@ func ListK8sResOverview(args *FetchResourceArgs, log *zap.SugaredLogger) (*K8sRe
 		return ListServices(page, pageSize, namespace, kubeClient, inf)
 	case "ingresses":
 		return ListIngressOverview(page, pageSize, clusterID, namespace, kubeClient, log)
+	case "httproutes":
+		return ListGatewayRouteOverview(page, pageSize, clusterID, namespace, log)
+	case "gateways":
+		return ListGatewayOverview(page, pageSize, clusterID, namespace, log)
 	case "pvcs":
 		return ListPVCs(page, pageSize, namespace, kubeClient)
 	case "configmaps":
@@ -898,6 +903,10 @@ func GetK8sResourceYaml(args *FetchResourceArgs, log *zap.SugaredLogger) (string
 		return getK8sServiceYaml(ns, resName, kubeClient)
 	case "ingress":
 		return getK8sIngressYaml(ns, resName, kubeClient, cls)
+	case "httproute":
+		return getK8sGatewayResourceYaml(productInfo.ClusterID, ns, resName, setting.HTTPRoute, cls)
+	case "gateway":
+		return getK8sGatewayResourceYaml(productInfo.ClusterID, ns, resName, setting.Gateway, cls)
 	}
 	return "", fmt.Errorf("unrecognized resource type: %s", args.Type)
 }
@@ -934,13 +943,14 @@ func GetWorkloadDetail(args *FetchResourceArgs, workloadType, workloadName strin
 	}
 
 	resp := &WorkloadDetailResp{
-		Name:     workloadName,
-		Type:     workload.WorkloadDetail.Type,
-		Replicas: workload.WorkloadDetail.Replicas,
-		Images:   workload.WorkloadDetail.Images,
-		Pods:     workload.WorkloadDetail.Pods,
-		Ingress:  workload.Ingresses,
-		Services: workload.Services,
+		Name:          workloadName,
+		Type:          workload.WorkloadDetail.Type,
+		Replicas:      workload.WorkloadDetail.Replicas,
+		Images:        workload.WorkloadDetail.Images,
+		Pods:          workload.WorkloadDetail.Pods,
+		Ingress:       workload.Ingresses,
+		GatewayRoutes: attachGatewayRoutes(productInfo.ClusterID, productInfo.Namespace, getServiceNames(workload.Services), nil, cls, log),
+		Services:      workload.Services,
 	}
 	return resp, nil
 }

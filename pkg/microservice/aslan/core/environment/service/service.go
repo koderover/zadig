@@ -29,6 +29,7 @@ import (
 	"helm.sh/helm/v3/pkg/releaseutil"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -102,9 +103,20 @@ func GetService(envName, productName, serviceName string, production bool, workL
 		return nil, e.ErrGetService.AddErr(err)
 	}
 	if resolveHelmRelease && env.Source == setting.SourceFromHelm && workLoadType == "" {
-		return getHelmServiceByName(env, serviceName, log)
+		ret, err = getHelmServiceByName(env, serviceName, log)
+	} else {
+		ret, err = getService(env, serviceName, workLoadType, log)
 	}
-	return getService(env, serviceName, workLoadType, log)
+	if err != nil || ret == nil {
+		return ret, err
+	}
+
+	svcNames := getServiceNames(ret.Services)
+	if ret.GatewayRouteServiceNames.Len() > 0 {
+		svcNames.Insert(ret.GatewayRouteServiceNames.UnsortedList()...)
+	}
+	ret.GatewayRoutes = attachGatewayRoutes(env.ClusterID, env.Namespace, svcNames, ret.DeclaredGatewayRoutes, nil, log)
+	return ret, nil
 }
 
 func getHelmServiceByName(env *commonmodels.Product, serviceName string, log *zap.SugaredLogger) (*commonservice.SvcResp, error) {
@@ -170,13 +182,14 @@ func getService(env *commonmodels.Product, serviceName, workLoadType string, log
 		// if raw service resources not found will be nil , we should create it
 		if ret == nil {
 			ret = &commonservice.SvcResp{
-				ServiceName: serviceName,
-				EnvName:     envName,
-				ProductName: productName,
-				Services:    make([]*internalresource.Service, 0),
-				Ingress:     make([]*internalresource.Ingress, 0),
-				Scales:      make([]*internalresource.Workload, 0),
-				CronJobs:    make([]*internalresource.CronJob, 0),
+				ServiceName:   serviceName,
+				EnvName:       envName,
+				ProductName:   productName,
+				Services:      make([]*internalresource.Service, 0),
+				Ingress:       make([]*internalresource.Ingress, 0),
+				GatewayRoutes: make([]*internalresource.GatewayRoute, 0),
+				Scales:        make([]*internalresource.Workload, 0),
+				CronJobs:      make([]*internalresource.CronJob, 0),
 			}
 		}
 		if env.Source == setting.SourceFromZadig {
@@ -201,6 +214,39 @@ func getService(env *commonmodels.Product, serviceName, workLoadType string, log
 	}
 
 	return ret, nil
+}
+
+func getServiceNames(services []*internalresource.Service) sets.Set[string] {
+	names := sets.New[string]()
+	for _, svc := range services {
+		if svc != nil && svc.Name != "" {
+			names.Insert(svc.Name)
+		}
+	}
+	return names
+}
+
+func attachGatewayRoutes(clusterID, namespace string, serviceNames, declaredRoutes sets.Set[string], clientset *kubernetes.Clientset, log *zap.SugaredLogger) []*internalresource.GatewayRoute {
+	if serviceNames.Len() == 0 && declaredRoutes.Len() == 0 {
+		return make([]*internalresource.GatewayRoute, 0)
+	}
+	if clientset == nil {
+		var err error
+		clientset, err = clientmanager.NewKubeClientManager().GetKubernetesClientSet(clusterID)
+		if err != nil {
+			log.Warnf("Failed to get kubernetes clientset for cluster %s: %s", clusterID, err)
+			return make([]*internalresource.GatewayRoute, 0)
+		}
+	}
+	apiReader, err := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(clusterID)
+	if err != nil {
+		log.Warnf("Failed to get api reader for cluster %s: %s", clusterID, err)
+		return make([]*internalresource.GatewayRoute, 0)
+	}
+	allRoutes, gvks := commonservice.ListGatewayRoutes(clusterID, namespace, apiReader, clientset.Discovery(), log)
+	matched := commonservice.FilterGatewayRoutes(allRoutes, namespace, serviceNames, declaredRoutes)
+	commonservice.EnrichGatewayRoutes(clusterID, matched, gvks[setting.Gateway], apiReader, log)
+	return matched
 }
 
 func GetServiceWorkloads(svcTmpl *commonmodels.Service, env *commonmodels.Product, inf informers.SharedInformerFactory, log *zap.SugaredLogger) ([]*commonservice.Workload, error) {
@@ -309,13 +355,14 @@ func GetServiceWorkloads(svcTmpl *commonmodels.Service, env *commonmodels.Produc
 func GetZadigReleaseServiceImpl(releaseType, serviceName string, _ string, env *commonmodels.Product, kubeClient client.Client, _ *kubernetes.Clientset, inf informers.SharedInformerFactory, log *zap.SugaredLogger) (ret *commonservice.SvcResp, err error) {
 	envName, productName := env.EnvName, env.ProductName
 	ret = &commonservice.SvcResp{
-		ServiceName: serviceName,
-		EnvName:     envName,
-		ProductName: productName,
-		Services:    make([]*internalresource.Service, 0),
-		Ingress:     make([]*internalresource.Ingress, 0),
-		Scales:      make([]*internalresource.Workload, 0),
-		CronJobs:    make([]*internalresource.CronJob, 0),
+		ServiceName:   serviceName,
+		EnvName:       envName,
+		ProductName:   productName,
+		Services:      make([]*internalresource.Service, 0),
+		Ingress:       make([]*internalresource.Ingress, 0),
+		GatewayRoutes: make([]*internalresource.GatewayRoute, 0),
+		Scales:        make([]*internalresource.Workload, 0),
+		CronJobs:      make([]*internalresource.CronJob, 0),
 	}
 	err = nil
 

@@ -444,6 +444,13 @@ func (k *K8sService) listGroupServices(allServices []*commonmodels.ProductServic
 		return nil
 	}
 
+	var gatewayRoutes []*resource.GatewayRoute
+	if apiReader, readerErr := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(productInfo.ClusterID); readerErr == nil {
+		gatewayRoutes = commonservice.ListEnrichedGatewayRoutes(productInfo.ClusterID, productInfo.Namespace, apiReader, cls.Discovery(), k.log)
+	} else {
+		log.Warnf("Failed to get api reader for cluster %s: %s", productInfo.ClusterID, readerErr)
+	}
+
 	for _, service := range allServices {
 		wg.Add(1)
 		go func(service *commonmodels.ProductService) {
@@ -455,6 +462,7 @@ func (k *K8sService) listGroupServices(allServices []*commonmodels.ProductServic
 				DeployStrategy: service.DeployStrategy,
 				Updatable:      service.Updatable,
 				Error:          service.Error,
+				GatewayRoutes:  make([]*resource.GatewayRoute, 0),
 			}
 			serviceTmpl, err := repository.QueryTemplateService(&commonrepo.ServiceFindOption{
 				ServiceName: service.ServiceName,
@@ -487,6 +495,12 @@ func (k *K8sService) listGroupServices(allServices []*commonmodels.ProductServic
 				gp.Ingress = &commonservice.IngressInfo{
 					HostInfo: hostInfo,
 				}
+				gp.GatewayRoutes = commonservice.FilterGatewayRoutes(
+					gatewayRoutes,
+					productInfo.Namespace,
+					commonservice.MatchWorkloadServiceNames(statusResp.Workloads, k8sServices),
+					nil,
+				)
 
 			} else {
 				gp.Status = setting.ClusterUnknown
