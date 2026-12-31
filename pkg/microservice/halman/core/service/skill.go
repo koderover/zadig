@@ -87,21 +87,7 @@ func (s *AgentService) tools() []tool.Tool {
 		function.NewFunctionTool(s.environmentServiceEvidence, outputSchema, function.WithName("environment_service_evidence"), function.WithDescription("仅在已经开始的环境巡检内补充指定服务的有限日志、事件和状态，每轮最多三个服务，不执行修复。单独查看服务日志使用 service_diagnosis，goal=diagnose。")),
 		function.NewFunctionTool(s.diagnoseEfficiency, outputSchema, function.WithName("efficiency_diagnosis"), function.WithDescription("效能诊断：仅分析明确指定的项目，使用原功能报告；需效能洞察权限，直接指定项目不要求逐项目查看权限。默认三十天，最多十个项目、九十天。用户未指定项目时仍先调用本工具，省略 project_list，后端保存草稿并在时间范围已知时发项目多选卡；不要另行拼装发卡参数。")),
 	}
-	if s.mcpServerURL != "" {
-		tools = append(tools, function.NewFunctionTool(s.queryProject, outputSchema,
-			function.WithName(projectMCPName),
-			function.WithDescription("按项目标识只读查询项目名称、标识、部署类型和创建时间。仅知道显示名称时先用 query_catalog 的 projects 搜索。")),
-			function.NewFunctionTool(s.queryEnvironment, outputSchema,
-				function.WithName(environmentMCPName),
-				function.WithDescription("只读查询环境和服务配置镜像。list 按项目列出可见环境，get 按 env_name（列表中的 env_key）查看服务与容器。production 必填，测试为 false，生产为 true。列出全部环境时分别查询两类。查询成功直接列出环境，count 为 0 时只说“暂无测试环境”或“暂无生产环境”。查询失败时只简述已知原因，原因不明只说查询失败，不猜测权限，不添加免责声明。对比环境时分别 get，按服务名和容器名对齐，列出完整镜像差异及单边服务，不推断 Pod 实际运行版本。未返回镜像须注明，不能当成版本一致。")),
-			function.NewFunctionTool(s.prepareWorkflowRun, outputSchema,
-				function.WithName(prepareMCPName),
-				function.WithDescription("只读准备自定义工作流执行参数，不触发执行。查看可选及强制任务、可覆盖变量和构建仓库。job_names 仅筛选任务模板，jobs 是全部任务。结合用户指定的分支、服务和环境给出参数建议，区分预设和用户选择，标明缺项及警告。可覆盖不等于必填，不推断未返回的默认值或可用环境，不索要凭据。")),
-			function.NewFunctionTool(s.queryWorkflow, outputSchema,
-				function.WithName(workflowMCPName),
-				function.WithDescription("只读查询工作流。list 按项目列出自定义工作流（custom）和产品工作流（product），按 type 区分。列表为空时工具会核实项目。核实失败时提示检查标识和权限，不报告数量；只有项目名称时先用 query_catalog 搜索项目。以下操作仅支持自定义工作流，均需 workflow_key：get 查看阶段和任务配置，task_list 分页查询执行历史，task_get 查看指定执行的阶段和任务状态（还需 task_id）。错误诊断使用 workflow_diagnosis。")))
-	}
-	return tools
+	return append(tools, s.mcpTools...)
 }
 
 func (s *AgentService) skillExecution(ctx context.Context, skill string) (*execution, error) {

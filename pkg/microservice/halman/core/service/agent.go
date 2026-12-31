@@ -121,6 +121,7 @@ func (a *activeRun) evictOldest() {
 
 type AgentService struct {
 	mcpServerURL         string
+	mcpTools             []tool.Tool
 	Store                *ormrepo.Store
 	Platform             *PlatformClient
 	Sessions             session.Service
@@ -145,6 +146,9 @@ func NewAgentService(ctx context.Context, store *ormrepo.Store, platform *Platfo
 		mcpServerURL:         cfg.MCPServerURL,
 		maxConcurrentRuns:    cfg.MaxConcurrentRuns,
 		admissionWaitTimeout: cfg.AdmissionWaitTimeout,
+	}
+	if cfg.MCPServerURL != "" {
+		s.mcpTools = s.readMCPTools()
 	}
 	sessions, err := sessionmysql.NewService(
 		sessionmysql.WithMySQLInstance(halmanconfig.AppName),

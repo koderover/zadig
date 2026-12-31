@@ -14,11 +14,6 @@ import (
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
 
-const environmentMCPName = "zadig_environment_crud"
-const projectMCPName = "zadig_project_crud"
-const prepareMCPName = "zadig_workflow_runner_prepare"
-const workflowMCPName = "zadig_workflow_crud"
-
 // 只将查询参数重新编码给 MCP，身份来自本轮运行。
 type workflowQuery struct {
 	Action   string `json:"action" jsonschema:"enum=list,enum=get,enum=task_list,enum=task_get"`
@@ -44,19 +39,19 @@ func (c *readMCPClient) close() {
 func (s *AgentService) callReadMCP(ctx context.Context, e *execution, name string, args any) (json.RawMessage, error) {
 	client := &e.readMCP
 	if client.set == nil {
+		names := make([]string, len(s.mcpTools))
+		for i, t := range s.mcpTools {
+			names[i] = t.Declaration().Name
+		}
 		client.set = mcp.NewMCPToolSet(mcp.ConnectionConfig{
 			Transport: "streamable",
 			ServerURL: s.mcpServerURL,
 			Headers:   map[string]string{"Authorization": e.Authorization},
 			Timeout:   15 * time.Second,
-		})
-		client.tools = make(map[string]tool.CallableTool)
+		}, mcp.WithToolFilterFunc(tool.NewIncludeToolNamesFilter(names...)))
+		client.tools = make(map[string]tool.CallableTool, len(names))
 		for _, t := range client.set.Tools(ctx) {
-			toolName := t.Declaration().Name
-			switch toolName {
-			case workflowMCPName, projectMCPName, environmentMCPName, prepareMCPName:
-				client.tools[toolName] = t.(tool.CallableTool)
-			}
+			client.tools[t.Declaration().Name] = t.(tool.CallableTool)
 		}
 	}
 	remote := client.tools[name]
