@@ -696,9 +696,15 @@ func workWXWorkflowSummary(task *commonmodels.WorkflowTask) []*workwx.ApprovalSu
 			if job == nil || job.Status == config.StatusSkipped || job.JobInfo == nil {
 				continue
 			}
-			var info commonmodels.TaskJobInfo
-			if err := commonmodels.IToi(job.JobInfo, &info); err == nil && info.ServiceName != "" {
-				services = append(services, info.ServiceName)
+			var info struct {
+				ServiceName    string `json:"service_name"`
+				K8sServiceName string `json:"k8s_service_name"`
+			}
+			if err := commonmodels.IToi(job.JobInfo, &info); err != nil {
+				continue
+			}
+			if name := cmp.Or(info.ServiceName, info.K8sServiceName); name != "" {
+				services = append(services, name)
 			}
 		}
 	}

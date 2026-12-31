@@ -76,6 +76,33 @@ func (c *Client) CreateApprovalTemplate(templateName []*GeneralText, controls []
 	return resp.TemplateID, nil
 }
 
+func buildApprovalProcess(nodes []*ApprovalNode) (*ApprovalNodes, error) {
+	if len(nodes) == 0 {
+		return &ApprovalNodes{NodeList: nodes}, nil
+	}
+	requestNodes := make([]*ApprovalNode, 0, len(nodes))
+	hasApprover := false
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		if node.Type == ApprovalTypeCC {
+			cc := *node
+			cc.ApvRel = 0
+			requestNodes = append(requestNodes, &cc)
+			continue
+		}
+		if node.Type == ApprovalTypeApprove {
+			hasApprover = true
+		}
+		requestNodes = append(requestNodes, node)
+	}
+	if !hasApprover {
+		return nil, fmt.Errorf("workwx approval requires at least one approver")
+	}
+	return &ApprovalNodes{NodeList: requestNodes}, nil
+}
+
 // TODO: Add chooseDepartment param support, for now it is useless for us.
 func (c *Client) CreateApprovalInstance(templateID, applicant string, useTemplateApprover bool, input []*ApplyDataContent, approveNodes []*ApprovalNode, summary []*ApprovalSummary) (string, error) {
 	if useTemplateApprover && len(approveNodes) > 0 {
@@ -86,16 +113,9 @@ func (c *Client) CreateApprovalInstance(templateID, applicant string, useTemplat
 		return "", fmt.Errorf("maximum summary length supported is 3")
 	}
 
-	hasApprover := false
-	for _, node := range approveNodes {
-		if node.Type == ApprovalTypeCC {
-			node.ApvRel = 0
-		} else if node.Type == ApprovalTypeApprove {
-			hasApprover = true
-		}
-	}
-	if len(approveNodes) > 0 && !hasApprover {
-		return "", fmt.Errorf("workwx approval requires at least one approver")
+	process, err := buildApprovalProcess(approveNodes)
+	if err != nil {
+		return "", err
 	}
 
 	url := fmt.Sprintf("%s/%s", c.Host, createApprovalInstanceAPI)
@@ -116,7 +136,7 @@ func (c *Client) CreateApprovalInstance(templateID, applicant string, useTemplat
 		UseTemplateApprover: useTemplateApproverInt,
 		ChooseDepartment:    0,
 		ApplyData:           &ApprovalApplyData{input},
-		Process:             &ApprovalNodes{NodeList: approveNodes},
+		Process:             process,
 		SummaryList:         summary,
 	}
 
