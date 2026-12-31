@@ -32,6 +32,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/setting"
 	internalhandler "github.com/koderover/zadig/v2/pkg/shared/handler"
 	e "github.com/koderover/zadig/v2/pkg/tool/errors"
+	"github.com/koderover/zadig/v2/pkg/util"
 )
 
 type ListServiceVersionsResponse struct {
@@ -194,7 +195,11 @@ func RollbackServiceVersion(ctx *internalhandler.Context, projectName, serviceNa
 	service.CreateBy = ctx.UserName
 	service.Status = ""
 	if service.Type == setting.K8SDeployType {
-		service.KubeYamls = []string{service.Yaml}
+		renderedYaml, err := commonutil.RenderK8sSvcYaml(service.Yaml, service.ProductName, service.ServiceName, service.VariableYaml)
+		if err != nil {
+			return e.ErrRollbackServiceTemplateVersion.AddErr(fmt.Errorf("failed to render service %s/%s/%d yaml: %w", projectName, serviceName, revision, err))
+		}
+		service.KubeYamls = util.SplitYaml(util.ReplaceWrapLine(renderedYaml))
 		if err := commonutil.SetCurrentContainerImages(service); err != nil {
 			return e.ErrRollbackServiceTemplateVersion.AddErr(fmt.Errorf("failed to parse service %s/%s/%d containers, isProduction %v, error: %v", service.ProductName, service.ServiceName, service.Revision, isProduction, err))
 		}
