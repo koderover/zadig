@@ -16,6 +16,7 @@ import (
 
 const environmentMCPName = "zadig_environment_crud"
 const projectMCPName = "zadig_project_crud"
+const prepareMCPName = "zadig_workflow_runner_prepare"
 const workflowMCPName = "zadig_workflow_crud"
 
 // 只将查询参数重新编码给 MCP，身份来自本轮运行。
@@ -52,7 +53,8 @@ func (s *AgentService) callReadMCP(ctx context.Context, e *execution, name strin
 		client.tools = make(map[string]tool.CallableTool)
 		for _, t := range client.set.Tools(ctx) {
 			toolName := t.Declaration().Name
-			if toolName == workflowMCPName || toolName == projectMCPName || toolName == environmentMCPName {
+			switch toolName {
+			case workflowMCPName, projectMCPName, environmentMCPName, prepareMCPName:
 				client.tools[toolName] = t.(tool.CallableTool)
 			}
 		}
@@ -321,4 +323,72 @@ func (s *AgentService) queryEnvironment(ctx context.Context, q environmentQuery)
 		return nil, err
 	}
 	return safeJSON(common.JSON(detail))
+}
+
+type workflowPrepareQuery struct {
+	Project  string `json:"project_key"`
+	Workflow string `json:"workflow_key"`
+	JobNames string `json:"job_names,omitempty" jsonschema:"description=仅为指定任务生成模板，多个任务名用英文逗号分隔，省略时返回全部可选任务模板"`
+}
+
+func (s *AgentService) prepareWorkflowRun(ctx context.Context, q workflowPrepareQuery) (any, error) {
+	// preset 按工作流名称读取，MCP 返回的项目标识来自请求。先用详情核实归属并记录权限范围。
+	if _, err := s.queryWorkflow(ctx, workflowQuery{Action: "get", Project: q.Project, Workflow: q.Workflow}); err != nil {
+		return nil, err
+	}
+	e := ctx.Value(executionKey{}).(*execution)
+	raw, err := s.callReadMCP(ctx, e, prepareMCPName, q)
+	if err != nil {
+		return nil, err
+	}
+
+	// 不向模型透传 params_json、变量默认值或 recommended_flow 中的执行指令。
+	var result struct {
+		Project  string `json:"project_key"`
+		Workflow string `json:"workflow_key"`
+		Jobs     []struct {
+			Name             string `json:"name"`
+			Type             string `json:"type"`
+			ForceRun         bool   `json:"force_run"`
+			SkippedByDefault bool   `json:"skipped_by_default"`
+			AdapterSupported bool   `json:"adapter_supported"`
+			Hint             string `json:"hint,omitempty"`
+		} `json:"jobs"`
+		Params []struct {
+			Name        string `json:"name"`
+			Type        string `json:"type,omitempty"`
+			Source      string `json:"source,omitempty"`
+			Overridable bool   `json:"overridable"`
+		} `json:"params"`
+		Warnings []string `json:"warnings,omitempty"`
+		JobsJSON string   `json:"jobs_json,omitempty"`
+	}
+	if json.Unmarshal(raw, &result) != nil || result.Project != q.Project || result.Workflow != q.Workflow || result.Jobs == nil || result.Params == nil {
+		return nil, fmt.Errorf("工作流执行参数响应无效或与目标不符")
+	}
+	var templates []struct {
+		Name string `json:"job_name"`
+		Type string `json:"job_type"`
+		Spec *struct {
+			Services []struct {
+				Name   string `json:"service_name"`
+				Module string `json:"service_module"`
+				Repos  []struct {
+					Name      string `json:"repo_name"`
+					Namespace string `json:"repo_namespace,omitempty"`
+					Ref       *struct {
+						Type string `json:"type"`
+						Name string `json:"name"`
+					} `json:"branchOrTag,omitempty"`
+				} `json:"repos,omitempty"`
+			} `json:"service_and_builds"`
+		} `json:"spec,omitempty"`
+	}
+	if json.Unmarshal([]byte(result.JobsJSON), &templates) != nil || templates == nil {
+		return nil, fmt.Errorf("工作流任务模板无效")
+	}
+	return safeJSON(common.JSON(map[string]any{
+		"project_key": q.Project, "workflow_key": q.Workflow, "jobs": result.Jobs,
+		"params": result.Params, "job_templates": templates, "warnings": result.Warnings,
+	}))
 }
