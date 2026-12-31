@@ -270,3 +270,17 @@ func TestUpsertEnvValueSyncSchedulerSkipsConcurrentRun(t *testing.T) {
 		t.Fatalf("expected scheduler to be created by the first run")
 	}
 }
+
+func TestBuildEnvNameKeyNoCollision(t *testing.T) {
+	k1 := buildEnvNameKey(&service.ProductRevision{ProductName: "foo-bar", EnvName: "dev"})
+	k2 := buildEnvNameKey(&service.ProductRevision{ProductName: "foo", EnvName: "bar-dev"})
+	if k1 == k2 {
+		t.Fatalf("expected distinct keys for foo-bar/dev and foo/bar-dev, got %q", k1)
+	}
+
+	kTest := buildEnvNameKey(&service.ProductRevision{ProductName: "foo", EnvName: "prod", Production: false})
+	kProd := buildEnvNameKey(&service.ProductRevision{ProductName: "foo", EnvName: "prod", Production: true})
+	if kTest == kProd {
+		t.Fatalf("expected distinct keys for testing and production envs with same name, got %q", kTest)
+	}
+}

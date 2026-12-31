@@ -102,7 +102,7 @@ func (c *CronClient) UpsertEnvResourceSyncScheduler(log *zap.SugaredLogger) {
 			c.SchedulersRWMutex.Unlock()
 
 			c.SchedulerControllerRWMutex.Lock()
-			c.SchedulerController[envResourceKey] = c.Schedulers[envResourceKey].Start()
+			c.SchedulerController[envResourceKey] = newScheduler.Start()
 			c.SchedulerControllerRWMutex.Unlock()
 		}
 

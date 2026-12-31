@@ -133,7 +133,7 @@ func (c *CronClient) UpsertEnvServiceScheduler(log *zap.SugaredLogger) {
 					c.SchedulersRWMutex.Unlock()
 
 					c.SchedulerControllerRWMutex.Lock()
-					c.SchedulerController[key] = c.Schedulers[key].Start()
+					c.SchedulerController[key] = newScheduler.Start()
 					c.SchedulerControllerRWMutex.Unlock()
 
 					// log.Infof("[vm] [%s] added service scheduler..", key)
@@ -399,7 +399,7 @@ func buildHeader(headerList []*types.HTTPHeader) http.Header {
 }
 
 func buildEnvNameKey(productRevision *service.ProductRevision) string {
-	return "helm-values-sync-" + productRevision.ProductName + "-" + productRevision.EnvName
+	return fmt.Sprintf("helm-values-sync:%s:%s:%t", productRevision.ProductName, productRevision.EnvName, productRevision.Production)
 }
 
 func (c *CronClient) compareHelmProductEnvRevision(currentProductRevisions []*service.ProductRevision, log *zap.SugaredLogger) {
