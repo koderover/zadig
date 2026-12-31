@@ -37,6 +37,7 @@ import (
 type executionKey struct{}
 
 type execution struct {
+	readMCP            readMCPClient
 	Language           language.Language
 	Run                *models.Run
 	User               string
@@ -119,6 +120,8 @@ func (a *activeRun) evictOldest() {
 }
 
 type AgentService struct {
+	mcpServerURL         string
+	mcpTools             []tool.Tool
 	Store                *ormrepo.Store
 	Platform             *PlatformClient
 	Sessions             session.Service
@@ -140,8 +143,12 @@ func NewAgentService(ctx context.Context, store *ormrepo.Store, platform *Platfo
 		Platform:             platform,
 		Context:              ctx,
 		active:               make(map[string]*activeRun),
+		mcpServerURL:         cfg.MCPServerURL,
 		maxConcurrentRuns:    cfg.MaxConcurrentRuns,
 		admissionWaitTimeout: cfg.AdmissionWaitTimeout,
+	}
+	if cfg.MCPServerURL != "" {
+		s.mcpTools = s.readMCPTools()
 	}
 	sessions, err := sessionmysql.NewService(
 		sessionmysql.WithMySQLInstance(halmanconfig.AppName),
@@ -506,6 +513,18 @@ func generationConfig(cfg *types.AIAssistantRuntime, stream bool, maxTokens int)
 	return config
 }
 
+// 目录回放只保留用户原话。仅在模型请求中隔开相邻问题，避免把历史提问当成本轮任务。
+func separateHistoryQuestions(messages []model.Message) []model.Message {
+	out := make([]model.Message, 0, len(messages))
+	for i, msg := range messages {
+		if i > 0 && messages[i-1].Role == model.RoleUser && msg.Role == model.RoleUser {
+			out = append(out, model.NewAssistantMessage("历史轮次已结束，回复已省略。"))
+		}
+		out = append(out, msg)
+	}
+	return out
+}
+
 func makeRunner(cfg *types.AIAssistantRuntime, sessions session.Service, platform *PlatformClient, authorization string, services ...*AgentService) (runner.Runner, error) {
 	chatModel, err := makeModel(cfg)
 	if err != nil {
@@ -532,6 +551,7 @@ func makeRunner(cfg *types.AIAssistantRuntime, sessions session.Service, platfor
 		}
 
 		if e, ok := ctx.Value(executionKey{}).(*execution); ok {
+			req.Messages = separateHistoryQuestions(req.Messages)
 			req.Messages = append([]model.Message{model.NewSystemMessage(skillInstructions(e))}, req.Messages...)
 			if e.SkillID != "environment_inspection" {
 				delete(req.Tools, "environment_service_evidence")
@@ -777,6 +797,9 @@ func (s *AgentService) execute(ctx context.Context, cancel context.CancelFunc, r
 	defer s.wg.Done()
 	defer cancel()
 	defer r.Close()
+	if e, ok := ctx.Value(executionKey{}).(*execution); ok {
+		defer e.readMCP.close()
+	}
 	lang := language.Normalize(cfg.Language)
 	status, failure := "succeeded", ""
 	failureType := ""

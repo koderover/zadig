@@ -16,6 +16,7 @@ import (
 
 	"github.com/mozillazg/go-pinyin"
 
+	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/models/template"
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/common"
 	"github.com/koderover/zadig/v2/pkg/microservice/halman/core/repository/models"
 )
@@ -170,10 +171,10 @@ func (s *AgentService) prepareOnboarding(ctx context.Context, args models.Onboar
 		if err != nil {
 			return nil, err
 		}
-		if args.ProjectType != "" && args.ProjectType != project.Type {
+		if args.ProjectType != "" && args.ProjectType != project.Feature.DeployType {
 			return nil, fmt.Errorf("已有项目类型与输入不一致")
 		}
-		args.ProjectType = project.Type
+		args.ProjectType = project.Feature.DeployType
 		if err := s.recordScope(ctx, e, models.PageContext{PageType: "project", ProjectKey: args.ProjectKey}); err != nil {
 			return nil, err
 		}
@@ -356,7 +357,7 @@ func (s *AgentService) prepareOnboarding(ctx context.Context, args models.Onboar
 			return nil, err
 		}
 
-		if project.Type != args.ProjectType {
+		if project.Feature.DeployType != args.ProjectType {
 			return nil, fmt.Errorf("已有项目类型与输入不一致")
 		}
 	}
@@ -651,8 +652,10 @@ func missingGit(g models.GitConfig, label string, configuration bool) []string {
 }
 
 type projectDefinition struct {
-	Key  string `json:"product_name"`
-	Type string
+	Key     string                  `json:"product_name"`
+	Name    string                  `json:"project_name"`
+	Created int64                   `json:"create_time"`
+	Feature template.ProductFeature `json:"product_feature"`
 }
 
 func (p *PlatformClient) project(ctx context.Context, auth, key string) (*projectDefinition, error) {
@@ -665,17 +668,12 @@ func (p *PlatformClient) project(ctx context.Context, auth, key string) (*projec
 		return nil, err
 	}
 
-	var definition struct {
-		Key     string `json:"product_name"`
-		Feature struct {
-			Type string `json:"deploy_type"`
-		} `json:"product_feature"`
-	}
+	var definition projectDefinition
 	if json.Unmarshal(raw, &definition) != nil || definition.Key != key {
 		return nil, fmt.Errorf("项目不存在或归属信息无效")
 	}
 
-	return &projectDefinition{Key: key, Type: definition.Feature.Type}, nil
+	return &definition, nil
 }
 
 type serviceNameConflict struct{ name string }

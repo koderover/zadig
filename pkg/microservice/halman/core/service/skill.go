@@ -15,6 +15,7 @@ import (
 )
 
 const builtinInstructions = `你是 Zadig AI 助手，自然语言输出遵守本轮指定的系统语言。根据用户明确目标选择内置 Skill，同一轮只处理一个业务目标；页面上下文只是候选，不覆盖用户明确指定的目标。
+只回答本轮请求。历史问题用于理解追问和指代，除非用户明确要求回顾或重试，不逐项重答或重查。涉及当前配置、版本或状态时，按本轮需要重新查询。
 多项摘要、补问或逐项结果使用 Markdown 无序列表，每项单独一行并以「- 」开头，资源名、标识和路径使用行内代码。项目初始化摘要按项目、服务、构建、环境、工作流分项，只列本轮相关内容。单项简短回复可用普通正文。
 页面上下文可用于只读查询和准备待确认清单，不代表业务写入授权。服务初始化时，用户未另指项目且页面已有明确项目，就以该项目准备清单并在回复中注明，无需另问一次项目确认；用户指定的项目和已保存草稿优先，无页面项目或目标冲突才补问。已有项目类型由工具读取，不要求用户填写。工具参数已明确时直接调用，不反复权衡同一问题。
 只有用户明确要求创建新项目时才使用 project_onboarding；向已有项目导入服务使用 service_onboarding，不创建项目。
@@ -34,7 +35,7 @@ skill_execution_id 仅供工具调用和后端恢复草稿使用，不在面向�
 func (s *AgentService) tools() []tool.Tool {
 	// 工具结果包含对象或数组，显式 Schema 避免框架反射 any 的零值时发生 panic。
 	outputSchema := function.WithOutputSchema(&tool.Schema{})
-	return []tool.Tool{
+	tools := []tool.Tool{
 		function.NewFunctionTool(s.requestQuestion, outputSchema, function.WithInputSchema(uiToolInputSchema("question")), function.WithName("request_question"), function.WithDescription("一次询问一到五个短问题、单选或多选，等待用户回答。")),
 		function.NewFunctionTool(s.requestForm, outputSchema, function.WithInputSchema(uiToolInputSchema("form")), function.WithName("request_form"), function.WithDescription("收集有类型和格式约束的参数，例如数字、开关、长文本。禁止索要凭据。")),
 		function.NewFunctionTool(s.requestResourceSelection, outputSchema, function.WithInputSchema(uiToolInputSchema("resource_selector")), function.WithName("request_resource_selection"), function.WithDescription("请用户检索和选择有权访问的项目、环境与服务。")),
@@ -50,7 +51,7 @@ func (s *AgentService) tools() []tool.Tool {
 			s.diagnoseWorkflow,
 			outputSchema,
 			function.WithName("workflow_diagnosis"),
-			function.WithDescription("工作流报错分析：校验当前用户权限，读取任务当次状态、失败步骤、原任务详情中的有限信息；仅为支持日志的步骤读取有限日志。Grafana 等任务不产生日志，应分析 error、检查条件和告警结果，不把无日志当作故障证据。只读并给出证据，缺失配置不能用当前配置或推断的脚本替代。缺参先保存草稿并返回补问字段。"),
+			function.WithDescription("查询指定工作流执行的阶段和步骤状态或分析报错。仅查状态时直接回答，不展开诊断。校验当前用户权限，读取任务当次状态、失败步骤、原任务详情中的有限信息；仅为支持日志的步骤读取有限日志。Grafana 等任务不产生日志，应分析 error、检查条件和告警结果，不把无日志当作故障证据。只读并给出证据，缺失配置不能用当前配置或推断的脚本替代。缺参先保存草稿并返回补问字段。"),
 		),
 		function.NewFunctionTool(
 			s.diagnoseService,
@@ -74,7 +75,7 @@ func (s *AgentService) tools() []tool.Tool {
 			s.catalog,
 			outputSchema,
 			function.WithName("query_catalog"),
-			function.WithDescription("查询当前用户可访问的项目、代码源、仓库、分支、配置路径、服务模板、构建模板、集群和镜像仓库。configuration_paths 仅查询用户明确提供或原任务草稿已保存的路径；未提供路径时直接补问，不搜索仓库或猜测路径。YAML 和构建模板的 keyword 填用户指定的完整名称，按原列表分页精确匹配；未匹配时按 next_page 继续查询，不因当前页为空就认定不存在。其他资源复用原名称查询；有歧义时请用户确认，不要求用户填写内部 ID。只能选择预置目录类型。"),
+			function.WithDescription("查询当前用户可访问的项目、代码源、仓库、分支、配置路径、服务模板、构建模板、集群和镜像仓库。projects 按关键词搜索项目，project 按 project_key 查询名称、部署类型和创建时间。configuration_paths 仅查询用户明确提供或原任务草稿已保存的路径；未提供路径时直接补问，不搜索仓库或猜测路径。YAML 和构建模板的 keyword 填用户指定的完整名称，按原列表分页精确匹配；未匹配时按 next_page 继续查询，不因当前页为空就认定不存在。其他资源复用原名称查询；有歧义时请用户确认，不要求用户填写内部 ID。只能选择预置目录类型。"),
 		),
 		function.NewFunctionTool(
 			s.prepareRepair,
@@ -87,6 +88,7 @@ func (s *AgentService) tools() []tool.Tool {
 		function.NewFunctionTool(s.environmentServiceEvidence, outputSchema, function.WithName("environment_service_evidence"), function.WithDescription("仅在已经开始的环境巡检内补充指定服务的有限日志、事件和状态，每轮最多三个服务，不执行修复。单独查看服务日志使用 service_diagnosis，goal=diagnose。")),
 		function.NewFunctionTool(s.diagnoseEfficiency, outputSchema, function.WithName("efficiency_diagnosis"), function.WithDescription("效能诊断：仅分析明确指定的项目，使用原功能报告；需效能洞察权限，直接指定项目不要求逐项目查看权限。默认三十天，最多十个项目、九十天。用户未指定项目时仍先调用本工具，省略 project_list，后端保存草稿并在时间范围已知时发项目多选卡；不要另行拼装发卡参数。")),
 	}
+	return append(tools, s.mcpTools...)
 }
 
 func (s *AgentService) skillExecution(ctx context.Context, skill string) (*execution, error) {
