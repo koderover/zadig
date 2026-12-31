@@ -45,7 +45,6 @@ type CronClient struct {
 	SchedulerController          map[string]chan bool
 	lastSchedulers               map[string][]*service.Schedule
 	lastServiceSchedulers        map[string]*service.SvcRevision
-	lastEnvSchedulerData         map[string]*service.ProductResp
 	lastEnvResourceSchedulerData map[string]*service.EnvResource
 	enabledMap                   map[string]bool
 	lastPMProductRevisions       []*service.ProductRevision
@@ -55,11 +54,11 @@ type CronClient struct {
 	SchedulerControllerRWMutex          sync.RWMutex
 	lastSchedulersRWMutex               sync.RWMutex
 	lastServiceSchedulersRWMutex        sync.RWMutex
-	lastEnvSchedulerDataRWMutex         sync.RWMutex
 	lastEnvResourceSchedulerDataRWMutex sync.RWMutex
 	enabledMapRWMutex                   sync.RWMutex
 	lastPMProductRevisionsRWMutex       sync.RWMutex
 	lastHelmProductRevisionsRWMutex     sync.RWMutex
+	envValueSyncMu                      sync.Mutex
 
 	log *zap.SugaredLogger
 }
@@ -199,7 +198,6 @@ func NewCronClient() *CronClient {
 		Schedulers:                   make(map[string]*gocron.Scheduler),
 		lastSchedulers:               make(map[string][]*service.Schedule),
 		lastServiceSchedulers:        make(map[string]*service.SvcRevision),
-		lastEnvSchedulerData:         make(map[string]*service.ProductResp),
 		lastEnvResourceSchedulerData: make(map[string]*service.EnvResource),
 		SchedulerController:          make(map[string]chan bool),
 		enabledMap:                   make(map[string]bool),

@@ -133,7 +133,7 @@ func (c *CronClient) UpsertEnvServiceScheduler(log *zap.SugaredLogger) {
 					c.SchedulersRWMutex.Unlock()
 
 					c.SchedulerControllerRWMutex.Lock()
-					c.SchedulerController[key] = c.Schedulers[key].Start()
+					c.SchedulerController[key] = newScheduler.Start()
 					c.SchedulerControllerRWMutex.Unlock()
 
 					// log.Infof("[vm] [%s] added service scheduler..", key)
@@ -399,7 +399,7 @@ func buildHeader(headerList []*types.HTTPHeader) http.Header {
 }
 
 func buildEnvNameKey(productRevision *service.ProductRevision) string {
-	return "helm-values-sync-" + productRevision.ProductName + "-" + productRevision.EnvName
+	return fmt.Sprintf("helm-values-sync:%s:%s:%t", productRevision.ProductName, productRevision.EnvName, productRevision.Production)
 }
 
 func (c *CronClient) compareHelmProductEnvRevision(currentProductRevisions []*service.ProductRevision, log *zap.SugaredLogger) {
@@ -422,21 +422,7 @@ func (c *CronClient) compareHelmProductEnvRevision(currentProductRevisions []*se
 	c.lastHelmProductRevisionsRWMutex.Unlock()
 	// delete related schedulers when env is deleted
 	for _, env := range deleteProductRevisions {
-		envKey := buildEnvNameKey(env)
-
-		c.SchedulerControllerRWMutex.Lock()
-		sc, ok := c.SchedulerController[envKey]
-		c.SchedulerControllerRWMutex.Unlock()
-		if ok {
-			sc <- true
-		}
-
-		c.SchedulersRWMutex.Lock()
-		if _, ok := c.Schedulers[envKey]; ok {
-			c.Schedulers[envKey].Clear()
-			delete(c.Schedulers, envKey)
-		}
-		c.SchedulersRWMutex.Unlock()
+		c.stopHelmEnvValueSyncScheduler(buildEnvNameKey(env))
 	}
 	c.lastHelmProductRevisionsRWMutex.Lock()
 	c.lastHelmProductRevisions = currentProductRevisions
