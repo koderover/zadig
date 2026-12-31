@@ -8,7 +8,6 @@ import (
 const (
 	buildMCPName         = "zadig_build_crud"
 	environmentMCPName   = "zadig_environment_crud"
-	logsMCPName          = "zadig_logs_crud"
 	projectMCPName       = "zadig_project_crud"
 	prepareMCPName       = "zadig_workflow_runner_prepare"
 	serviceConfigMCPName = "zadig_service_config_crud"
@@ -25,9 +24,6 @@ func (s *AgentService) readMCPTools() []tool.Tool {
 		function.NewFunctionTool(s.queryEnvironment, outputSchema,
 			function.WithName(environmentMCPName),
 			function.WithDescription("只读查询环境和服务配置镜像。list 按项目列出可见环境，get 按 env_name（列表中的 env_key）查看服务与容器。production 必填，测试为 false，生产为 true。列出全部环境时分别查询两类。查询成功直接列出环境，count 为 0 时只说“暂无测试环境”或“暂无生产环境”。查询失败时只简述已知原因，原因不明只说查询失败，不猜测权限，不添加免责声明。对比环境时分别 get，按服务名和容器名对齐，列出完整镜像差异及单边服务，不推断 Pod 实际运行版本。未返回镜像须注明，不能当成版本一致。")),
-		function.NewFunctionTool(s.queryContainerLogs, outputSchema,
-			function.WithName(logsMCPName),
-			function.WithDescription("只读查询测试环境指定 Pod 和容器的当前日志片段。production 必填且仅支持 false。tails 默认 100，范围 1 到 200。名称不明确时先确认，不猜测。空结果仅表示本次未取得日志，不推断运行正常或资源不存在。")),
 		function.NewFunctionTool(s.queryServiceConfig, outputSchema,
 			function.WithName(serviceConfigMCPName),
 			function.WithDescription("只读查询项目服务配置。list 列出服务、来源、容器及配置镜像，get 按 service_name 查看 YAML 服务的模板和变量名、类型。production 必填，默认查询非生产配置用 false，生产配置暂不支持，不可用非生产结果代替。指定环境的镜像请查环境，不能从服务配置推断运行版本。查询失败不报零。")),
