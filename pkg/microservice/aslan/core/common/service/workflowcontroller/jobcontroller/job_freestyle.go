@@ -282,7 +282,7 @@ func (c *FreestyleJobCtl) run(ctx context.Context) error {
 		customAnnotation[annotate.Key] = annotate.Value.(string)
 	}
 
-	job, err := buildJobWithFiles(c.job.JobType, jobImage, c.job.K8sJobName, c.jobTaskSpec.Properties.ClusterID, c.jobTaskSpec.Properties.Namespace, c.jobTaskSpec.Properties.ResourceRequest, c.jobTaskSpec.Properties.ResReqSpec, c.job, c.jobTaskSpec, c.workflowCtx, customLabel, customAnnotation, c.filesPVCNames, c.hasFileTypes)
+	job, kubeSecret, err := buildJobWithFiles(c.job.JobType, jobImage, c.job.K8sJobName, c.jobTaskSpec.Properties.ClusterID, c.jobTaskSpec.Properties.ResourceRequest, c.jobTaskSpec.Properties.ResReqSpec, c.job, c.jobTaskSpec, c.workflowCtx, customLabel, customAnnotation, c.filesPVCNames, c.hasFileTypes)
 	if err != nil {
 		msg := fmt.Sprintf("create job context error: %v", err)
 		logError(c.job, msg, c.logger)
@@ -307,6 +307,11 @@ func (c *FreestyleJobCtl) run(ctx context.Context) error {
 		msg := fmt.Sprintf("create job error: %v", err)
 		logError(c.job, msg, c.logger)
 		return errors.New(msg)
+	}
+
+	if err := createJobKubeConfig(ctx, crClient, job, kubeSecret); err != nil {
+		logError(c.job, err.Error(), c.logger)
+		return err
 	}
 
 	// set informer when job and cm have been created

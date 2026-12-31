@@ -20,7 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
+
 	"reflect"
 	"regexp"
 	"sort"
@@ -448,7 +448,18 @@ func UpdateCluster(ctx *handler.Context, id string, args *K8SCluster) (*commonmo
 	cluster.Description = clusterArgs.Description
 	cluster.Provider = clusterArgs.Provider
 	cluster.Production = clusterArgs.Production
-	cluster.KubeConfig = clusterArgs.KubeConfig
+	var previous *string
+	if clusterArgs.KubeConfig != "" {
+		old := cluster.KubeConfig
+		plain, openErr := crypto.OpenKubeConfig(cluster.ID.Hex(), old)
+		if openErr != nil {
+			ctx.Logger.Warnf("cannot decrypt existing kubeconfig for cluster %s before credential replacement: %v", cluster.ID.Hex(), openErr)
+		}
+		if openErr != nil || plain != clusterArgs.KubeConfig {
+			previous = &old
+			cluster.KubeConfig = clusterArgs.KubeConfig
+		}
+	}
 	cluster.AdvancedConfig.ClusterAccessYaml = clusterArgs.AdvancedConfig.ClusterAccessYaml
 	if clusterArgs.AdvancedConfig.WorkflowProjectNames != nil {
 		cluster.AdvancedConfig.WorkflowProjectNames = clusterArgs.AdvancedConfig.WorkflowProjectNames
@@ -487,7 +498,7 @@ func UpdateCluster(ctx *handler.Context, id string, args *K8SCluster) (*commonmo
 		}
 	}
 
-	cluster, err = s.UpdateCluster(id, cluster, ctx.Logger)
+	cluster, err = s.UpdateClusterWithCredential(id, cluster, previous, ctx.Logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to update cluster %q: %s", id, err)
 	}
@@ -895,19 +906,11 @@ func ValidateCluster(args *K8SCluster, logger *zap.SugaredLogger) error {
 		return fmt.Errorf("validate cluster only support kubeconfig type")
 	}
 
-	tmpFile, err := os.CreateTemp("", "")
+	plain, err := crypto.OpenKubeConfig(args.ID, cluster.KubeConfig)
 	if err != nil {
-		return fmt.Errorf("failed to create temp file: %s", err)
+		return err
 	}
-	defer os.Remove(tmpFile.Name())
-
-	kubeConfigByte := []byte(cluster.KubeConfig)
-	err = os.WriteFile(tmpFile.Name(), kubeConfigByte, 0777)
-	if err != nil {
-		return fmt.Errorf("failed to write kubeconfig to temp file: %s", err)
-	}
-
-	config, err := clientcmd.BuildConfigFromFlags("", tmpFile.Name())
+	config, err := clientcmd.RESTConfigFromKubeConfig([]byte(plain))
 	if err != nil {
 		return fmt.Errorf("failed to build config from flags: %s", err)
 	}

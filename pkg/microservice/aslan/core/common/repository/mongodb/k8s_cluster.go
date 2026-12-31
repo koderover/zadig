@@ -18,6 +18,10 @@ package mongodb
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
 
 	"github.com/koderover/zadig/v2/pkg/tool/crypto"
 	"go.mongodb.org/mongo-driver/bson"
@@ -84,7 +88,16 @@ func (c *K8SClusterColl) Create(cluster *models.K8SCluster, id string) error {
 			return nil
 		}
 	}
+	if cluster.ID.IsZero() {
+		cluster.ID = primitive.NewObjectID()
+	}
+	if err := protectKubeConfig(cluster); err != nil {
+		return err
+	}
 	res, err := c.InsertOne(context.TODO(), cluster)
+	if err != nil {
+		return err
+	}
 	if oid, ok := res.InsertedID.(primitive.ObjectID); ok {
 		cluster.ID = oid
 	}
@@ -94,6 +107,9 @@ func (c *K8SClusterColl) Create(cluster *models.K8SCluster, id string) error {
 
 // Update ...
 func (c *K8SClusterColl) Update(cluster *models.K8SCluster) error {
+	if err := protectKubeConfig(cluster); err != nil {
+		return err
+	}
 	_, err := c.UpdateOne(context.TODO(), bson.M{"_id": cluster.ID}, bson.M{"$set": cluster})
 	return err
 }
@@ -259,30 +275,58 @@ func (c *K8SClusterColl) FindByID(ID string) (*models.K8SCluster, error) {
 	return res, err
 }
 
-func (c *K8SClusterColl) UpdateMutableFields(cluster *models.K8SCluster, id string) error {
-	var err error
-	cluster.ID, err = primitive.ObjectIDFromHex(id)
+// Metadata-only edits must never write a possibly stale copy of the credential.
+func mutableClusterFields(cluster *models.K8SCluster, previous *string) (bson.M, bson.M, error) {
+	filter := bson.M{"_id": cluster.ID}
+	fields := bson.M{
+		"name":            cluster.Name,
+		"description":     cluster.Description,
+		"tags":            cluster.Tags,
+		"namespace":       cluster.Namespace,
+		"production":      cluster.Production,
+		"advanced_config": cluster.AdvancedConfig,
+		"cache":           cluster.Cache,
+		"dind_cfg":        cluster.DindCfg,
+		"type":            cluster.Type,
+		"share_storage":   cluster.ShareStorage,
+		"provider":        cluster.Provider,
+	}
+	if previous != nil {
+		if err := protectKubeConfig(cluster); err != nil {
+			return nil, nil, err
+		}
+		if *previous == "" {
+			filter["$or"] = bson.A{bson.M{"kube_config": ""}, bson.M{"kube_config": nil}}
+		} else {
+			filter["kube_config"] = *previous
+		}
+		fields["kube_config"] = cluster.KubeConfig
+	}
+	return filter, fields, nil
+}
+
+func (c *K8SClusterColl) UpdateMutableFields(cluster *models.K8SCluster, id string, previous *string) error {
+	oid, err := primitive.ObjectIDFromHex(id)
 	if err != nil {
 		return err
 	}
-	_, err = c.UpdateOne(context.TODO(),
-		bson.M{"_id": cluster.ID}, bson.M{"$set": bson.M{
-			"name":            cluster.Name,
-			"description":     cluster.Description,
-			"tags":            cluster.Tags,
-			"namespace":       cluster.Namespace,
-			"production":      cluster.Production,
-			"advanced_config": cluster.AdvancedConfig,
-			"cache":           cluster.Cache,
-			"dind_cfg":        cluster.DindCfg,
-			"kube_config":     cluster.KubeConfig,
-			"type":            cluster.Type,
-			"share_storage":   cluster.ShareStorage,
-			"provider":        cluster.Provider,
-		}},
-	)
-
-	return err
+	cluster.ID = oid
+	filter, fields, err := mutableClusterFields(cluster, previous)
+	if err != nil {
+		return err
+	}
+	var saved struct {
+		Config string `bson:"kube_config"`
+	}
+	err = c.FindOneAndUpdate(context.TODO(), filter, bson.M{"$set": fields}, options.FindOneAndUpdate().SetReturnDocument(options.After).SetProjection(bson.M{"kube_config": 1})).Decode(&saved)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return errors.New("cluster or credential changed, reload before saving")
+	}
+	if err != nil {
+		return err
+	}
+	cluster.KubeConfig = saved.Config
+	return nil
 }
 
 func (c *K8SClusterColl) UpdateStatus(cluster *models.K8SCluster) error {
@@ -372,4 +416,91 @@ func (c *K8SClusterColl) FindActiveClusters() ([]*models.K8SCluster, error) {
 	}
 
 	return activeClusters, nil
+}
+
+var kubeConfigWritesBlocked atomic.Bool
+
+func protectKubeConfig(cluster *models.K8SCluster) error {
+	if cluster.KubeConfig != "" && kubeConfigWritesBlocked.Load() {
+		return errors.New("kubeconfig writes disabled: check the migration log and restart Aslan")
+	}
+	sealed, err := crypto.SealKubeConfig(cluster.ID.Hex(), cluster.KubeConfig)
+	if err != nil {
+		return err
+	}
+	cluster.KubeConfig = sealed
+	return nil
+}
+
+// EncryptKubeConfigs validates all ciphertext before writing any migration updates.
+func (c *K8SClusterColl) EncryptKubeConfigs(ctx context.Context) error {
+	kubeConfigWritesBlocked.Store(true)
+	if err := crypto.CheckKubeConfigKey(); err != nil {
+		return err
+	}
+	// Start with the same record so replicas authenticate the first winning
+	// write before migrating any subsequent plaintext.
+	opts := options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetProjection(bson.M{"kube_config": 1})
+	cur, err := c.Collection.Find(ctx, bson.M{"kube_config": bson.M{"$type": "string", "$ne": ""}}, opts)
+	if err != nil {
+		return err
+	}
+	var rows []credentialRecord
+	if err := cur.All(ctx, &rows); err != nil {
+		return err
+	}
+	pending := rows[:0]
+	var invalid []string
+	verified := false
+	for _, row := range rows {
+		if !strings.HasPrefix(row.Value, "ENC(") {
+			pending = append(pending, row)
+			continue
+		}
+		if _, err := crypto.OpenKubeConfig(row.ID.Hex(), row.Value); err != nil {
+			invalid = append(invalid, row.ID.Hex())
+		} else {
+			verified = true
+		}
+	}
+	if len(invalid) > 0 {
+		// Allow repairs only when another credential authenticated this key.
+		kubeConfigWritesBlocked.Store(!verified)
+		return fmt.Errorf("invalid kubeconfigs %v (key verified: %t)", invalid, verified)
+	}
+	for _, row := range pending {
+		sealed, err := crypto.SealKubeConfig(row.ID.Hex(), row.Value)
+		if err != nil {
+			return err
+		}
+		result, err := c.UpdateOne(ctx, bson.M{"_id": row.ID, "kube_config": row.Value}, bson.M{"$set": bson.M{"kube_config": sealed}})
+		if err != nil {
+			return fmt.Errorf("failed to migrate kubeconfig for cluster %s: %w", row.ID.Hex(), err)
+		}
+		if result.MatchedCount != 0 {
+			continue
+		}
+		// Another replica may have already migrated this record.
+		var current credentialRecord
+		err = c.FindOne(ctx, bson.M{"_id": row.ID}, options.FindOne().SetProjection(opts.Projection)).Decode(&current)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(current.Value, "ENC(") {
+			return errors.New("cluster changed during migration; retry verification")
+		}
+		if _, err := crypto.OpenKubeConfig(row.ID.Hex(), current.Value); err != nil {
+			return fmt.Errorf("cluster %s: %w", row.ID.Hex(), err)
+		}
+	}
+	kubeConfigWritesBlocked.Store(false)
+	return nil
+}
+
+type credentialRecord struct {
+	ID    primitive.ObjectID `bson:"_id"`
+	Value string             `bson:"kube_config"`
 }

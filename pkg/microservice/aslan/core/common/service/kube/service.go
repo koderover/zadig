@@ -207,6 +207,10 @@ func (s *Service) CreateCluster(cluster *models.K8SCluster, id string, logger *z
 }
 
 func (s *Service) UpdateCluster(id string, cluster *models.K8SCluster, logger *zap.SugaredLogger) (*models.K8SCluster, error) {
+	return s.UpdateClusterWithCredential(id, cluster, nil, logger)
+}
+
+func (s *Service) UpdateClusterWithCredential(id string, cluster *models.K8SCluster, previous *string, logger *zap.SugaredLogger) (*models.K8SCluster, error) {
 	if existed, err := s.coll.HasDuplicateName(id, cluster.Name); existed || err != nil {
 		if err != nil {
 			logger.Warnf("failed to find duplicated name %v", err)
@@ -215,18 +219,18 @@ func (s *Service) UpdateCluster(id string, cluster *models.K8SCluster, logger *z
 		return nil, e.ErrUpdateCluster.AddDesc(e.DuplicateClusterNameFound)
 	}
 
-	eb := redisEventBus.New(configbase.RedisCommonCacheTokenDB())
-
-	err := eb.Publish(setting.EventBusChannelClusterUpdate, id)
-	if err != nil {
-		logger.Errorf("failed to update cluster by id: %s, failed to publish deletion info to eventbus, error: %s", id, err)
-		return nil, fmt.Errorf("failed to update cluster by id: %s, failed to publish deletion info to eventbus, error: %s", id, err)
-	}
-
-	err = s.coll.UpdateMutableFields(cluster, id)
+	err := s.coll.UpdateMutableFields(cluster, id, previous)
 	if err != nil {
 		logger.Errorf("failed to update mutable fields %v", err)
 		return nil, e.ErrUpdateCluster.AddErr(err)
+	}
+
+	eb := redisEventBus.New(configbase.RedisCommonCacheTokenDB())
+
+	err = eb.Publish(setting.EventBusChannelClusterUpdate, id)
+	if err != nil {
+		logger.Errorf("failed to update cluster by id: %s, failed to publish deletion info to eventbus, error: %s", id, err)
+		return nil, fmt.Errorf("failed to update cluster by id: %s, failed to publish deletion info to eventbus, error: %s", id, err)
 	}
 
 	token, err := crypto.AesEncrypt(cluster.ID.Hex())
