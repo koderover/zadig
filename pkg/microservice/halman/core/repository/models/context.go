@@ -9,6 +9,7 @@ type ContextScope struct {
 
 type ResourceScope struct {
 	PageContext
-	Catalog      string `json:"catalog,omitempty"`
-	SystemAction string `json:"system_action,omitempty"`
+	Catalog       string `json:"catalog,omitempty"`
+	ProjectAction string `json:"project_action,omitempty"`
+	SystemAction  string `json:"system_action,omitempty"`
 }

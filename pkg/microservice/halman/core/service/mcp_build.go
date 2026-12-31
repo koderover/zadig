@@ -69,7 +69,11 @@ func (s *AgentService) queryBuild(ctx context.Context, q buildQuery) (any, error
 	default:
 		return nil, fmt.Errorf("仅支持 list 和 get 查询构建配置")
 	}
-	if err := s.Platform.authorizeContext(ctx, e.Authorization, models.PageContext{ProjectKey: q.Project}); err != nil {
+	scope := models.ResourceScope{PageContext: models.PageContext{ProjectKey: q.Project}}
+	if q.Action == "get" {
+		scope.ProjectAction = buildViewAction
+	}
+	if err := s.Platform.authorizeScope(ctx, e.Authorization, scope); err != nil {
 		return nil, err
 	}
 	raw, err := s.callReadMCP(ctx, e, buildMCPName, q)
@@ -94,6 +98,7 @@ func (s *AgentService) queryBuild(ctx context.Context, q buildQuery) (any, error
 		if list.Builds == nil {
 			list.Builds = []mcpBuild{}
 		}
+		scope = models.ResourceScope{Catalog: "builds"}
 		result = list
 	} else {
 		var detail mcpBuildDetail
@@ -102,8 +107,7 @@ func (s *AgentService) queryBuild(ctx context.Context, q buildQuery) (any, error
 		}
 		result = detail
 	}
-	// 构建权限由 OpenAPI 校验，后续对话需重新查询。
-	if err := s.Store.RecordCatalogScope(ctx, e.User, e.Run.ID, "builds"); err != nil {
+	if err := s.Store.RecordResourceScope(ctx, e.User, e.Run.ID, scope); err != nil {
 		return nil, err
 	}
 	return safeJSON(common.JSON(result))

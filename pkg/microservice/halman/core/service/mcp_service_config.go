@@ -45,7 +45,11 @@ func (s *AgentService) queryServiceConfig(ctx context.Context, q serviceConfigQu
 	if (q.Action == "get") != (q.Service != "") {
 		return nil, fmt.Errorf("get 需要提供 service_name，list 请省略该字段")
 	}
-	if err := s.Platform.authorizeContext(ctx, e.Authorization, models.PageContext{ProjectKey: q.Project}); err != nil {
+	scope := models.ResourceScope{PageContext: models.PageContext{ProjectKey: q.Project}}
+	if q.Action == "get" {
+		scope.ProjectAction = serviceViewAction
+	}
+	if err := s.Platform.authorizeScope(ctx, e.Authorization, scope); err != nil {
 		return nil, err
 	}
 	raw, err := s.callReadMCP(ctx, e, serviceConfigMCPName, q)
@@ -69,6 +73,7 @@ func (s *AgentService) queryServiceConfig(ctx context.Context, q serviceConfigQu
 				return nil, invalid
 			}
 		}
+		scope = models.ResourceScope{Catalog: "services"}
 		result = list
 	} else {
 		// 详情接口不返回项目标识，仅提取服务元数据，不传递 YAML 和变量值。
@@ -85,7 +90,7 @@ func (s *AgentService) queryServiceConfig(ctx context.Context, q serviceConfigQu
 		}
 		result = detail
 	}
-	if err := s.Store.RecordCatalogScope(ctx, e.User, e.Run.ID, "services"); err != nil {
+	if err := s.Store.RecordResourceScope(ctx, e.User, e.Run.ID, scope); err != nil {
 		return nil, err
 	}
 	return safeJSON(common.JSON(result))

@@ -22,6 +22,11 @@ func (p *PlatformClient) authorizeScopes(ctx context.Context, authorization stri
 	return nil
 }
 
+const (
+	buildViewAction   = "build.view"
+	serviceViewAction = "service.view"
+)
+
 // 权限快照和协作权限结果只在一次读取或校验内复用。
 func (p *PlatformClient) scopeAuthorizer(ctx context.Context, authorization string) func(models.ResourceScope) error {
 	var uid string
@@ -58,14 +63,28 @@ func (p *PlatformClient) scopeAuthorizer(ctx context.Context, authorization stri
 		if err := checkNames(scope.ProjectKey); err != nil {
 			return err
 		}
+		project := resources.ProjectAuthInfo[scope.ProjectKey]
 		if scope.WorkflowName == "" && scope.EnvName == "" {
-			if !resources.IsSystemAdmin && resources.ProjectAuthInfo[scope.ProjectKey] == nil {
-				return &PlatformError{Status: http.StatusForbidden}
+			if resources.IsSystemAdmin || (project != nil && project.IsProjectAdmin) {
+				return nil
 			}
-			return nil
+			if project != nil {
+				switch scope.ProjectAction {
+				case "":
+					return nil
+				case buildViewAction:
+					if project.Build != nil && project.Build.View {
+						return nil
+					}
+				case serviceViewAction:
+					if project.Service != nil && project.Service.View {
+						return nil
+					}
+				}
+			}
+			return &PlatformError{Status: http.StatusForbidden}
 		}
 		name, resource, action := scope.WorkflowName, types.ResourceTypeWorkflow, types.WorkflowActionView
-		project := resources.ProjectAuthInfo[scope.ProjectKey]
 		allowed := project != nil && project.Workflow != nil && project.Workflow.View
 		if name == "" {
 			name, resource, action = scope.EnvName, types.ResourceTypeEnvironment, types.EnvActionView

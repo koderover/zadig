@@ -264,8 +264,8 @@ func (s *AgentService) readSavedOperation(ctx context.Context, args savedOperati
 				if scope.SystemAction != "" {
 					err = s.Store.RecordSystemScope(ctx, e.User, e.Run.ID, scope.SystemAction)
 					e.Run.Context = models.PageContext{PageType: "efficiency"}
-				} else if scope.Catalog != "" {
-					err = s.Store.RecordCatalogScope(ctx, e.User, e.Run.ID, scope.Catalog)
+				} else if scope.ProjectAction != "" || scope.Catalog != "" {
+					err = s.Store.RecordResourceScope(ctx, e.User, e.Run.ID, scope)
 				} else {
 					err = s.recordScope(ctx, e, scope.PageContext)
 				}
