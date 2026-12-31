@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"trpc.group/trpc-go/trpc-agent-go/tool"
@@ -62,7 +63,7 @@ func (s *AgentService) callReadMCP(ctx context.Context, e *execution, name strin
 	}
 	result, err := remote.Call(ctx, common.JSON(args))
 	status, ok := result.(interface{ RetryResultError() bool })
-	if err != nil || !ok || status.RetryResultError() {
+	if err != nil || !ok {
 		return nil, fmt.Errorf("MCP 查询失败")
 	}
 	// tRPC ToolSet 将 MCP Content 序列化为数组，Zadig MCP 将结构化结果放在首个文本块中。
@@ -71,6 +72,13 @@ func (s *AgentService) callReadMCP(ctx context.Context, e *execution, name strin
 	}
 	if json.Unmarshal(common.JSON(result), &blocks) != nil || len(blocks) != 1 {
 		return nil, fmt.Errorf("MCP 响应无效")
+	}
+	if status.RetryResultError() {
+		// 旧版环境工具不支持生产查询，不能将工具能力限制归因于用户权限。
+		if name == environmentMCPName && strings.Contains(blocks[0].Text, "production=true is not supported yet for environment tool") {
+			return nil, fmt.Errorf("当前 MCP 版本不支持查询生产环境")
+		}
+		return nil, fmt.Errorf("MCP 查询失败")
 	}
 	return json.RawMessage(blocks[0].Text), nil
 }
@@ -266,9 +274,6 @@ func (s *AgentService) queryEnvironment(ctx context.Context, q environmentQuery)
 	}
 	raw, err := s.callReadMCP(ctx, e, environmentMCPName, q)
 	if err != nil {
-		if target.Production {
-			return nil, fmt.Errorf("生产环境查询失败，请核对访问权限和 MCP 服务是否支持生产查询")
-		}
 		return nil, err
 	}
 	var resp struct {
@@ -293,7 +298,7 @@ func (s *AgentService) queryEnvironment(ctx context.Context, q environmentQuery)
 		if err := s.Store.RecordCatalogScope(ctx, e.User, e.Run.ID, "environments"); err != nil {
 			return nil, err
 		}
-		return safeJSON(common.JSON(map[string]any{"project_key": q.Project, "production": target.Production, "environments": list}))
+		return safeJSON(common.JSON(map[string]any{"project_key": q.Project, "production": target.Production, "count": len(list), "environments": list}))
 	}
 	var detail struct {
 		mcpEnvironment
