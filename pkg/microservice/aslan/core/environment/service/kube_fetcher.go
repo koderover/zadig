@@ -129,6 +129,13 @@ type ResourceGatewayRoute struct {
 	ParentRefs []resource.GatewayParentRef `json:"parent_refs"`
 }
 
+type ResourceGateway struct {
+	*ResourceCommon
+	Class     string                        `json:"class"`
+	Addresses []string                      `json:"addresses"`
+	Listeners []wrapper.GatewayListenerInfo `json:"listeners"`
+}
+
 type ResourcePVC struct {
 	*ResourceCommon
 	Status       string `json:"status"`
@@ -611,6 +618,58 @@ func ListGatewayRouteOverview(page, pageSize int, clusterID, namespace string, l
 			Kind:       r.Kind,
 			Hostnames:  r.Hostnames,
 			ParentRefs: r.ParentRefs,
+		})
+	}
+
+	return resp, nil
+}
+
+func ListGatewayOverview(page, pageSize int, clusterID, namespace string, log *zap.SugaredLogger) (*K8sResourceResp, error) {
+	cliSet, err := clientmanager.NewKubeClientManager().GetKubernetesClientSet(clusterID)
+	if err != nil {
+		return nil, err
+	}
+	apiReader, err := clientmanager.NewKubeClientManager().GetControllerRuntimeAPIReader(clusterID)
+	if err != nil {
+		return nil, err
+	}
+
+	rawGateways, listErr := getter.ListUnstructuredGateways(clusterID, namespace, apiReader, cliSet.Discovery())
+	if listErr != nil {
+		log.Warnf("Failed to list gateways in namespace %s (cluster %s): %s", namespace, clusterID, listErr)
+	}
+
+	gateways := make([]*wrapper.GatewayInfo, 0, len(rawGateways))
+	for _, raw := range rawGateways {
+		gw, parseErr := wrapper.ParseGatewayInfo(raw)
+		if parseErr != nil {
+			log.Warnf("Failed to parse Gateway %s/%s: %v", raw.GetNamespace(), raw.GetName(), parseErr)
+			continue
+		}
+		gateways = append(gateways, gw)
+	}
+
+	sort.SliceStable(gateways, func(i, j int) bool {
+		return gateways[i].CreationTime < gateways[j].CreationTime
+	})
+
+	total := len(gateways)
+	pageGateways := paginate(gateways, page, pageSize)
+
+	resp := &K8sResourceResp{
+		Count:     total,
+		Resources: make([]SortableByCreationTime, 0, len(pageGateways)),
+	}
+	for _, gw := range pageGateways {
+		resp.Resources = append(resp.Resources, &ResourceGateway{
+			ResourceCommon: &ResourceCommon{
+				Name:         gw.Name,
+				Type:         setting.Gateway,
+				CreationTime: gw.CreationTime,
+			},
+			Class:     gw.GatewayClassName,
+			Addresses: gw.Addresses,
+			Listeners: gw.Listeners,
 		})
 	}
 

@@ -117,6 +117,33 @@ func ListUnstructuredGatewayRoutes(clusterID, namespace string, reader client.Re
 	return res, gvks, firstErr
 }
 
+// ListUnstructuredGateways lists Gateway objects in namespace via reader.
+func ListUnstructuredGateways(clusterID, namespace string, reader client.Reader, disc discovery.DiscoveryInterface) ([]*unstructured.Unstructured, error) {
+	gvks, firstErr := DiscoverGatewayAPIGVKs(clusterID, disc)
+	gvk := gvks[setting.Gateway]
+	if gvk.Kind == "" {
+		return make([]*unstructured.Unstructured, 0), firstErr
+	}
+	listGVK := schema.GroupVersionKind{
+		Group:   gvk.Group,
+		Version: gvk.Version,
+		Kind:    gvk.Kind + "List",
+	}
+	items, err := ListUnstructuredResourceInCache(namespace, nil, nil, listGVK, reader)
+	if err != nil {
+		if firstErr == nil {
+			firstErr = err
+		}
+		return make([]*unstructured.Unstructured, 0), firstErr
+	}
+	for _, item := range items {
+		if item.GetKind() == "" {
+			item.SetGroupVersionKind(gvk)
+		}
+	}
+	return items, firstErr
+}
+
 // GetUnstructuredGatewayByGVK fetches a single Gateway API object using an already-discovered GVK.
 func GetUnstructuredGatewayByGVK(namespace, name string, gvk schema.GroupVersionKind, reader client.Reader) (*unstructured.Unstructured, bool, error) {
 	if gvk.Kind == "" {

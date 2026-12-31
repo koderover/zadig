@@ -845,6 +845,8 @@ func ListK8sResOverview(args *FetchResourceArgs, log *zap.SugaredLogger) (*K8sRe
 		return ListIngressOverview(page, pageSize, clusterID, namespace, kubeClient, log)
 	case "httproutes":
 		return ListGatewayRouteOverview(page, pageSize, clusterID, namespace, log)
+	case "gateways":
+		return ListGatewayOverview(page, pageSize, clusterID, namespace, log)
 	case "pvcs":
 		return ListPVCs(page, pageSize, namespace, kubeClient)
 	case "configmaps":
@@ -903,6 +905,8 @@ func GetK8sResourceYaml(args *FetchResourceArgs, log *zap.SugaredLogger) (string
 		return getK8sIngressYaml(ns, resName, kubeClient, cls)
 	case "httproute":
 		return getK8sGatewayResourceYaml(productInfo.ClusterID, ns, resName, setting.HTTPRoute, cls)
+	case "gateway":
+		return getK8sGatewayResourceYaml(productInfo.ClusterID, ns, resName, setting.Gateway, cls)
 	}
 	return "", fmt.Errorf("unrecognized resource type: %s", args.Type)
 }

@@ -151,3 +151,28 @@ func TestListUnstructuredGatewayRoutes_SuccessAndForbidden(t *testing.T) {
 		t.Fatalf("expected empty routes on forbidden, got %+v", routes)
 	}
 }
+
+func TestListUnstructuredGateways(t *testing.T) {
+	gatewayAPIDiscoveryCache.Flush()
+
+	disc := newFakeDiscovery(&metav1.APIResourceList{
+		GroupVersion: "gateway.networking.k8s.io/v1",
+		APIResources: []metav1.APIResource{{Kind: setting.Gateway}},
+	})
+	gw := &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "gateway.networking.k8s.io/v1",
+			"kind":       "Gateway",
+			"metadata":   map[string]interface{}{"name": "env-gw", "namespace": "dev"},
+		},
+	}
+	baseClient := fake.NewClientBuilder().WithScheme(runtime.NewScheme()).WithObjects(gw).Build()
+
+	items, err := ListUnstructuredGateways("cluster-gw", "dev", baseClient, disc)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(items) != 1 || items[0].GetName() != "env-gw" {
+		t.Fatalf("expected env-gw, got %+v", items)
+	}
+}

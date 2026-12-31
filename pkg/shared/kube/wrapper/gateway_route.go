@@ -31,10 +31,12 @@ import (
 
 // GatewayInfo holds the extracted listener and address metadata from a K8s Gateway object.
 type GatewayInfo struct {
-	Namespace string
-	Name      string
-	Addresses []string
-	Listeners []GatewayListenerInfo
+	Namespace        string
+	Name             string
+	GatewayClassName string
+	Addresses        []string
+	Listeners        []GatewayListenerInfo
+	CreationTime     string
 }
 
 type GatewayListenerInfo struct {
@@ -68,7 +70,8 @@ type rawGatewayRoute struct {
 
 type rawGateway struct {
 	Spec struct {
-		Listeners []GatewayListenerInfo `json:"listeners"`
+		GatewayClassName string                `json:"gatewayClassName"`
+		Listeners        []GatewayListenerInfo `json:"listeners"`
 	} `json:"spec"`
 	Status struct {
 		Addresses []struct {
@@ -159,12 +162,17 @@ func ParseGatewayInfo(u *unstructured.Unstructured) (*GatewayInfo, error) {
 			addresses = append(addresses, a.Value)
 		}
 	}
-	return &GatewayInfo{
-		Namespace: u.GetNamespace(),
-		Name:      u.GetName(),
-		Addresses: addresses,
-		Listeners: raw.Spec.Listeners,
-	}, nil
+	info := &GatewayInfo{
+		Namespace:        u.GetNamespace(),
+		Name:             u.GetName(),
+		GatewayClassName: raw.Spec.GatewayClassName,
+		Addresses:        addresses,
+		Listeners:        raw.Spec.Listeners,
+	}
+	if ts := u.GetCreationTimestamp(); !ts.IsZero() {
+		info.CreationTime = ts.Time.Format("2006-01-02 15:04:05")
+	}
+	return info, nil
 }
 
 // EnrichGatewayRouteWithGateways populates ParentRef address/protocol/port from resolved Gateways
