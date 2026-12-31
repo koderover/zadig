@@ -18,7 +18,6 @@ package job
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -31,6 +30,7 @@ import (
 	commonrepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb"
 	templaterepo "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/repository/mongodb/template"
 	commonservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service"
+	helmservice "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/helm"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/kube"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/service/repository"
 	commontypes "github.com/koderover/zadig/v2/pkg/microservice/aslan/core/common/types"
@@ -408,6 +408,11 @@ func (j DeployJobController) Update(useUserInput bool, ticket *commonmodels.Appr
 					service.VariableKVs = newUserKV
 				}
 			}
+			if j.jobSpec.DeployType == setting.HelmDeployType {
+				if err := sanitizeHelmServiceOverrideKVs(j.jobSpec.DeployContents, j.jobSpec.ServiceVariableConfig, service); err != nil {
+					return err
+				}
+			}
 			mergedService = append(mergedService, service)
 		}
 	}
@@ -766,10 +771,8 @@ func (j DeployJobController) ToTask(taskID int64) ([]*commonmodels.JobTask, erro
 	}
 
 	if j.jobSpec.DeployType == setting.HelmDeployType {
-		serviceVariableConfigMap := make(map[string][]*commonmodels.DeployVariableConfig)
 		skipUpgradeCRDsMap := make(map[string]bool)
 		for _, serviceConfig := range j.jobSpec.ServiceVariableConfig {
-			serviceVariableConfigMap[serviceConfig.ServiceName] = serviceConfig.VariableConfigs
 			skipUpgradeCRDsMap[serviceConfig.ServiceName] = boolptr.IsFalse(serviceConfig.UpgradeCRD)
 		}
 
@@ -821,21 +824,12 @@ func (j DeployJobController) ToTask(taskID int64) ([]*commonmodels.JobTask, erro
 				SkipUpgradeCRDs:              skipUpgradeCRDsMap[svc.ServiceName],
 			}
 			if slices.Contains(j.jobSpec.DeployContents, config.DeployVars) {
-				// The environment render is the source of truth for existing Helm
-				// override values. The workflow payload may omit values that are not
-				// exposed as configurable variables, so merge it on top of the
-				// environment values before applying `other` references.
-				envOverrideKVs := ""
-				if envSvc := productServiceMap[svc.ServiceName]; envSvc != nil {
-					envOverrideKVs = envSvc.GetServiceRender().OverrideValues
-				}
-				jobTaskSpec.OverrideKVs, err = mergeHelmOverrideKVsWithEnvironment(
-					envOverrideKVs,
+				jobTaskSpec.OverrideKVPatch, err = helmservice.BuildWorkflowHelmOverrideKVPatch(
 					svc.OverrideKVs,
-					serviceVariableConfigMap[svc.ServiceName],
+					helmservice.ServiceVariableConfigsForService(j.jobSpec.ServiceVariableConfig, svc.ServiceName),
 				)
 				if err != nil {
-					return nil, fmt.Errorf("failed to merge override values for service %s: %w", svc.ServiceName, err)
+					return nil, fmt.Errorf("failed to build override values patch for service %s: %w", svc.ServiceName, err)
 				}
 			}
 
@@ -1476,61 +1470,21 @@ func filterKVsByConfig(serviceName string, originKVs []*commontypes.RenderVariab
 	return resp
 }
 
-// mergeHelmOverrideKVsWithEnvironment builds the task override values in
-// precedence order: environment values, workflow-supplied values, and then
-// source=other variable references. This keeps environment-only keys when the
-// frontend does not include them in the workflow payload.
-func mergeHelmOverrideKVsWithEnvironment(environmentOrigin, taskOrigin string, configs []*commonmodels.DeployVariableConfig) (string, error) {
-	kvs := make([]*commonservice.KVPair, 0)
-	upsert := func(kv *commonservice.KVPair) {
-		for i := len(kvs) - 1; i >= 0; i-- {
-			if kvs[i].Key == kv.Key {
-				kvs[i].Value = kv.Value
-				return
-			}
-		}
-		kvs = append(kvs, kv)
-	}
-	decodeAndUpsert := func(origin string) error {
-		if origin == "" {
-			return nil
-		}
-		originKVs := make([]*commonservice.KVPair, 0)
-		if err := json.Unmarshal([]byte(origin), &originKVs); err != nil {
-			return err
-		}
-		for _, kv := range originKVs {
-			if kv != nil && kv.Key != "" {
-				upsert(kv)
-			}
-		}
+func sanitizeHelmServiceOverrideKVs(deployContents []config.DeployContent, serviceVariableConfig commonmodels.DeployServiceVariableConfigList, service *commonmodels.DeployServiceInfo) error {
+	if service == nil {
 		return nil
 	}
-
-	if err := decodeAndUpsert(environmentOrigin); err != nil {
-		return "", err
+	if !slices.Contains(deployContents, config.DeployVars) {
+		service.OverrideKVs = ""
+		return nil
 	}
-	if err := decodeAndUpsert(taskOrigin); err != nil {
-		return "", err
-	}
-
-	for _, config := range configs {
-		if config.Source != "other" {
-			continue
-		}
-		if config.VariableKey != "" {
-			upsert(&commonservice.KVPair{Key: config.VariableKey, Value: config.Value})
-		}
-	}
-
-	if len(kvs) == 0 && environmentOrigin == "" && taskOrigin == "" {
-		return "", nil
-	}
-	data, err := json.Marshal(kvs)
+	configs := helmservice.ServiceVariableConfigsForService(serviceVariableConfig, service.ServiceName)
+	filtered, err := helmservice.FilterRuntimeHelmOverrideKVs(service.OverrideKVs, configs)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("failed to filter override values for service %s: %w", service.ServiceName, err)
 	}
-	return string(data), nil
+	service.OverrideKVs = filtered
+	return nil
 }
 
 func checkServiceExistsInEnv(serviceMap map[string]*commonmodels.ProductService, serviceName, env string) error {

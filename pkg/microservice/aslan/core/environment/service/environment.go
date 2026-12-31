@@ -1660,10 +1660,12 @@ type GetHelmValuesDifferenceResp struct {
 	LatestManifestFiles  []*kube.HelmManifestFile `json:"latest_manifest_files"`
 }
 
-// mergeEstimatedOverrideValues keeps the legacy request-only behavior when no
-// service variable config contains entries. Workflow Helm previews pass the
-// current service config when configured, so those previews retain environment
-// override values and can append source=other expressions.
+// mergeEstimatedOverrideValues computes the effective Helm override KVs for
+// preview. Environment page previews omit serviceVariableConfig (nil) and
+// replace overrides wholesale so deletions preview accurately. Workflow
+// previews pass a non-nil slice (possibly empty), preserve live environment
+// overrides, and apply only workflow-allowed runtime inputs and source=other
+// expressions.
 func mergeEstimatedOverrideValues(environmentOrigin string, requestValues []*commonservice.KVPair, serviceConfigs []*commonmodels.DeployServiceVariableConfig, serviceName string) (string, error) {
 	requestOrigin := ""
 	if len(requestValues) > 0 {
@@ -1674,55 +1676,19 @@ func mergeEstimatedOverrideValues(environmentOrigin string, requestValues []*com
 		requestOrigin = string(data)
 	}
 
-	mergedOrigin := requestOrigin
-	if len(serviceConfigs) > 0 {
-		var err error
-		mergedOrigin, err = helmservice.MergeOverrideKVStrings(environmentOrigin, requestOrigin)
-		if err != nil {
-			return "", err
-		}
+	if serviceConfigs == nil {
+		return requestOrigin, nil
 	}
 
-	var merged []*commonservice.KVPair
-	if mergedOrigin != "" {
-		if err := json.Unmarshal([]byte(mergedOrigin), &merged); err != nil {
-			return "", err
-		}
-	}
-	upsert := func(kv *commonservice.KVPair) {
-		if kv == nil || kv.Key == "" {
-			return
-		}
-		for i := len(merged) - 1; i >= 0; i-- {
-			if merged[i] != nil && merged[i].Key == kv.Key {
-				merged[i].Value = kv.Value
-				return
-			}
-		}
-		merged = append(merged, kv)
-	}
-
-	changed := false
-	for _, serviceConfig := range serviceConfigs {
-		if serviceConfig == nil || serviceConfig.ServiceName != serviceName {
-			continue
-		}
-		for _, config := range serviceConfig.VariableConfigs {
-			if config != nil && config.Source == "other" && config.VariableKey != "" {
-				upsert(&commonservice.KVPair{Key: config.VariableKey, Value: config.Value})
-				changed = true
-			}
-		}
-	}
-	if !changed {
-		return mergedOrigin, nil
-	}
-
-	data, err := json.Marshal(merged)
+	configs := helmservice.ServiceVariableConfigsForService(serviceConfigs, serviceName)
+	patch, err := helmservice.BuildWorkflowHelmOverrideKVPatch(requestOrigin, configs)
 	if err != nil {
 		return "", err
 	}
-	return string(data), nil
+	if patch == "" {
+		return environmentOrigin, nil
+	}
+	return helmservice.MergeOverrideKVStrings(environmentOrigin, patch)
 }
 
 func GenEstimatedValues(projectName, envName, namespace, serviceOrReleaseName string, scene EstimateValuesScene, contextType EstimateContentType, format EstimateValuesResponseFormat, arg *EstimateValuesArg, updateServiceRevision, isProduction, isHelmChartDeploy bool, valueMergeStrategy config.ValueMergeStrategy, log *zap.SugaredLogger) (*GetHelmValuesDifferenceResp, error) {

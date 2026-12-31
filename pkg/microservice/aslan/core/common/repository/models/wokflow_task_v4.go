@@ -303,8 +303,13 @@ type JobTaskHelmDeploySpec struct {
 	KeyVals        []*ServiceKeyVal        `bson:"key_vals"                         json:"key_vals"                            yaml:"key_vals"`
 	// VariableYaml stores the variable YAML provided by user
 	VariableYaml string `bson:"variable_yaml"                    json:"variable_yaml"                       yaml:"variable_yaml"`
-	// OverrideKVs stores Helm kv values as a JSON-encoded key-value list.
+	// OverrideKVs stores the effective Helm kv values applied during deployment
+	// for task detail display.
 	OverrideKVs string `bson:"override_kvs"                     json:"override_kvs"                        yaml:"override_kvs"`
+	// OverrideKVPatch stores only workflow-scoped Helm override changes
+	// (allowed runtime inputs and source=other expressions) to be merged onto
+	// the live environment OverrideValues at execution time.
+	OverrideKVPatch string `bson:"override_kv_patch,omitempty"      json:"override_kv_patch,omitempty"         yaml:"override_kv_patch,omitempty"`
 	// IsProduction added since 1.18, indicator of production environment deployment job
 	IsProduction bool   `bson:"is_production" yaml:"is_production" json:"is_production"`
 	YamlContent  string `bson:"yaml_content"                     json:"yaml_content"                        yaml:"yaml_content"`
