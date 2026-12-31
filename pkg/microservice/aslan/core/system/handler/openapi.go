@@ -270,6 +270,22 @@ func OpenAPIUpdateRegistry(c *gin.Context) {
 	ctx.RespErr = service.UpdateRegistryNamespace(ctx.UserName, c.Param("id"), registryInfo, ctx.Logger)
 }
 
+func OpenAPIListHosts(c *gin.Context) {
+	ctx, err := internalhandler.NewContextWithAuthorization(c)
+	defer func() { internalhandler.JSONResponse(c, ctx) }()
+	if err != nil {
+		ctx.RespErr = fmt.Errorf("failed to get authorization info: %w", err)
+		ctx.UnAuthorized = true
+		return
+	}
+	actions := ctx.Resources.SystemActions
+	if !ctx.Resources.IsSystemAdmin && (actions == nil || actions.VMManagement == nil || !actions.VMManagement.View) {
+		ctx.UnAuthorized = true
+		return
+	}
+	ctx.Resp, ctx.RespErr = service.OpenAPIListHosts(c.Query("projectKey"), ctx.Logger)
+}
+
 func OpenAPIListCluster(c *gin.Context) {
 	ctx := internalhandler.NewContext(c)
 	defer func() { internalhandler.JSONResponse(c, ctx) }()
