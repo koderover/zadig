@@ -8,6 +8,7 @@ import (
 const (
 	buildMCPName         = "zadig_build_crud"
 	environmentMCPName   = "zadig_environment_crud"
+	projectGroupMCPName  = "zadig_project_group_crud"
 	prepareMCPName       = "zadig_workflow_runner_prepare"
 	serviceConfigMCPName = "zadig_service_config_crud"
 	workflowMCPName      = "zadig_workflow_crud"
@@ -17,6 +18,9 @@ const (
 func (s *AgentService) readMCPTools() []tool.Tool {
 	outputSchema := function.WithOutputSchema(&tool.Schema{})
 	return []tool.Tool{
+		function.NewFunctionTool(s.queryProjectGroup, outputSchema,
+			function.WithName(projectGroupMCPName),
+			function.WithDescription("只读查询项目分组，不用于用户组。list 返回分组及组内项目总数 project_count。按组名查成员时先 list 匹配组名，再用 group_id 调用 get。详情仅列出当前用户可见的项目和部署类型，visible_count 为 0 只表示没有可见项目。查询失败不能报零。")),
 		function.NewFunctionTool(s.queryEnvironment, outputSchema,
 			function.WithName(environmentMCPName),
 			function.WithDescription("只读查询环境和服务配置镜像。list 按项目列出可见环境，get 按 env_name（列表中的 env_key）查看服务与容器。production 必填，测试为 false，生产为 true。列出全部环境时分别查询两类。查询成功直接列出环境，count 为 0 时只说“暂无测试环境”或“暂无生产环境”。查询失败时只简述已知原因，原因不明只说查询失败，不猜测权限，不添加免责声明。对比环境时分别 get，按服务名和容器名对齐，列出完整镜像差异及单边服务，不推断 Pod 实际运行版本。未返回镜像须注明，不能当成版本一致。")),
