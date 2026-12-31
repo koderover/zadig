@@ -18,9 +18,21 @@ package workwx
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/koderover/zadig/v2/pkg/tool/httpclient"
 )
+
+func BuildApprovalSummary(lines ...string) []*ApprovalSummary {
+	var summaries []*ApprovalSummary
+	for _, line := range lines {
+		text := strings.Join(strings.Fields(line), " ")
+		summaries = append(summaries, &ApprovalSummary{
+			SummaryInfo: []*GeneralText{{Text: text, Lang: LanguageCN}},
+		})
+	}
+	return summaries
+}
 
 type createApprovalTemplateReq struct {
 	TemplateName    []*GeneralText           `json:"template_name"`
@@ -64,6 +76,33 @@ func (c *Client) CreateApprovalTemplate(templateName []*GeneralText, controls []
 	return resp.TemplateID, nil
 }
 
+func buildApprovalProcess(nodes []*ApprovalNode) (*ApprovalNodes, error) {
+	if len(nodes) == 0 {
+		return &ApprovalNodes{NodeList: nodes}, nil
+	}
+	requestNodes := make([]*ApprovalNode, 0, len(nodes))
+	hasApprover := false
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		if node.Type == ApprovalTypeCC {
+			cc := *node
+			cc.ApvRel = 0
+			requestNodes = append(requestNodes, &cc)
+			continue
+		}
+		if node.Type == ApprovalTypeApprove {
+			hasApprover = true
+		}
+		requestNodes = append(requestNodes, node)
+	}
+	if !hasApprover {
+		return nil, fmt.Errorf("workwx approval requires at least one approver")
+	}
+	return &ApprovalNodes{NodeList: requestNodes}, nil
+}
+
 // TODO: Add chooseDepartment param support, for now it is useless for us.
 func (c *Client) CreateApprovalInstance(templateID, applicant string, useTemplateApprover bool, input []*ApplyDataContent, approveNodes []*ApprovalNode, summary []*ApprovalSummary) (string, error) {
 	if useTemplateApprover && len(approveNodes) > 0 {
@@ -72,6 +111,11 @@ func (c *Client) CreateApprovalInstance(templateID, applicant string, useTemplat
 
 	if len(summary) > 3 {
 		return "", fmt.Errorf("maximum summary length supported is 3")
+	}
+
+	process, err := buildApprovalProcess(approveNodes)
+	if err != nil {
+		return "", err
 	}
 
 	url := fmt.Sprintf("%s/%s", c.Host, createApprovalInstanceAPI)
@@ -92,7 +136,7 @@ func (c *Client) CreateApprovalInstance(templateID, applicant string, useTemplat
 		UseTemplateApprover: useTemplateApproverInt,
 		ChooseDepartment:    0,
 		ApplyData:           &ApprovalApplyData{input},
-		Process:             &ApprovalNodes{NodeList: approveNodes},
+		Process:             process,
 		SummaryList:         summary,
 	}
 

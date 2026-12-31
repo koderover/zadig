@@ -34,6 +34,7 @@ import (
 	"github.com/koderover/zadig/v2/pkg/setting"
 	util2 "github.com/koderover/zadig/v2/pkg/util"
 	"github.com/pkg/errors"
+	"github.com/samber/lo"
 
 	configbase "github.com/koderover/zadig/v2/pkg/config"
 	"github.com/koderover/zadig/v2/pkg/microservice/aslan/config"
@@ -136,7 +137,7 @@ func createApprovalInstance(plan *models.ReleasePlan, phone string) error {
 	case config.DingTalkApproval:
 		return createDingTalkApproval(plan.Approval.DingTalkApproval, plan.Manager, phone, formContent, language)
 	case config.WorkWXApproval:
-		return createWorkWXApproval(plan.Approval.WorkWXApproval, plan.Manager, phone, formContent, language)
+		return createWorkWXApproval(plan, phone, formContent, language)
 	default:
 		return errors.New("invalid approval type")
 	}
@@ -211,7 +212,11 @@ func updateWorkWXApproval(ctx context.Context, approvalInfo *models.Approval) er
 		return fmt.Errorf("updateWorkWXApproval: failed to handle workwx approval event, error: %s", err)
 	}
 
-	approvalInfo.WorkWXApproval.ApprovalNodeDetails = userApprovalResult.ProcessList.NodeList
+	if userApprovalResult.ProcessList != nil {
+		approval.ApprovalNodeDetails = lo.Filter(userApprovalResult.ProcessList.NodeList, func(node *workwx.ApprovalNode, _ int) bool {
+			return node != nil && node.Type != workwx.ApprovalTypeCC
+		})
+	}
 	switch userApprovalResult.Status {
 	case workwx.ApprovalStatusApproved:
 		approvalInfo.Status = config.StatusPassed
@@ -457,7 +462,12 @@ func getApprovalMailTemplate(language string) string {
 	return string(approvalHTML)
 }
 
-func createWorkWXApproval(approval *models.WorkWXApproval, manager, phone, content, language string) error {
+func workWXReleasePlanSummary(plan *models.ReleasePlan) []*workwx.ApprovalSummary {
+	return workwx.BuildApprovalSummary("发布计划："+plan.Name, "发布负责人："+plan.Manager)
+}
+
+func createWorkWXApproval(plan *models.ReleasePlan, phone, content, language string) error {
+	approval := plan.Approval.WorkWXApproval
 	if approval == nil {
 		return errors.New("waitForApprove: workwx approval data not found")
 	}
@@ -476,7 +486,7 @@ func createWorkWXApproval(approval *models.WorkWXApproval, manager, phone, conte
 			return errors.New("审批发起人手机号码未找到，请正确配置您的手机号码")
 		}
 
-		content = fmt.Sprintf("%s: %s\n%s", getText("approvalTextApprovalInitiator", language), manager, content)
+		content = fmt.Sprintf("%s: %s\n%s", getText("approvalTextApprovalInitiator", language), plan.Manager, content)
 		phoneInt, err := strconv.Atoi(phone)
 		if err != nil {
 			return errors.Wrap(err, "get applicant phone")
@@ -510,7 +520,7 @@ func createWorkWXApproval(approval *models.WorkWXApproval, manager, phone, conte
 		false,
 		applydata,
 		approval.ApprovalNodes,
-		make([]*workwx.ApprovalSummary, 0),
+		workWXReleasePlanSummary(plan),
 	)
 	if err != nil {
 		log.Errorf("create workwx approval instance failed: %v", err)

@@ -205,7 +205,7 @@ type ApprovalNodes struct {
 
 type ApprovalNode struct {
 	Type     ApprovalType       `json:"type"                xml:"NodeType"    bson:"type"      yaml:"type"`
-	ApvRel   ApprovalRel        `json:"apv_rel"             xml:"ApvRel"      bson:"apv_rel"   yaml:"apv_rel"`
+	ApvRel   ApprovalRel        `json:"apv_rel,omitempty"   xml:"ApvRel"      bson:"apv_rel"   yaml:"apv_rel"`
 	Users    []*ApprovalUser    `json:"users"               xml:"-"           bson:"users"     yaml:"users"`
 	UserID   []string           `json:"userid"              xml:"-"           bson:"user_id"   yaml:"user_id"`
 	Status   ApprovalNodeStatus `json:"status,omitempty"    xml:"SpStatus"    bson:"status"    yaml:"status"`
@@ -277,7 +277,7 @@ type ApprovalRecordDetail struct {
 func PendingApprovalNodeDetails(nodes []*ApprovalNode) []*ApprovalNode {
 	details := make([]*ApprovalNode, 0, len(nodes))
 	for _, node := range nodes {
-		if node == nil {
+		if node == nil || node.Type == ApprovalTypeCC {
 			continue
 		}
 
